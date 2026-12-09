@@ -28,16 +28,18 @@ pub(crate) const MCP_RUN_INSPECT_SCOPE: &str = "mcp:run_inspect";
 /// What an MCP token reaches: the tools its run's MCP endpoint lists and
 /// runs for it. An MCP token is never a worker: every other route refuses
 /// it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum McpGrant {
-    /// Every run tool, as a stage's native agent has them.
+    /// Every run tool, as a stage's native agent has them: they reach every
+    /// run on the server, not only the token's.
     RunTools,
     /// The read-only run tools, as an Ask Fabro session has them.
     Inspect,
 }
 
 impl McpGrant {
-    const fn scope(self) -> &'static str {
+    /// The token scope that carries this grant, as the request log names it.
+    pub(crate) const fn scope(self) -> &'static str {
         match self {
             Self::RunTools => MCP_RUN_TOOLS_SCOPE,
             Self::Inspect => MCP_RUN_INSPECT_SCOPE,

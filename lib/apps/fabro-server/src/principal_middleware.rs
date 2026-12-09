@@ -174,6 +174,8 @@ pub(crate) struct RequestAuthLogContext {
     pub principal:       Option<Principal>,
     pub auth_status:     AuthStatus,
     pub auth_error_code: Option<AuthErrorCode>,
+    /// The run and grant of an MCP token the run's MCP endpoint accepted.
+    pub mcp_grant:       Option<(RunId, McpGrant)>,
 }
 
 impl AuthContextSlot {
@@ -198,6 +200,9 @@ impl AuthContextSlot {
             principal:       context.principal.clone(),
             auth_status:     context.auth_status,
             auth_error_code: context.auth_error_code,
+            mcp_grant:       (context.auth_status == AuthStatus::Authenticated)
+                .then_some(context.mcp_grant)
+                .flatten(),
         }
     }
 }
@@ -472,9 +477,14 @@ pub(crate) fn require_mcp_grant(
     slot: &AuthContextSlot,
     route_run_id: &RunId,
 ) -> Result<McpGrant, ApiError> {
-    let context = slot.0.lock().expect("auth context lock poisoned");
+    let mut context = slot.0.lock().expect("auth context lock poisoned");
     match context.mcp_grant {
-        Some((run_id, grant)) if &run_id == route_run_id => Ok(grant),
+        Some((run_id, grant)) if &run_id == route_run_id => {
+            // Only this route accepts the token: the request log says so.
+            context.auth_status = AuthStatus::Authenticated;
+            context.auth_error_code = None;
+            Ok(grant)
+        }
         Some(_) => Err(ApiError::forbidden()),
         None if context.principal.is_some() => Err(ApiError::unauthorized_with_code(
             "This endpoint takes the MCP token Fabro gives an agent session.",
@@ -1008,5 +1018,28 @@ mod tests {
         let err = require_run_management_target(&slot, &route_run_id).unwrap_err();
 
         assert_eq!(err.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn an_accepted_mcp_token_is_logged_as_authenticated_and_a_refused_one_is_not() {
+        let run_id = RunId::new();
+        let slot = AuthContextSlot::initial();
+        slot.replace(RequestAuthContext::mcp(run_id, McpGrant::Inspect));
+
+        let before = slot.log_snapshot();
+        assert_eq!(before.auth_status, AuthStatus::Invalid);
+        assert!(before.mcp_grant.is_none());
+        assert!(require_mcp_grant(&slot, &RunId::new()).is_err());
+        assert_eq!(slot.log_snapshot().auth_status, AuthStatus::Invalid);
+
+        assert_eq!(
+            require_mcp_grant(&slot, &run_id).unwrap(),
+            McpGrant::Inspect
+        );
+        let after = slot.log_snapshot();
+        assert_eq!(after.auth_status, AuthStatus::Authenticated);
+        assert_eq!(after.auth_error_code, None);
+        assert_eq!(after.mcp_grant, Some((run_id, McpGrant::Inspect)));
+        assert!(after.principal.is_none());
     }
 }

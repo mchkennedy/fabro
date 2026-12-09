@@ -1149,6 +1149,8 @@ pub struct AppState {
     /// callers for the same run share one materialization; different runs
     /// proceed in parallel. See `crate::run_files` for semantics.
     pub(crate) files_in_flight: FilesInFlight,
+    /// The API clients behind each run's MCP endpoint.
+    pub(crate) mcp_backends: handler::run_mcp::McpBackends,
     pull_request_create_locks: KeyedMutex<RunId>,
     /// One lock per run around a control request's check-and-append.
     control_request_locks: KeyedMutex<RunId>,
@@ -2091,10 +2093,11 @@ async fn http_log_middleware(mut req: axum_extract::Request, next: Next) -> Resp
     let status = response.status().as_u16();
     let latency_ms = start.elapsed().as_millis();
     let auth_context = auth_slot.log_snapshot();
-    let principal_kind = auth_context
-        .principal
-        .as_ref()
-        .map_or("none", Principal::kind);
+    let principal_kind = match (&auth_context.principal, auth_context.mcp_grant) {
+        (Some(principal), _) => principal.kind(),
+        (None, Some(_)) => "mcp",
+        (None, None) => "none",
+    };
     let auth_status = auth_context.auth_status.as_str();
 
     macro_rules! emit_http_log {
@@ -2152,7 +2155,15 @@ async fn http_log_middleware(mut req: axum_extract::Request, next: Next) -> Resp
                     team_id = team_id.as_str(),
                     user_id = user_id.as_str(),
                 ),
-                None | Some(Principal::Agent { .. } | Principal::System { .. }) => {
+                None => match auth_context.mcp_grant {
+                    Some((run_id, grant)) => emit_http_log!(
+                        $level,
+                        run_id = run_id.to_string().as_str(),
+                        mcp_scope = grant.scope(),
+                    ),
+                    None => emit_http_log!($level),
+                },
+                Some(Principal::Agent { .. } | Principal::System { .. }) => {
                     emit_http_log!($level)
                 }
             }
@@ -2730,6 +2741,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         ),
         global_event_tx,
         files_in_flight: new_files_in_flight(),
+        mcp_backends: handler::run_mcp::McpBackends::default(),
         pull_request_create_locks: KeyedMutex::new(),
         control_request_locks: KeyedMutex::new(),
         parent_link_lock: AsyncMutex::new(()),
@@ -3956,7 +3968,7 @@ fn worker_launch_spec(
         WorkerScopeSet::run_worker()
     };
     let worker_token = issue_worker_token_with_scopes(state.worker_token_keys(), &run_id, scopes)
-        .map_err(|_| anyhow::anyhow!("failed to sign worker token"))?;
+        .context("failed to sign worker token")?;
     // The run's ACP agents reach the run tools through the run's MCP
     // endpoint with a token of their own, which no other route accepts: the
     // worker's token stays in the worker. Both live as long, so the agents
@@ -3964,7 +3976,7 @@ fn worker_launch_spec(
     let mcp_token = if agent_fabro_tools_enabled {
         Some(
             issue_mcp_token(state.worker_token_keys(), &run_id, McpGrant::RunTools)
-                .map_err(|_| anyhow::anyhow!("failed to sign the run's MCP token"))?,
+                .context("failed to sign the run's MCP token")?,
         )
     } else {
         None

@@ -21,7 +21,7 @@ mod models;
 mod pair;
 mod petri;
 pub(in crate::server) mod pull_requests;
-mod run_mcp;
+pub(crate) mod run_mcp;
 pub(in crate::server) mod runs;
 mod sandbox;
 mod sandboxes;

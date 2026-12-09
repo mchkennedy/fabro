@@ -177,6 +177,16 @@ impl ApiError {
     }
 }
 
+/// The status and the public detail, for a caller that carries an API error
+/// on as an internal one.
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.detail, self.status)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
 impl From<Error> for ApiError {
     fn from(err: Error) -> Self {
         match err {

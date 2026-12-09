@@ -6,7 +6,9 @@ use fabro_config::daemon::ServerDaemon;
 use fabro_config::storage::Storage;
 
 use super::*;
-use crate::worker_token::{McpGrant, issue_mcp_token};
+use crate::worker_token::{
+    self, MCP_RUN_INSPECT_SCOPE, McpGrant, WORKER_TOKEN_ISSUER, WorkerTokenClaims,
+};
 
 /// A state with its own storage, so the server record the endpoint reads
 /// its own address from belongs to this test alone.
@@ -58,7 +60,8 @@ async fn served(state: &Arc<AppState>, storage_dir: &Path) -> Router {
 }
 
 fn mcp_token(state: &AppState, run_id: &RunId, grant: McpGrant) -> String {
-    issue_mcp_token(state.worker_token_keys(), run_id, grant).expect("MCP token issues")
+    worker_token::issue_mcp_token(state.worker_token_keys(), run_id, grant)
+        .expect("MCP token issues")
 }
 
 fn mcp_request(run_id: &RunId, bearer: Option<&str>, message: &serde_json::Value) -> Request<Body> {
@@ -233,6 +236,42 @@ async fn a_read_only_token_calls_its_tools_on_its_run_only() {
             .contains("tool not found"),
         "{search}"
     );
+    // The three calls shared one API client.
+    assert_eq!(state.mcp_backends.len().await, 1);
+}
+
+/// An expired MCP token is refused with the API's expiry code, which the
+/// stdio bridge names to the agent.
+#[tokio::test]
+async fn an_expired_mcp_token_is_refused_as_expired() {
+    let (state, storage_dir) = isolated_jwt_state();
+    let app = served(&state, &storage_dir).await;
+    let run_id = create_run_with_bearer(&app, &issue_test_user_jwt()).await;
+    let claims = WorkerTokenClaims {
+        iss:    WORKER_TOKEN_ISSUER.to_string(),
+        iat:    1,
+        exp:    2,
+        run_id: run_id.to_string(),
+        scope:  MCP_RUN_INSPECT_SCOPE.to_string(),
+        jti:    Ulid::new().to_string(),
+    };
+    let key = crate::auth::derive_worker_jwt_key(TEST_SESSION_SECRET.as_bytes()).unwrap();
+    let expired = jsonwebtoken::encode(
+        &worker_token::worker_token_header(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(&key),
+    )
+    .unwrap();
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+    let response = app
+        .clone()
+        .oneshot(mcp_request(&run_id, Some(&expired), &list))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["errors"][0]["code"], "access_token_expired", "{body}");
 }
 
 #[tokio::test]
