@@ -27,6 +27,8 @@ base.ts
 common.ts
 configuration.ts
 index.ts
+models/acp-agent-settings.ts
+models/acp-stdio-config.ts
 models/agent-error-data.ts
 models/agent-error-kind.ts
 models/agent-event-props.ts

@@ -1314,6 +1314,21 @@ pub struct RunAgentSettings {
     pub acp:         Option<AcpAgentSettings>,
 }
 
+impl RunAgentSettings {
+    /// The backend Ask Fabro sessions on this run use: ACP when the run says
+    /// `backend = "acp"` and names its own `[run.agent.acp]` agent, the API
+    /// otherwise (a run on ACP that leaves every node to name its own agent
+    /// gives Ask Fabro no agent to start).
+    #[must_use]
+    pub fn ask_fabro_backend(&self) -> AgentBackend {
+        if self.backend == Some(AgentBackend::Acp) && self.acp.is_some() {
+            AgentBackend::Acp
+        } else {
+            AgentBackend::Api
+        }
+    }
+}
+
 /// An ACP agent: one command line, or a stdio server config. Exactly one of
 /// the two is set; the settings resolver refuses anything else.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1321,10 +1336,15 @@ pub struct RunAgentSettings {
 pub struct AcpAgentSettings {
     /// A shell-quoted command line, such as `claude-code-acp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
+    pub command:        Option<String>,
     /// The stdio server shape `{command, args, env}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config:  Option<AcpStdioConfig>,
+    pub config:         Option<AcpStdioConfig>,
+    /// A session mode Ask Fabro selects (`session/set_mode`) before its
+    /// first turn when the agent offers it, such as `plan`: the agent's own
+    /// read-only mode, beside the permission answers Fabro gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_mode: Option<String>,
 }
 
 /// An ACP agent as a stdio server: the program, its arguments and its

@@ -41,6 +41,7 @@ export default function AskFabroSidebar({
   onClose,
   runId,
   defaultModel,
+  backend,
   width,
   onWidthChange,
   onResizeActiveChange,
@@ -49,13 +50,15 @@ export default function AskFabroSidebar({
   onClose: () => void;
   runId: string;
   defaultModel?: string | null;
+  /** Where the run's sessions run; `acp` shows the agent badge. */
+  backend?: "api" | "acp" | null;
   width: number;
   onWidthChange: (width: number) => void;
   onResizeActiveChange: (active: boolean) => void;
 }) {
   const adapter = useMemo(
-    () => createAskFabroAdapter({ runId, defaultModel }),
-    [runId, defaultModel],
+    () => createAskFabroAdapter({ runId, defaultModel, backend }),
+    [runId, defaultModel, backend],
   );
   const runtime = useLocalRuntime(adapter);
 
@@ -128,7 +131,15 @@ export default function AskFabroSidebar({
             }`}
           />
         </div>
-        <header className="flex h-12 shrink-0 items-center justify-end px-2">
+        <header className="flex h-12 shrink-0 items-center justify-end gap-2 px-2">
+          {backend === "acp" && (
+            <span
+              title="Answered by the run's ACP agent, read-only as far as the agent asks permission. Fabro reports any workspace change."
+              className="rounded-md border border-line px-1.5 py-0.5 text-xs text-fg-3"
+            >
+              ACP agent
+            </span>
+          )}
           <button
             type="button"
             onClick={onClose}

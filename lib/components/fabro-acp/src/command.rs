@@ -110,7 +110,8 @@ mod tests {
             },
             AcpAgentSettings {
                 command: Some("a".into()),
-                config:  Some(AcpStdioConfig::default()),
+                config: Some(AcpStdioConfig::default()),
+                ..AcpAgentSettings::default()
             },
         ] {
             assert!(matches!(

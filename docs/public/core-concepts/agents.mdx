@@ -77,6 +77,30 @@ command = "claude-code-acp"
 
 The default is the lowest precedence: a graph `backend`, a stylesheet rule or a node's `backend="api"` keeps a stage on the API, and a node's or the graph's `acp.command`/`acp.config` wins over `[run.agent.acp]`. A node that is on ACP only because of this default ignores its `model`, `provider`, `reasoning_effort`, `speed` and `max_tokens` with a warning (a node that names `backend="acp"` itself is still refused for them). Restricted `permissions` on an agent node stay an error under ACP; set `backend="api"` on that node.
 
+#### Ask Fabro on ACP
+
+A run whose settings say `[run.agent] backend = "acp"` and name an agent in `[run.agent.acp]` also gets its Ask Fabro sessions on that agent. The agent starts in the run's sandbox, in the run's working directory, on the session's first turn, and serves the session's later turns. It owns its model and login, so Ask Fabro needs no LLM provider on such a run; a session created with an explicit `model` stays on the API.
+
+```toml
+[run.agent.acp]
+command = "claude-code-acp"
+read_only_mode = "plan"  # optional: a session mode Ask Fabro selects when the agent offers it
+```
+
+Ask Fabro on ACP is **read-only on a best-effort basis**, as far as the protocol reaches:
+
+- Fabro allows the agent's permission requests for `read`, `search` and `think` tools and rejects every other kind. Each rejection appears in the conversation as a note.
+- Fabro offers the agent no file system or terminal of its own, and selects `read_only_mode` when the agent offers that mode (a note says so when it does not).
+- The first turn tells the agent it must not change anything.
+
+None of this stops an agent that runs a tool without asking, or that labels a write as a read: the agent's tools run in the sandbox with the sandbox's permissions. After every turn Fabro compares the workspace's `git status` with the one before the turn and shows a warning when it changed. That detects a change; it neither prevents nor undoes it, and a run still writing to the workspace triggers it too.
+
+Other differences from Ask Fabro on the API:
+
+- The agent has no run tools: it sees the run through the snapshot each question carries, not the run's event history.
+- The agent process gets the sandbox's environment and the agent's own `env`; Fabro does not pass it the run's secrets. Install and log in the agent in the sandbox image, or give it its key in `config.env`.
+- When the server restarts, the next turn starts a new agent. Fabro offers it the earlier agent session (`session/load`); an agent that cannot load it gets the earlier messages as text, and the conversation shows a note.
+
 ### Comparison
 
 | Capability | API backend | ACP backend |

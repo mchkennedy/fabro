@@ -65,6 +65,7 @@ fn session_detail_round_trips_active_turn_and_last_seq() {
             status: SessionStatus::Running,
             model: Some("gpt-5.4".to_string()),
             provider: Some(lithos_llm::catalog::builtin::openai()),
+            backend: None,
             active_turn: Some(SessionTurn {
                 id:         turn_id,
                 started_at: turn_started_at,
@@ -110,4 +111,23 @@ fn assert_same_type<T: 'static, U: 'static>() {
         type_name::<T>(),
         type_name::<U>()
     );
+}
+
+#[test]
+fn a_session_on_the_acp_backend_round_trips_its_backend() {
+    let created_at = Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap();
+    let mut record = RunSessionMetadata::new(SessionId::new(), fixtures::RUN_1, created_at);
+    record.backend = Some(fabro_types::AgentBackend::Acp);
+
+    let value = serde_json::to_value(SessionSummary::from(&record)).unwrap();
+    assert_eq!(value["backend"], "acp");
+    assert_eq!(value["model"], serde_json::Value::Null);
+    let round_trip: ApiSessionSummary = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(round_trip).unwrap(), value);
+
+    // A session recorded before the backend was is read as on the API.
+    let mut legacy = value;
+    legacy.as_object_mut().unwrap().remove("backend");
+    let legacy: ApiSessionSummary = serde_json::from_value(legacy).unwrap();
+    assert_eq!(legacy.backend, None);
 }

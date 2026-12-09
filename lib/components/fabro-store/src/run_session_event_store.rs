@@ -237,6 +237,7 @@ mod tests {
             title:    Some("Ask Fabro".to_string()),
             model:    Some("test-model".to_string()),
             provider: None,
+            backend:  None,
         })
     }
 

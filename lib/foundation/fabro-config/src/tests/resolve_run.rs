@@ -2122,3 +2122,44 @@ fn run_agent_acp_and_hook_backends_are_validated() {
         "an unknown backend does not parse"
     );
 }
+
+#[test]
+fn run_agent_acp_read_only_mode_resolves_only_on_the_run_agent() {
+    let settings = workflow_settings_from_toml(
+        "_version = 1\n[run.agent]\nbackend = \"acp\"\n[run.agent.acp]\ncommand = \"agent\"\nread_only_mode = \"plan\"\n",
+    )
+    .expect("read_only_mode on [run.agent.acp] should resolve")
+    .run;
+    assert_eq!(
+        settings
+            .agent
+            .acp
+            .as_ref()
+            .and_then(|acp| acp.read_only_mode.as_deref()),
+        Some("plan")
+    );
+
+    for (source, path) in [
+        (
+            "[run.agent.acp]\ncommand = \"a\"\nread_only_mode = \" \"\n",
+            "run.agent.acp.read_only_mode",
+        ),
+        (
+            "[[run.hooks]]\nevent = \"stage_start\"\nprompt = \"ok?\"\nacp = { command = \"a\", read_only_mode = \"plan\" }\n",
+            "run.hooks[0].acp.read_only_mode",
+        ),
+    ] {
+        let error = workflow_settings_from_toml(&format!("_version = 1\n{source}"))
+            .expect_err("misplaced read_only_mode should not resolve");
+        let crate::Error::Resolve { errors, .. } = error else {
+            panic!("expected resolve errors for {source}");
+        };
+        assert!(
+            errors.iter().any(|error| matches!(
+                error,
+                crate::ResolveError::Invalid { path: p, .. } if p == path
+            )),
+            "{source}: {errors:?}"
+        );
+    }
+}

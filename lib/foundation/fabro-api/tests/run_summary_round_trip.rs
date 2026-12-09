@@ -9,7 +9,7 @@ use fabro_api::types::{
 };
 use fabro_types::status::{RunStatus, SuccessReason};
 use fabro_types::{
-    AskFabro, AskFabroUnavailableReason, AutomationRef, DiffSummary, PullRequestLink,
+    AgentBackend, AskFabro, AskFabroUnavailableReason, AutomationRef, DiffSummary, PullRequestLink,
     RepositoryProvider, RepositoryRef, ResolvedAutomationGitWorkflowSource, Run, RunApproval,
     RunApprovalState, RunId, RunLifecycle, RunLinks, RunOrigin, RunRunnableSource, RunSize,
     RunTimestamps, RunTiming, WorkflowRef, fixtures, test_support,
@@ -136,6 +136,7 @@ fn run_summary_json_matches_openapi_shape() {
             available:          false,
             unavailable_reason: Some(AskFabroUnavailableReason::SandboxNotReady),
             default_model:      Some("gpt-5.4".to_string()),
+            backend:            AgentBackend::Api,
         },
         diff:             Some(DiffSummary {
             files_changed: 3,
@@ -240,7 +241,8 @@ fn run_summary_json_matches_openapi_shape() {
             "ask_fabro": {
                 "available": false,
                 "unavailable_reason": "sandbox_not_ready",
-                "default_model": "gpt-5.4"
+                "default_model": "gpt-5.4",
+                "backend": "api"
             },
             "diff": {
                 "files_changed": 3,

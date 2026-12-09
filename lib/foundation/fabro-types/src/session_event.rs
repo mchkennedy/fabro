@@ -11,7 +11,7 @@ use lithos_llm::catalog::ProviderId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{RunId, SessionId, TurnId};
+use crate::{AgentBackend, RunId, SessionId, TurnId};
 
 /// One recorded event of a session.
 ///
@@ -60,6 +60,8 @@ pub enum SessionEventBody {
     TurnFailed(SessionTurnFailedProps),
     #[serde(rename = "run.session.turn.interrupted")]
     TurnInterrupted(SessionTurnInterruptedProps),
+    #[serde(rename = "run.session.notice")]
+    Notice(SessionNoticeProps),
 }
 
 impl SessionEventBody {
@@ -76,6 +78,7 @@ impl SessionEventBody {
             Self::TurnSucceeded(_) => "run.session.turn.succeeded",
             Self::TurnFailed(_) => "run.session.turn.failed",
             Self::TurnInterrupted(_) => "run.session.turn.interrupted",
+            Self::Notice(_) => "run.session.notice",
         }
     }
 
@@ -93,6 +96,7 @@ impl SessionEventBody {
             Self::TurnSucceeded(props) => Some(props.turn_id),
             Self::TurnFailed(props) => Some(props.turn_id),
             Self::TurnInterrupted(props) => Some(props.turn_id),
+            Self::Notice(props) => Some(props.turn_id),
         }
     }
 
@@ -114,6 +118,10 @@ pub struct SessionCreatedProps {
     pub model:    Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ProviderId>,
+    /// Where the session's turns run; absent on sessions recorded before
+    /// the backend was, which ran on the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend:  Option<AgentBackend>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -196,6 +204,10 @@ pub enum SessionTurnFailedCode {
     LlmUnconfigured,
     ModelUnavailable,
     ToolDenied,
+    /// The session's ACP agent could not be started where the run's
+    /// sandbox is (its command is missing from the sandbox image, or it
+    /// exited before it answered).
+    AgentUnavailable,
     #[default]
     AgentError,
 }
@@ -269,6 +281,7 @@ mod tests {
             title:    Some("Ask".to_string()),
             model:    None,
             provider: None,
+            backend:  None,
         });
         assert_eq!(body.event_name(), "run.session.created");
         assert_eq!(body.turn_id(), None);
@@ -289,4 +302,63 @@ mod tests {
         assert!(props.output_bytes_retained.is_none());
         assert!(props.output_bytes_omitted.is_none());
     }
+}
+
+/// Something a turn's user should know that is not part of the
+/// conversation: a tool call the client refused, a change in the workspace
+/// during a read-only turn, a session restarted from its transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionNoticeProps {
+    pub turn_id: TurnId,
+    pub level:   SessionNoticeLevel,
+    pub code:    SessionNoticeCode,
+    pub message: String,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum SessionNoticeLevel {
+    Info,
+    Warning,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum SessionNoticeCode {
+    /// The client refused a tool call the agent asked permission for.
+    ToolCallRejected,
+    /// The workspace changed during a turn that should have been
+    /// read-only.
+    WorkspaceChanged,
+    /// The settings name a read-only session mode the agent does not offer.
+    ReadOnlyModeUnavailable,
+    /// The agent could not resume the session, so it was restarted with a
+    /// transcript of the conversation so far.
+    ConversationReplayed,
 }

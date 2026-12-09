@@ -92,7 +92,10 @@ pub fn build_summary(state: &RunProjection, run_id: &RunId) -> Run {
         timing: run_timing,
         usage,
         size: RunSize::from_cost(usage.cost),
-        ask_fabro: AskFabro::default(),
+        ask_fabro: AskFabro {
+            backend: state.spec.settings.run.agent.ask_fabro_backend(),
+            ..AskFabro::default()
+        },
         diff: diff_summary,
         pull_request: state.pull_request.clone(),
         current_question,

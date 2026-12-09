@@ -15,9 +15,24 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { AcpAgentSettings } from './acp-agent-settings';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { McpServerSettings } from './mcp-server-settings';
 
 export interface RunAgentSettings {
     'fabro_tools': boolean;
     'mcps': { [key: string]: McpServerSettings; };
+    /**
+     * The run\'s default backend for every LLM use (agent and prompt nodes, prompted fan-ins, prompt and agent hooks), below the graph, stylesheet and node choices. Absent means the API.
+     */
+    'backend'?: RunAgentSettingsBackendEnum;
+    'acp'?: AcpAgentSettings;
 }
+
+export const RunAgentSettingsBackendEnum = {
+    API: 'api',
+    ACP: 'acp'
+} as const;
+
+export type RunAgentSettingsBackendEnum = typeof RunAgentSettingsBackendEnum[keyof typeof RunAgentSettingsBackendEnum];

@@ -377,6 +377,16 @@ fn resolve_agent(
 
     if let Some(acp) = &agent.acp {
         validate_acp_agent(acp, "run.agent.acp", errors);
+        if acp
+            .read_only_mode
+            .as_deref()
+            .is_some_and(|mode| mode.trim().is_empty())
+        {
+            errors.push(ResolveError::Invalid {
+                path:   "run.agent.acp.read_only_mode".to_string(),
+                reason: "must name a session mode, such as \"plan\"".to_string(),
+            });
+        }
     }
     RunAgentSettings {
         fabro_tools: agent.fabro_tools.unwrap_or(false),
@@ -625,6 +635,13 @@ fn resolve_hook(hook: &HookEntry, index: usize, errors: &mut Vec<ResolveError>) 
     }
     if let Some(acp) = &hook.acp {
         validate_acp_agent(acp, &format!("run.hooks[{index}].acp"), errors);
+        if acp.read_only_mode.is_some() {
+            errors.push(ResolveError::Invalid {
+                path:   format!("run.hooks[{index}].acp.read_only_mode"),
+                reason: "only `[run.agent.acp]` may set `read_only_mode` (Ask Fabro's mode)"
+                    .to_string(),
+            });
+        }
     }
 
     let hook_type = resolve_hook_type(hook);

@@ -25,7 +25,9 @@ use fabro_types::session_event::{
     SessionTurnSucceededProps, SessionUserMessageProps,
 };
 use fabro_types::settings::ModelRef as SettingsModelRef;
-use fabro_types::{RunId, SessionDetail, SessionEvent, SessionEventBody, SessionId, TurnId};
+use fabro_types::{
+    AgentBackend, RunId, SessionDetail, SessionEvent, SessionEventBody, SessionId, TurnId,
+};
 use fabro_workflow::run_tools::register_named_fabro_run_tools;
 use fabro_workflow::services::FabroRunToolServices;
 use lithos_llm::catalog::ProviderId;
@@ -52,6 +54,8 @@ use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::sandbox_access;
 use crate::worker_token::issue_worker_token;
+
+mod acp;
 
 const SESSION_SSE_BUFFER_CAPACITY: usize = 1024;
 
@@ -157,6 +161,15 @@ async fn create_run_session(
     if let Err(response) = ensure_run(&state, run_id).await {
         return response;
     }
+    // A request that names a model is on the API. Otherwise a run whose
+    // settings name an ACP agent gets its Ask Fabro sessions on that agent.
+    if request.model.is_none() && request.provider.is_none() {
+        match acp::run_agent(&state, run_id).await {
+            Ok(Some(_)) => return acp::create_session(&state, run_id, request.title).await,
+            Ok(None) => {}
+            Err(response) => return response,
+        }
+    }
     let llm_result = match state.resolve_llm_client().await {
         Ok(result) => result,
         Err(err) => {
@@ -188,6 +201,7 @@ async fn create_run_session(
             title:    request.title,
             model:    Some(model),
             provider: Some(provider),
+            backend:  None,
         }),
         now,
     )
@@ -506,6 +520,9 @@ async fn run_streaming_turn(
     sender: SessionSseSender,
     turn_lease: SessionTurnLease,
 ) {
+    if session.record.backend == Some(AgentBackend::Acp) {
+        return acp::run_turn(state, run_id, session, turn_id, input, sender, turn_lease).await;
+    }
     let session_id = session.record.id;
     if turn_lease.interrupt_requested() {
         let _ = append_and_send_event(
@@ -1056,6 +1073,18 @@ fn build_ask_fabro_system_prompt(environment: &EnvContext, tools: &[ToolSummary]
 }
 
 fn build_ask_fabro_run_snapshot(projection: &fabro_types::RunProjection, run_id: RunId) -> String {
+    let mut lines = ask_fabro_run_snapshot_lines(projection, run_id);
+    lines.push(String::new());
+    lines.push("Use this snapshot as orientation only. For exact, current, or disputed details, inspect run events with `fabro_run_events`.".to_string());
+    lines.join("\n")
+}
+
+/// The run snapshot's facts, without the closing advice on where to look
+/// further (which depends on the tools the session has).
+fn ask_fabro_run_snapshot_lines(
+    projection: &fabro_types::RunProjection,
+    run_id: RunId,
+) -> Vec<String> {
     let mut lines = Vec::new();
     let graph = &projection.spec().graph;
     lines.push(format!("Run ID: {run_id}"));
@@ -1108,10 +1137,7 @@ fn build_ask_fabro_run_snapshot(projection: &fabro_types::RunProjection, run_id:
         };
         lines.push(format!("- {question_id}: awaiting response"));
     }
-
-    lines.push(String::new());
-    lines.push("Use this snapshot as orientation only. For exact, current, or disputed details, inspect run events with `fabro_run_events`.".to_string());
-    lines.join("\n")
+    lines
 }
 
 fn ask_fabro_stage_summary(

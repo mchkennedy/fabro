@@ -4,8 +4,8 @@ pub use pebble_coding_agent::events::PermissionLevel;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString, IntoStaticStr};
 
-use crate::RunId;
 use crate::id::ulid_id;
+use crate::{AgentBackend, RunId};
 
 ulid_id!(SessionId);
 ulid_id!(TurnId);
@@ -44,6 +44,10 @@ pub struct RunSessionMetadata {
     pub model:       Option<String>,
     #[serde(default)]
     pub provider:    Option<ProviderId>,
+    /// Where the session's turns run. Absent on sessions recorded before
+    /// the backend was, which ran on the API.
+    #[serde(default)]
+    pub backend:     Option<AgentBackend>,
     #[serde(default)]
     pub active_turn: Option<SessionTurn>,
     pub created_at:  DateTime<Utc>,
@@ -59,6 +63,7 @@ impl RunSessionMetadata {
             status: SessionStatus::Idle,
             model: None,
             provider: None,
+            backend: None,
             active_turn: None,
             created_at: now,
             updated_at: now,
@@ -76,6 +81,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub provider:    Option<ProviderId>,
     #[serde(default)]
+    pub backend:     Option<AgentBackend>,
+    #[serde(default)]
     pub active_turn: Option<SessionTurn>,
     pub created_at:  DateTime<Utc>,
     pub updated_at:  DateTime<Utc>,
@@ -90,6 +97,7 @@ impl From<&RunSessionMetadata> for SessionSummary {
             status:      record.status,
             model:       record.model.clone(),
             provider:    record.provider.clone(),
+            backend:     record.backend,
             active_turn: record.active_turn.clone(),
             created_at:  record.created_at,
             updated_at:  record.updated_at,

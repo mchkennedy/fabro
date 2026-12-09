@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { AcpAgentSettings } from './acp-agent-settings';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { HookEvent } from './hook-event';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -31,6 +34,11 @@ export interface HookDefinition {
     'prompt'?: string | null;
     'model'?: string | null;
     'max_tool_rounds'?: number | null;
+    /**
+     * A prompt or agent hook\'s backend; absent takes the run\'s `[run.agent] backend`.
+     */
+    'backend'?: HookDefinitionBackendEnum;
+    'acp'?: AcpAgentSettings;
     'matcher': string | null;
     'blocking': boolean | null;
     'timeout_ms': number | null;
@@ -45,3 +53,9 @@ export const HookDefinitionTypeEnum = {
 } as const;
 
 export type HookDefinitionTypeEnum = typeof HookDefinitionTypeEnum[keyof typeof HookDefinitionTypeEnum];
+export const HookDefinitionBackendEnum = {
+    API: 'api',
+    ACP: 'acp'
+} as const;
+
+export type HookDefinitionBackendEnum = typeof HookDefinitionBackendEnum[keyof typeof HookDefinitionBackendEnum];

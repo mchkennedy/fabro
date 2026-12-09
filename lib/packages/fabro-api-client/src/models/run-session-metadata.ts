@@ -39,7 +39,18 @@ export interface RunSessionMetadata {
      * LLM provider identifier.
      */
     'provider'?: string | null;
+    /**
+     * Where the session\'s turns run: `api` (a model through Fabro\'s provider API) or `acp` (the run\'s ACP agent, in the run\'s sandbox). Absent or null on sessions created on the API.
+     */
+    'backend'?: RunSessionMetadataBackendEnum | null;
     'active_turn': SessionTurn | null;
     'created_at': string;
     'updated_at': string;
 }
+
+export const RunSessionMetadataBackendEnum = {
+    API: 'api',
+    ACP: 'acp'
+} as const;
+
+export type RunSessionMetadataBackendEnum = typeof RunSessionMetadataBackendEnum[keyof typeof RunSessionMetadataBackendEnum];

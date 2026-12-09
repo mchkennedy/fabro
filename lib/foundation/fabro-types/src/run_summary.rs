@@ -5,8 +5,8 @@ use lithos_llm::types::{Cost, Usage};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DiffSummary, GitRunTarget, InterviewQuestionRecord, Principal, PullRequestLink, RepositoryRef,
-    RunControlAction, RunId, RunSandbox, RunStatus, RunTiming,
+    AgentBackend, DiffSummary, GitRunTarget, InterviewQuestionRecord, Principal, PullRequestLink,
+    RepositoryRef, RunControlAction, RunId, RunSandbox, RunStatus, RunTiming,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +16,11 @@ pub struct AskFabro {
     pub unavailable_reason: Option<AskFabroUnavailableReason>,
     #[serde(default)]
     pub default_model:      Option<String>,
+    /// Where a new Ask Fabro session on this run runs: on the API, or on the
+    /// run's ACP agent when its settings say `[run.agent] backend = "acp"`
+    /// and name one.
+    #[serde(default)]
+    pub backend:            AgentBackend,
 }
 
 #[derive(

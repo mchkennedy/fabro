@@ -88,6 +88,46 @@ ON CONFLICT(session_id) DO UPDATE SET
             .await?;
         Ok(result.rows_affected() > 0)
     }
+
+    /// Remember the ACP agent session behind `session_id`, so a later
+    /// process can offer it back to the agent through `session/load`.
+    pub async fn put_acp_session(
+        &self,
+        session_id: SessionId,
+        run_id: RunId,
+        acp_session_id: &str,
+        updated_at: DateTime<Utc>,
+    ) -> Result<()> {
+        sqlx::query(
+            r"
+INSERT INTO run_session_acp_sessions (session_id, run_id, acp_session_id, updated_at_ms)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET
+    run_id = excluded.run_id,
+    acp_session_id = excluded.acp_session_id,
+    updated_at_ms = excluded.updated_at_ms
+",
+        )
+        .bind(session_id.to_string())
+        .bind(run_id.to_string())
+        .bind(acp_session_id)
+        .bind(updated_at.timestamp_millis())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The ACP agent session last recorded for `session_id`.
+    pub async fn get_acp_session(&self, session_id: SessionId) -> Result<Option<String>> {
+        let row =
+            sqlx::query("SELECT acp_session_id FROM run_session_acp_sessions WHERE session_id = ?")
+                .bind(session_id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row
+            .map(|row| row.try_get::<String, _>("acp_session_id"))
+            .transpose()?)
+    }
 }
 
 fn record_from_row(row: &SqliteRow) -> Result<StoredSessionRecord> {
@@ -128,6 +168,29 @@ mod tests {
         record.created_at = millis;
         record.updated_at = millis;
         record
+    }
+
+    #[tokio::test]
+    async fn an_acp_session_id_round_trips_and_is_replaced() {
+        let store = RunSessionRecordStore::new(test_support::in_memory_pool_with(&[
+            fabro_db::RUN_SESSION_ACP_SESSIONS_MIGRATION_SQL,
+        ]));
+        let session_id = SessionId::new();
+        let at = Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap();
+
+        assert_eq!(store.get_acp_session(session_id).await.unwrap(), None);
+        store
+            .put_acp_session(session_id, fixtures::RUN_1, "agent-1", at)
+            .await
+            .unwrap();
+        store
+            .put_acp_session(session_id, fixtures::RUN_1, "agent-2", at)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.get_acp_session(session_id).await.unwrap().as_deref(),
+            Some("agent-2")
+        );
     }
 
     #[tokio::test]

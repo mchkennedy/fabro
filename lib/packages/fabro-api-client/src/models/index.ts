@@ -1,3 +1,5 @@
+export * from './acp-agent-settings';
+export * from './acp-stdio-config';
 export * from './agent-error-data';
 export * from './agent-error-kind';
 export * from './agent-event-props';

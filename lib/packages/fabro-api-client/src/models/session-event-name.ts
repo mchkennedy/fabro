@@ -28,7 +28,8 @@ export const SessionEventName = {
     RUN_SESSION_TOOL_CALL_COMPLETED: 'run.session.tool_call.completed',
     RUN_SESSION_TURN_SUCCEEDED: 'run.session.turn.succeeded',
     RUN_SESSION_TURN_FAILED: 'run.session.turn.failed',
-    RUN_SESSION_TURN_INTERRUPTED: 'run.session.turn.interrupted'
+    RUN_SESSION_TURN_INTERRUPTED: 'run.session.turn.interrupted',
+    RUN_SESSION_NOTICE: 'run.session.notice'
 } as const;
 
 export type SessionEventName = typeof SessionEventName[keyof typeof SessionEventName];

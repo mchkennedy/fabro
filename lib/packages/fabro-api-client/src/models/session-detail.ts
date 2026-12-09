@@ -39,8 +39,19 @@ export interface SessionDetail {
      * LLM provider identifier.
      */
     'provider'?: string | null;
+    /**
+     * Where the session\'s turns run: `api` (a model through Fabro\'s provider API) or `acp` (the run\'s ACP agent, in the run\'s sandbox). Absent or null on sessions created on the API.
+     */
+    'backend'?: SessionDetailBackendEnum | null;
     'active_turn': SessionTurn | null;
     'created_at': string;
     'updated_at': string;
     'last_seq': number;
 }
+
+export const SessionDetailBackendEnum = {
+    API: 'api',
+    ACP: 'acp'
+} as const;
+
+export type SessionDetailBackendEnum = typeof SessionDetailBackendEnum[keyof typeof SessionDetailBackendEnum];

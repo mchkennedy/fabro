@@ -54,6 +54,12 @@ export interface AskFabroAdapterOptions {
   runId: string;
   /** Catalog model id used when creating a fresh session. */
   defaultModel?: string | null;
+  /**
+   * Where the run's Ask Fabro sessions run. On `acp` the run's ACP agent
+   * owns its model, so a fresh session names none (a session that names a
+   * model is on the API).
+   */
+  backend?: "api" | "acp" | null;
   /** Override session persistence; defaults to `sessionStorage` keyed by run. */
   persistedSession?: PersistedSessionState;
   /** Override stream impl for tests. */
@@ -163,6 +169,17 @@ export function applyTurnEvent(
     return true;
   }
 
+  if (eventName === "run.session.notice") {
+    // A notice from Fabro about the turn (a rejected tool call, a workspace
+    // change during a read-only turn), shown as its own note.
+    const message = typeof props.message === "string" ? props.message : "";
+    if (!message) return false;
+    const label = props.level === "warning" ? "Warning" : "Note";
+    acc.parts.push({ type: "text", text: `_${label}: ${message}_` });
+    acc.activeTextIndex = null;
+    return true;
+  }
+
   if (eventName === "run.session.tool_call.completed") {
     const toolCallId = typeof props.tool_call_id === "string"
       ? props.tool_call_id
@@ -234,7 +251,9 @@ export function createAskFabroAdapter(
   async function ensureSession(): Promise<string> {
     if (sessionId) return sessionId;
     const body: { title?: string; model?: string } = { title: "Ask Fabro" };
-    if (options.defaultModel) body.model = options.defaultModel;
+    if (options.defaultModel && options.backend !== "acp") {
+      body.model = options.defaultModel;
+    }
     const created = await createSession(options.runId, body);
     sessionId = created.id;
     persisted.write(options.runId, sessionId);

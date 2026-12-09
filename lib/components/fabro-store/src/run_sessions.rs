@@ -53,6 +53,7 @@ impl RunSessionProjection {
                     record.title.clone_from(&props.title);
                     record.model.clone_from(&props.model);
                     record.provider.clone_from(&props.provider);
+                    record.backend = props.backend;
                     self.sessions.insert(session_id, ProjectedRunSession {
                         record,
                         last_seq: event.seq,
@@ -74,7 +75,8 @@ impl RunSessionProjection {
                 | SessionEventBody::AssistantMessage(_)
                 | SessionEventBody::AssistantDelta(_)
                 | SessionEventBody::ToolCallStarted(_)
-                | SessionEventBody::ToolCallCompleted(_) => {
+                | SessionEventBody::ToolCallCompleted(_)
+                | SessionEventBody::Notice(_) => {
                     if let Some(session) = self.sessions.get_mut(&session_id) {
                         session.last_seq = event.seq;
                         session.record.updated_at = event.ts;
@@ -135,6 +137,7 @@ mod tests {
                     title:    Some("Ask".to_string()),
                     model:    Some("test-model".to_string()),
                     provider: None,
+                    backend:  None,
                 }),
             ),
             event(
@@ -203,6 +206,7 @@ mod tests {
                     title:    None,
                     model:    None,
                     provider: None,
+                    backend:  None,
                 }),
             ),
             event(
@@ -244,6 +248,7 @@ mod tests {
                     title:    Some("First".to_string()),
                     model:    None,
                     provider: None,
+                    backend:  None,
                 }),
             ),
             event(
@@ -253,6 +258,7 @@ mod tests {
                     title:    Some("Second".to_string()),
                     model:    None,
                     provider: None,
+                    backend:  None,
                 }),
             ),
             event(

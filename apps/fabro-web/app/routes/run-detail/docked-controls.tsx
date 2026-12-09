@@ -51,6 +51,7 @@ export function RunDetailAskFabroShell({
 }) {
   const askAvailable = askFabro?.available ?? false;
   const askDefaultModel = askFabro?.default_model ?? null;
+  const askBackend = askFabro?.backend ?? null;
   const [askOpen, setAskOpen] = useState(false);
   const [askWidth, setAskWidth] = useState(SIDEBAR_WIDTH);
   const [resizeActive, setResizeActive] = useState(false);
@@ -85,6 +86,7 @@ export function RunDetailAskFabroShell({
             onClose={() => setAskOpen(false)}
             runId={runId}
             defaultModel={askDefaultModel}
+            backend={askBackend}
             width={askWidth}
             onWidthChange={setAskWidth}
             onResizeActiveChange={setResizeActive}

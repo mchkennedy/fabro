@@ -73,6 +73,15 @@ fn render_event(event: &SessionEvent, json_output: bool) -> Result<()> {
         SessionEventBody::AssistantMessage(props) if !props.text.is_empty() => {
             println!("{}", props.text);
         }
+        SessionEventBody::Notice(props) => {
+            #[expect(
+                clippy::print_stderr,
+                reason = "a notice about the turn goes beside the answer, not into it"
+            )]
+            {
+                eprintln!("[{}] {}", props.level, props.message);
+            }
+        }
         _ => {}
     }
     Ok(())

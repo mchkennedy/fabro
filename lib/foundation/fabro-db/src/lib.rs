@@ -36,6 +36,12 @@ pub const DROP_RUN_EVENTS_MIGRATION_SQL: &str =
 pub const RUN_SESSION_RECORDS_MIGRATION_SQL: &str =
     include_str!("../migrations/2026091101_run_session_records.sql");
 
+/// The Ask Fabro ACP session migration (`run_session_acp_sessions`), exposed
+/// so fixtures in other crates can install the production schema without a
+/// filesystem path into this crate.
+pub const RUN_SESSION_ACP_SESSIONS_MIGRATION_SQL: &str =
+    include_str!("../migrations/2026120901_run_session_acp_sessions.sql");
+
 /// The Ask Fabro session events migration (`run_session_events`), exposed so
 /// fixtures in other crates can install the production schema without a
 /// filesystem path into this crate.

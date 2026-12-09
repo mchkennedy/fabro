@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use fabro_acp::AcpSession;
+use fabro_types::session_event::SessionNoticeCode;
 use fabro_types::{SessionId, TurnId};
 use pebble_coding_agent::CodingAgent;
+use sandbox_driver::Sandbox;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 use tokio_util::sync::CancellationToken;
 
@@ -88,16 +91,56 @@ impl SessionRuntimeManager {
 
 /// The live coding agent behind one Ask Fabro session, when this process has
 /// one. A process that has none resumes the agent from its stored record.
+///
+/// A session on the ACP backend keeps its agent process in `acp` instead;
+/// the two slots never both hold an agent, since a session's backend is
+/// fixed at its creation.
 pub(crate) struct SessionRuntimeEntry {
     agent:       AsyncMutex<Option<CodingAgent>>,
+    acp:         AsyncMutex<Option<AcpSessionRuntime>>,
     active_turn: Mutex<Option<ActiveTurn>>,
+}
+
+/// An Ask Fabro session's live ACP agent: the process in the run's sandbox,
+/// and what the next turn needs to know about it.
+pub(crate) struct AcpSessionRuntime {
+    pub(crate) session:           AcpSession,
+    /// The run's sandbox, where the agent runs and where the workspace
+    /// check runs.
+    pub(crate) sandbox:           Arc<dyn Sandbox>,
+    pub(crate) working_directory: String,
+    /// The agent's name for the transcript (`model` on its messages).
+    pub(crate) agent_name:        String,
+    /// Whether the agent has been given the analyst contract: false until
+    /// the first turn of this process's session, unless the agent loaded
+    /// a conversation that already holds it.
+    pub(crate) briefed:           bool,
+    /// Notices the next turn reports (how the session was opened).
+    pub(crate) pending_notices:   Vec<(SessionNoticeCode, String)>,
+    /// An earlier conversation the agent does not remember, given to it on
+    /// its first turn.
+    pub(crate) replay:            Option<String>,
 }
 
 impl SessionRuntimeEntry {
     fn new() -> Self {
         Self {
             agent:       AsyncMutex::new(None),
+            acp:         AsyncMutex::new(None),
             active_turn: Mutex::new(None),
+        }
+    }
+
+    pub(crate) async fn lock_acp(&self) -> AsyncMutexGuard<'_, Option<AcpSessionRuntime>> {
+        self.acp.lock().await
+    }
+
+    /// Stop the live ACP agent, so the next turn starts (and tries to load)
+    /// a new one.
+    pub(crate) async fn clear_acp(&self) {
+        let mut slot = self.acp.lock().await;
+        if let Some(mut runtime) = slot.take() {
+            runtime.session.shutdown().await;
         }
     }
 

@@ -93,10 +93,10 @@ use fabro_types::settings::server::{
 };
 use fabro_types::usage_rollup::{ProjectionUsageRollup, usage_rollup_from_projection};
 use fabro_types::{
-    AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason, InterviewQuestionRecord,
-    ModelRef, ModelTestMode, PendingReason, Principal, PullRequestLink, QuestionType,
-    RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind, RunStreamItem,
-    RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
+    AgentBackend, AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason,
+    InterviewQuestionRecord, ModelRef, ModelTestMode, PendingReason, Principal, PullRequestLink,
+    QuestionType, RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind,
+    RunStreamItem, RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
 };
 use fabro_util::error::{SharedError, collect_chain, render_compact_with_causes};
 use fabro_util::version::FABRO_VERSION;
@@ -1327,7 +1327,7 @@ impl AskFabroReadiness {
             .is_none()
         {
             Some(AskFabroUnavailableReason::SandboxNotReady)
-        } else if self.default_model.is_none() {
+        } else if run.ask_fabro.backend == AgentBackend::Api && self.default_model.is_none() {
             Some(AskFabroUnavailableReason::LlmUnconfigured)
         } else {
             None
@@ -1337,6 +1337,7 @@ impl AskFabroReadiness {
             available: unavailable_reason.is_none(),
             unavailable_reason,
             default_model: self.default_model.clone(),
+            backend: run.ask_fabro.backend,
         }
     }
 }

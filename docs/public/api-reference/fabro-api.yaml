@@ -8242,6 +8242,13 @@ components:
             - $ref: "#/components/schemas/ProviderId"
             - type: "null"
           description: Provider selected when the session was created.
+        backend:
+          type: ["string", "null"]
+          enum: [api, acp, null]
+          description: >-
+            Where the session's turns run: `api` (a model through Fabro's
+            provider API) or `acp` (the run's ACP agent, in the run's
+            sandbox). Absent or null on sessions created on the API.
         active_turn:
           oneOf:
             - $ref: "#/components/schemas/SessionTurn"
@@ -8280,6 +8287,13 @@ components:
             - $ref: "#/components/schemas/ProviderId"
             - type: "null"
           description: Provider selected when the session was created.
+        backend:
+          type: ["string", "null"]
+          enum: [api, acp, null]
+          description: >-
+            Where the session's turns run: `api` (a model through Fabro's
+            provider API) or `acp` (the run's ACP agent, in the run's
+            sandbox). Absent or null on sessions created on the API.
         active_turn:
           oneOf:
             - $ref: "#/components/schemas/SessionTurn"
@@ -8322,6 +8336,13 @@ components:
             - $ref: "#/components/schemas/ProviderId"
             - type: "null"
           description: Provider selected when the session was created.
+        backend:
+          type: ["string", "null"]
+          enum: [api, acp, null]
+          description: >-
+            Where the session's turns run: `api` (a model through Fabro's
+            provider API) or `acp` (the run's ACP agent, in the run's
+            sandbox). Absent or null on sessions created on the API.
         active_turn:
           oneOf:
             - $ref: "#/components/schemas/SessionTurn"
@@ -8393,6 +8414,7 @@ components:
         - run.session.turn.succeeded
         - run.session.turn.failed
         - run.session.turn.interrupted
+        - run.session.notice
 
     SessionEvent:
       description: >-
@@ -13373,6 +13395,7 @@ components:
         - available
         - unavailable_reason
         - default_model
+        - backend
       properties:
         available:
           type: boolean
@@ -13385,6 +13408,14 @@ components:
             - null
         default_model:
           type: ["string", "null"]
+        backend:
+          type: string
+          enum: [api, acp]
+          description: >-
+            Where a new session on this run runs: `acp` when the run's
+            settings say `[run.agent] backend = "acp"` and name an agent in
+            `[run.agent.acp]`, `api` otherwise. An `acp` session needs no
+            model; a request that names one is on the API.
 
     WorkflowRef:
       type: object
@@ -16295,6 +16326,13 @@ components:
           type: string
         config:
           $ref: "#/components/schemas/AcpStdioConfig"
+        read_only_mode:
+          type: string
+          description: >-
+            A session mode Ask Fabro selects (`session/set_mode`) when the
+            agent offers it, such as `plan`: the agent's own read-only mode,
+            beside the permission answers Fabro gives. Only
+            `[run.agent.acp]` takes it.
 
     AcpStdioConfig:
       type: object

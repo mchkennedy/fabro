@@ -5,6 +5,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray, VariantNames};
     Debug,
     Clone,
     Copy,
+    Default,
     PartialEq,
     Eq,
     Hash,
@@ -19,6 +20,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray, VariantNames};
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum AgentBackend {
+    #[default]
     Api,
     Acp,
 }

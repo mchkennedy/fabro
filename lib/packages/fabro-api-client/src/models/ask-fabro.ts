@@ -21,6 +21,10 @@ export interface AskFabro {
     'available': boolean;
     'unavailable_reason': AskFabroUnavailableReasonEnum | null;
     'default_model': string | null;
+    /**
+     * Where a new session on this run runs: `acp` when the run\'s settings say `[run.agent] backend = \"acp\"` and name an agent in `[run.agent.acp]`, `api` otherwise. An `acp` session needs no model; a request that names one is on the API.
+     */
+    'backend': AskFabroBackendEnum;
 }
 
 export const AskFabroUnavailableReasonEnum = {
@@ -30,3 +34,9 @@ export const AskFabroUnavailableReasonEnum = {
 } as const;
 
 export type AskFabroUnavailableReasonEnum = typeof AskFabroUnavailableReasonEnum[keyof typeof AskFabroUnavailableReasonEnum];
+export const AskFabroBackendEnum = {
+    API: 'api',
+    ACP: 'acp'
+} as const;
+
+export type AskFabroBackendEnum = typeof AskFabroBackendEnum[keyof typeof AskFabroBackendEnum];
