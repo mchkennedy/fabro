@@ -26,6 +26,12 @@ pub enum AgentBackend {
 }
 
 impl AgentBackend {
+    /// Whether this is the API backend, the default a record leaves out.
+    #[must_use]
+    pub fn is_api(&self) -> bool {
+        *self == Self::Api
+    }
+
     #[must_use]
     pub fn expected_values() -> String {
         <Self as VariantNames>::VARIANTS.join(", ")

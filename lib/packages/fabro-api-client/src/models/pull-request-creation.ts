@@ -30,9 +30,13 @@ export interface PullRequestCreation {
     'id': string;
     'status': PullRequestCreationStatus;
     /**
-     * Resolved model identifier used to generate the pull request content.
+     * Resolved model identifier used to generate the pull request content. Absent when `backend` is `acp`: the run\'s ACP agent owns its model.
      */
-    'model': string;
+    'model'?: string;
+    /**
+     * What writes the pull request content: a model through Fabro\'s provider API (`api`), or the run\'s ACP agent (`acp`), used when the request names no model and the run\'s settings name an agent in `[run.agent.acp]`. Absent means `api`.
+     */
+    'backend'?: PullRequestCreationBackendEnum;
     /**
      * Whether creation was allowed for a run without a successful conclusion.
      */
@@ -42,3 +46,10 @@ export interface PullRequestCreation {
     'pull_request'?: PullRequestLink | null;
     'error'?: string | null;
 }
+
+export const PullRequestCreationBackendEnum = {
+    API: 'api',
+    ACP: 'acp'
+} as const;
+
+export type PullRequestCreationBackendEnum = typeof PullRequestCreationBackendEnum[keyof typeof PullRequestCreationBackendEnum];

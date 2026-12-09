@@ -980,7 +980,8 @@ mod tests {
         let requested = |creation_id: PullRequestCreationId| {
             PlatformRecord::PullRequestRequested(PullRequestRequestedRecord {
                 creation_id,
-                model: "test-model".to_string(),
+                model: Some("test-model".to_string()),
+                backend: fabro_types::AgentBackend::Api,
                 force: false,
             })
         };

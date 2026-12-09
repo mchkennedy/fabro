@@ -139,6 +139,7 @@ impl RunView {
                     id:           record.creation_id,
                     status:       PullRequestCreationStatus::Pending,
                     model:        record.model.clone(),
+                    backend:      record.backend,
                     force:        record.force,
                     requested_at: at,
                     updated_at:   at,

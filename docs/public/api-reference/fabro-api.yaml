@@ -14052,7 +14052,11 @@ components:
           example: false
         model:
           type: ["string", "null"]
-          description: Optional model override for generating the pull request description.
+          description: >-
+            Optional model override for generating the pull request
+            description. A request that names one is written on the API; one
+            that names none is written by the run's ACP agent when the run's
+            settings name one, and by the default model otherwise.
           example: claude-sonnet-4-6
 
     PullRequestCreationId:
@@ -14074,7 +14078,6 @@ components:
       required:
         - id
         - status
-        - model
         - force
         - requested_at
         - updated_at
@@ -14085,7 +14088,18 @@ components:
           $ref: "#/components/schemas/PullRequestCreationStatus"
         model:
           type: string
-          description: Resolved model identifier used to generate the pull request content.
+          description: >-
+            Resolved model identifier used to generate the pull request
+            content. Absent when `backend` is `acp`: the run's ACP agent
+            owns its model.
+        backend:
+          type: string
+          enum: [api, acp]
+          description: >-
+            What writes the pull request content: a model through Fabro's
+            provider API (`api`), or the run's ACP agent (`acp`), used when
+            the request names no model and the run's settings name an agent
+            in `[run.agent.acp]`. Absent means `api`.
         force:
           type: boolean
           description: Whether creation was allowed for a run without a successful conclusion.

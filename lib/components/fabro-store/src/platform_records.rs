@@ -27,9 +27,9 @@
 use std::sync::Arc;
 
 use fabro_types::{
-    ArtifactSource, BlobHash, DiffSummary, GitIdentity, PairId, PairTarget, Principal,
-    PullRequestCreationId, PullRequestLink, RunControlAction, RunId, RunNoticeLevel, RunSpec,
-    RunStatus,
+    AgentBackend, ArtifactSource, BlobHash, DiffSummary, GitIdentity, PairId, PairTarget,
+    Principal, PullRequestCreationId, PullRequestLink, RunControlAction, RunId, RunNoticeLevel,
+    RunSpec, RunStatus,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -543,7 +543,13 @@ pub struct PullRequestCreatedRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestRequestedRecord {
     pub creation_id: PullRequestCreationId,
-    pub model:       String,
+    /// The model on the API backend; absent on the ACP backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model:       Option<String>,
+    /// What writes the pull request text. Absent means the API (every
+    /// record written before the ACP backend).
+    #[serde(default, skip_serializing_if = "AgentBackend::is_api")]
+    pub backend:     AgentBackend,
     #[serde(default)]
     pub force:       bool,
 }
@@ -929,7 +935,8 @@ mod tests {
             PlatformRecordKind::PullRequestRequested => {
                 PlatformRecord::PullRequestRequested(PullRequestRequestedRecord {
                     creation_id: PullRequestCreationId::new(),
-                    model:       "gpt-5.4".to_string(),
+                    model:       Some("gpt-5.4".to_string()),
+                    backend:     AgentBackend::Api,
                     force:       false,
                 })
             }
@@ -996,6 +1003,39 @@ mod tests {
                 Some(*kind)
             );
         }
+    }
+
+    #[test]
+    fn a_pull_request_request_names_its_backend_only_off_the_api() {
+        let creation_id = PullRequestCreationId::new();
+        // A record written before the ACP backend reads as an API request.
+        let earlier: PullRequestRequestedRecord = serde_json::from_value(json!({
+            "creation_id": creation_id,
+            "model": "gpt-5.4",
+        }))
+        .expect("an earlier record decodes");
+        assert_eq!(earlier.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(earlier.backend, AgentBackend::Api);
+        assert_eq!(
+            serde_json::to_value(&earlier).expect("the record serializes"),
+            json!({"creation_id": creation_id, "model": "gpt-5.4", "force": false})
+        );
+
+        let acp = PullRequestRequestedRecord {
+            creation_id,
+            model: None,
+            backend: AgentBackend::Acp,
+            force: true,
+        };
+        let value = serde_json::to_value(&acp).expect("the record serializes");
+        assert_eq!(
+            value,
+            json!({"creation_id": creation_id, "backend": "acp", "force": true})
+        );
+        assert_eq!(
+            serde_json::from_value::<PullRequestRequestedRecord>(value).expect("it decodes"),
+            acp
+        );
     }
 
     #[tokio::test]

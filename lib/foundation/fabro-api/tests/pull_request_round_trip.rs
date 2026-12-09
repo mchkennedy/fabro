@@ -68,6 +68,24 @@ fn pull_request_creation_reuses_domain_type() {
 }
 
 #[test]
+fn an_acp_pull_request_creation_round_trips_without_a_model() {
+    let fixture = json!({
+        "id": "01KYYK70WTZT2E551P3H5P0059",
+        "status": "pending",
+        "backend": "acp",
+        "force": false,
+        "requested_at": "2026-08-01T12:00:00Z",
+        "updated_at": "2026-08-01T12:00:00Z"
+    });
+    let creation: fabro_api::types::PullRequestCreation =
+        serde_json::from_value(fixture.clone()).expect("creation should deserialize");
+
+    assert_eq!(creation.model, None);
+    assert_eq!(creation.backend, fabro_types::AgentBackend::Acp);
+    assert_eq!(serde_json::to_value(creation).unwrap(), fixture);
+}
+
+#[test]
 fn merge_request_reuses_run_merge_strategy_type() {
     let request: MergeRunPullRequestRequest = serde_json::from_value(json!({ "method": "squash" }))
         .expect("merge request should deserialize");

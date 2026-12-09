@@ -4,6 +4,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::id::ulid_id;
+use crate::llm_backend::AgentBackend;
 
 ulid_id!(PullRequestCreationId);
 
@@ -24,7 +25,14 @@ pub enum PullRequestCreationStatus {
 pub struct PullRequestCreation {
     pub id:           PullRequestCreationId,
     pub status:       PullRequestCreationStatus,
-    pub model:        String,
+    /// The model that writes the pull request text on the API backend;
+    /// absent on the ACP backend, where the run's agent owns its model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model:        Option<String>,
+    /// What writes the pull request text: a model through the provider API,
+    /// or the run's ACP agent. Absent means the API.
+    #[serde(default, skip_serializing_if = "AgentBackend::is_api")]
+    pub backend:      AgentBackend,
     pub force:        bool,
     pub requested_at: DateTime<Utc>,
     pub updated_at:   DateTime<Utc>,
@@ -323,6 +331,38 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_pull_request_creation_names_an_acp_writer_and_no_model() {
+        let at: DateTime<Utc> = "2026-08-31T12:00:00Z".parse().unwrap();
+        let creation = PullRequestCreation {
+            id:           PullRequestCreationId::new(),
+            status:       PullRequestCreationStatus::Pending,
+            model:        None,
+            backend:      AgentBackend::Acp,
+            force:        false,
+            requested_at: at,
+            updated_at:   at,
+            pull_request: None,
+            error:        None,
+        };
+        let value = serde_json::to_value(&creation).unwrap();
+        assert_eq!(value["backend"], "acp");
+        assert!(value.get("model").is_none());
+        assert_eq!(
+            serde_json::from_value::<PullRequestCreation>(value).unwrap(),
+            creation
+        );
+
+        let api = PullRequestCreation {
+            model: Some("gpt-5.4".to_string()),
+            backend: AgentBackend::Api,
+            ..creation
+        };
+        let value = serde_json::to_value(&api).unwrap();
+        assert_eq!(value["model"], "gpt-5.4");
+        assert!(value.get("backend").is_none());
+    }
 
     #[test]
     fn pull_request_link_serializes_computed_html_url() {

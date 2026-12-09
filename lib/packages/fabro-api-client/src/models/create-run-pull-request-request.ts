@@ -23,7 +23,7 @@ export interface CreateRunPullRequestRequest {
      */
     'force': boolean;
     /**
-     * Optional model override for generating the pull request description.
+     * Optional model override for generating the pull request description. A request that names one is written on the API; one that names none is written by the run\'s ACP agent when the run\'s settings name one, and by the default model otherwise.
      */
     'model'?: string | null;
 }
