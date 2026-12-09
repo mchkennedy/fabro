@@ -388,9 +388,9 @@ command = "claude-code-acp"
 
 | Key | Type / values | Default | Description |
 |---|---|---|---|
-| `acp` | table | None | The ACP agent LLM uses on `backend = "acp"` run when the graph and<br />the node name none: `command = "..."`, or a `config` table with<br />`command`, `args` and `env`. |
+| `acp` | table | None | The ACP agent LLM uses on `backend = "acp"` run when the graph and<br />the node name none: `command = "..."`, or a `config` table with<br />`command`, `args` and `env`. Also `read_only_mode` (a session mode<br />Ask Fabro selects) and `fabro_mcp`: how the run tools reach the<br />agent, `"auto"` (default: HTTP when the agent takes it and can reach<br />the server, else stdio through `fabro mcp start`), `"http"`,<br />`"stdio"` or `"off"`. |
 | `backend` | "api" \| "acp" | "api" | The default backend for every LLM use of the run: agent and prompt<br />nodes, prompted fan-ins, and prompt and agent hooks. A graph<br />`backend`, a stylesheet rule or a node attribute overrides it. |
-| `fabro_tools` | boolean | false | Allow workflow agents to use Fabro run-management tools. |
+| `fabro_tools` | boolean | false | Allow workflow agents to use Fabro run-management tools. On ACP<br />they are offered to the agent as the `fabro` MCP server (see<br />`fabro_mcp`). |
 | `mcps` | table | None | Agent-scoped MCP server entries, keyed by name. |
 
 ## `[run.agent.mcps.<name>]`

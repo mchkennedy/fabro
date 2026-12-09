@@ -75,7 +75,7 @@ The agent owns its model, provider, login and tools, so on ACP:
 
 - `--model`, `--provider`, `--skills-dir` and a server target (`--server` or `FABRO_SERVER`) are errors; `[cli.exec.model]` is ignored with a note. `--backend api` with `--acp-command` is an error.
 - `--permissions` answers the permission requests the agent makes, by the tool kind it reports: `read`, `search` and `think` at `read-only`; also `edit`, `delete` and `move` at `read-write`; everything at `full`. A request outside the level is asked in the terminal when interactive (`always` raises the level for the session), and refused with `--auto-approve` or without a TTY. An agent that runs a tool without asking is not stopped by this.
-- MCP servers from `[cli.exec.agent.mcps]` reach the agent when it accepts their transport (stdio always; HTTP and SSE when it says it supports them); the others are left out with a warning.
+- MCP servers from `[cli.exec.agent.mcps]` reach the agent when it accepts their transport (stdio always; HTTP and SSE when it says it supports them). stderr lists each server offered and each left out. `fabro exec` has no run, so it offers no run tools. See [Run Fabro on an ACP agent](/agents/acp).
 - Ctrl-C sends `session/cancel`, waits a few seconds for the agent to stop, then stops it. The session ends as interrupted, with the same exit code as an interrupted API session.
 
 Text output shows the agent's progress on stderr and its answer on stdout; `--verbose` adds each tool call's input and output and the agent's plans. `--output-format json` prints one JSON object per line: first `{"backend":"acp","agent":...,"session_id":...}`, then one line per ACP event (`text_delta`, `thought_delta`, `assistant_message`, `tool_call_started`, `tool_call_finished`, `plan`, `permission_decided`, `turn_ended`, tagged by `type`). This schema is not the API backend's Pebble event stream; a consumer of one does not read the other.
@@ -685,6 +685,7 @@ fabro mcp start [OPTIONS]
 
 | Option | Description |
 | --- | --- |
+| `--run <run_id>` | Bridge to this run's MCP endpoint instead of serving every run tool as the signed-in user: the run's tools, as the run's token in FABRO_MCP_TOKEN allows (how a run offers its tools to an ACP agent over stdio) |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
 | `--storage-dir <storage_dir>` | Local storage directory (default: ~/.fabro/storage) |
 
