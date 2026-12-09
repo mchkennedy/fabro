@@ -15,17 +15,21 @@ fn agent_line(agent: &ScriptedAcpAgent) -> String {
     let command = agent.command();
     std::iter::once(command.program.as_str())
         .chain(command.args.iter().map(String::as_str))
-        .map(|word| shlex::try_quote(word).unwrap().into_owned())
+        .map(|word| {
+            shlex::try_quote(word)
+                .expect("the word quotes")
+                .into_owned()
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
+    String::from_utf8(output.stdout.clone()).expect("stdout is UTF-8")
 }
 
 fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).unwrap()
+    String::from_utf8(output.stderr.clone()).expect("stderr is UTF-8")
 }
 
 #[test]
