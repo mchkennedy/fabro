@@ -8,7 +8,7 @@ import type {
 } from "@qltysh/fabro-api-client";
 
 import { makeUsage } from "../lib/test-fixtures";
-import { EventDetails, ModelUsagePopover } from "./run-stages";
+import { EventDetails, ModelUsagePopover, StageMcpServers } from "./run-stages";
 
 const RUN_START = "2026-04-09T12:00:00Z";
 
@@ -146,5 +146,27 @@ describe("ModelUsagePopover usage", () => {
     expect(html).toContain("kimi-k3");
     expect(html).toContain("Cost");
     expect(html).toContain("$0.72");
+  });
+});
+
+describe("StageMcpServers", () => {
+  test("names the offered servers and why the others were not offered", () => {
+    const html = renderToStaticMarkup(
+      <StageMcpServers
+        report={{
+          offered: [{ name: "docs", transport: "http" }],
+          dropped: [{ name: "fabro", transport: "auto", reason: "no route to the server" }],
+        }}
+      />,
+    );
+    expect(html).toContain("MCP servers: docs (http)");
+    expect(html).toContain("Not offered: fabro (auto): no route to the server");
+  });
+
+  test("says when nothing was offered", () => {
+    const html = renderToStaticMarkup(
+      <StageMcpServers report={{ offered: [], dropped: [] }} />,
+    );
+    expect(html).toContain("none offered");
   });
 });

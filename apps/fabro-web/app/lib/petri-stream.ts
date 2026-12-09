@@ -608,6 +608,59 @@ export function agentEnvelopesOf(items: PetriStream): PetriAgentEnvelope[] {
   return out;
 }
 
+/** An MCP server an ACP agent stage was offered, or one it was not. */
+export interface StageMcpServer {
+  name: string;
+  /** `http`, `sse`, `stdio`, or for Fabro's own tools the mode tried. */
+  transport: string;
+  /** Why it was not offered; absent for an offered server. */
+  reason?: string;
+}
+
+/** Which MCP servers an ACP agent stage's session was offered. */
+export interface StageMcpReport {
+  offered: StageMcpServer[];
+  dropped: StageMcpServer[];
+}
+
+/** The custom event kind Petri's ACP agent steps report MCP servers under. */
+export const ACP_MCP_EVENT = "attractor.acp.mcp";
+
+function mcpServersOf(value: unknown, withReason: boolean): StageMcpServer[] {
+  if (!Array.isArray(value)) return [];
+  const out: StageMcpServer[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const name = getString(entry, "name");
+    if (!name) continue;
+    const server: StageMcpServer = { name, transport: getString(entry, "transport") ?? "" };
+    if (withReason) server.reason = getString(entry, "reason") ?? "";
+    out.push(server);
+  }
+  return out;
+}
+
+/**
+ * The MCP servers a stage's latest ACP session was offered and the ones it
+ * was not, from the `attractor.acp.mcp` event Petri records with
+ * `step.progress.recorded` (`{kind, node, firing, attempt, offered, dropped}`,
+ * names and transports only). `null` when the stage recorded none: a native
+ * stage, or an ACP stage offered nothing.
+ */
+export function mcpReportOf(items: PetriStream): StageMcpReport | null {
+  let latest: StageMcpReport | null = null;
+  for (const item of items) {
+    if (petriEventName(item) !== "step.progress.recorded") continue;
+    const custom = getObject(getObject(petriBody(item), "ev"), "custom");
+    if (getString(custom, "kind") !== ACP_MCP_EVENT || !custom) continue;
+    latest = {
+      offered: mcpServersOf(custom.offered, false),
+      dropped: mcpServersOf(custom.dropped, true),
+    };
+  }
+  return latest;
+}
+
 /**
  * The condition a `route.applied` item's edge matched, as written: the
  * record's `edge` keys the subject node's `meta.edges`, whose entry carries

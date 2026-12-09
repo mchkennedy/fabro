@@ -17,6 +17,7 @@ import {
   itemsForStage,
   parallelOverviewFromProjection,
   matchedCondition,
+  mcpReportOf,
   outputLossNote,
   parsePetriInterviewPairs,
   petriEventName,
@@ -392,5 +393,50 @@ describe("stage renderers", () => {
     const message = envelopes.find((envelope) => envelope.variant === "AssistantMessage");
     expect(message?.payload.text).toBe("A haiku, added.");
     expect(agentEnvelopesOf(itemsForStage(command.stream, "say@1"))).toEqual([]);
+  });
+
+  test("an ACP stage's MCP servers are read from its latest report", () => {
+    const report = (
+      seq: number,
+      custom: Record<string, unknown>,
+    ): RunStreamItem => ({
+      run_id: "run",
+      stream_seq: seq,
+      kind: "petri",
+      id: String(seq),
+      recorded_at: 1_789_706_579_000,
+      item: {
+        id: { log: "execution", execution: 0, seq, index: 0 },
+        origin: "external",
+        context: { invocation: 0, execution: 0 },
+        subject: { node: { id: 2, name: "work", kind: "attractor/agent", meta: { kind: "agent" } }, firing: 2, visit: 1, attempt: 1, generation: 0, branch: { role: "none" } },
+        record: {
+          seq,
+          body: { event: "step.progress.recorded", firing: 2, attempt: 1, ev: { custom } },
+        },
+        derived: {},
+      },
+    });
+    const first = report(4, {
+      kind: "attractor.acp.mcp",
+      node: "work",
+      offered: [],
+      dropped: [{ name: "fabro", transport: "http", reason: "the agent does not advertise HTTP MCP support" }],
+    });
+    const retried = report(9, {
+      kind: "attractor.acp.mcp",
+      node: "work",
+      offered: [{ name: "fabro", transport: "stdio" }, { name: "docs", transport: "http" }],
+      dropped: [],
+    });
+    expect(mcpReportOf([first])).toEqual({
+      offered: [],
+      dropped: [{ name: "fabro", transport: "http", reason: "the agent does not advertise HTTP MCP support" }],
+    });
+    expect(mcpReportOf([first, retried])).toEqual({
+      offered: [{ name: "fabro", transport: "stdio" }, { name: "docs", transport: "http" }],
+      dropped: [],
+    });
+    expect(mcpReportOf(itemsForStage(hello.stream, "greet@1"))).toBeNull();
   });
 });

@@ -83,6 +83,7 @@ import { plural } from "../lib/plural";
 import {
   agentEnvelopesOf,
   commandOutcomeOf,
+  mcpReportOf,
   commandScriptOf,
   outputLossNote,
   debugRowSearchText,
@@ -95,6 +96,7 @@ import {
   reducerTranscriptFromProjection,
   type CommandOutputLoss,
   type DebugRow,
+  type StageMcpReport,
 } from "../lib/petri-stream";
 import {
   useRun,
@@ -2070,6 +2072,36 @@ function EventsToolbar({
   );
 }
 
+/**
+ * The MCP servers an ACP agent stage's session was offered, and the ones it
+ * was not with why: Fabro's run tools (`fabro`) and the run's
+ * `[run.agent.mcps]`.
+ */
+export function StageMcpServers({ report }: { report: StageMcpReport }) {
+  return (
+    <div
+      data-testid="stage-mcp-servers"
+      className="mx-2 mb-4 rounded-md border border-line px-3 py-2 text-xs"
+    >
+      <p className="text-fg-muted">
+        MCP servers:{" "}
+        {report.offered.length > 0
+          ? report.offered
+              .map((server) => `${server.name} (${server.transport})`)
+              .join(", ")
+          : "none offered"}
+      </p>
+      {report.dropped.map((server) => (
+        <p key={`${server.name}-${server.transport}`} className="mt-1 text-amber">
+          Not offered: {server.name}
+          {server.transport ? ` (${server.transport})` : ""}
+          {server.reason ? `: ${server.reason}` : ""}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 function StageActivityBody({
   effectiveTab,
   renderer,
@@ -2088,6 +2120,7 @@ function StageActivityBody({
   contextData,
   stages,
   petri,
+  mcpReport,
 }: {
   effectiveTab: EventsTab;
   renderer: StageRenderer;
@@ -2107,10 +2140,15 @@ function StageActivityBody({
   stages: Stage[];
   /** What the stage's renderers show, derived from the stream and projection. */
   petri: PetriStageViews;
+  /** The MCP servers an ACP agent stage was offered, when it recorded them. */
+  mcpReport: StageMcpReport | null;
 }) {
   const { turns, pendingTools } = activity;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto pt-6 pb-[calc(1.5rem+var(--fabro-interview-dock-clearance,0px))]">
+      {renderer === "agent" &&
+        (effectiveTab === "primary" || effectiveTab === "chat") &&
+        mcpReport && <StageMcpServers report={mcpReport} />}
       {effectiveTab === "chat" ? (
         <StageChatView
           key={selectedStage.id}
@@ -2272,6 +2310,7 @@ function RunStageActivityStage({
     () => extractPetriStageContext(stageItems),
     [stageItems],
   );
+  const mcpReport = useMemo(() => mcpReportOf(stageItems), [stageItems]);
   const availableTabs = useMemo<EventsTab[]>(
     () =>
       EVENTS_TABS.filter((candidate) => {
@@ -2461,6 +2500,7 @@ function RunStageActivityStage({
           contextData={contextData}
           stages={stages}
           petri={petriViews}
+          mcpReport={mcpReport}
         />
       </div>
 
