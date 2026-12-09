@@ -398,7 +398,11 @@ fn resolve_agent(
 
 /// An ACP agent names exactly one of a command line and a stdio config, and
 /// the one it names has a program to start.
-fn validate_acp_agent(acp: &AcpAgentSettings, path: &str, errors: &mut Vec<ResolveError>) {
+pub(super) fn validate_acp_agent(
+    acp: &AcpAgentSettings,
+    path: &str,
+    errors: &mut Vec<ResolveError>,
+) {
     let reason = match (&acp.command, &acp.config) {
         (Some(_), Some(_)) => "set either `command` or `config`, not both",
         (None, None) => "set `command` or a `config` table",

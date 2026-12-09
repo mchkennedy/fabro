@@ -90,6 +90,20 @@ fn resolve_exec(exec: Option<&CliExecLayer>, errors: &mut Vec<ResolveError>) -> 
                     super::run::resolve_enabled_mcps(&agent.mcps, "cli.exec.agent.mcps", errors)
                 })
             }),
+            backend:     exec.agent.as_ref().and_then(|agent| agent.backend),
+            acp:         exec.agent.as_ref().and_then(|agent| {
+                let acp = agent.acp.as_ref()?;
+                super::run::validate_acp_agent(acp, "cli.exec.agent.acp", errors);
+                if acp.read_only_mode.is_some() {
+                    errors.push(ResolveError::Invalid {
+                        path:   "cli.exec.agent.acp.read_only_mode".to_string(),
+                        reason: "only `[run.agent.acp]` may set `read_only_mode` (Ask Fabro's \
+                                 mode); `fabro exec` follows `permissions`"
+                            .to_string(),
+                    });
+                }
+                Some(acp.clone())
+            }),
         },
     }
 }

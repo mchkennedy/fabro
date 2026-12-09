@@ -818,16 +818,19 @@ async fn answer_permission(
 
 /// One live session with an ACP agent process.
 pub struct AcpSession {
-    connection: Arc<Connection>,
-    inbound:    mpsc::UnboundedReceiver<Inbound>,
+    connection:          Arc<Connection>,
+    inbound:             mpsc::UnboundedReceiver<Inbound>,
     /// Whether the reader said the agent is gone.
-    gone:       bool,
-    control:    Arc<dyn ProcessControl>,
-    reader:     JoinHandle<()>,
-    session_id: String,
-    info:       AgentInfo,
-    origin:     SessionOrigin,
-    stopped:    bool,
+    gone:                bool,
+    control:             Arc<dyn ProcessControl>,
+    reader:              JoinHandle<()>,
+    session_id:          String,
+    info:                AgentInfo,
+    origin:              SessionOrigin,
+    stopped:             bool,
+    /// The MCP servers the agent was not given: HTTP or SSE servers it does
+    /// not say it takes.
+    dropped_mcp_servers: Vec<String>,
 }
 
 impl fmt::Debug for AcpSession {
@@ -873,6 +876,7 @@ impl AcpSession {
             info: AgentInfo::default(),
             origin: SessionOrigin::New,
             stopped: false,
+            dropped_mcp_servers: Vec::new(),
         };
         let cwd = transport.cwd();
         let timeout = config.handshake_timeout;
@@ -914,7 +918,19 @@ impl AcpSession {
             )
             .await?;
         self.info = AgentInfo::from_initialize(&initialized);
-        let mcp_servers: Vec<Value> = config.mcp_servers.iter().map(McpServer::to_wire).collect();
+        // Stdio servers every agent takes; HTTP and SSE only an agent that
+        // says it does.
+        let (offered, dropped): (Vec<&McpServer>, Vec<&McpServer>) =
+            config.mcp_servers.iter().partition(|server| match server {
+                McpServer::Stdio { .. } => true,
+                McpServer::Http { .. } => self.info.mcp_http,
+                McpServer::Sse { .. } => self.info.mcp_sse,
+            });
+        self.dropped_mcp_servers = dropped
+            .iter()
+            .map(|server| server.name().to_string())
+            .collect();
+        let mcp_servers: Vec<Value> = offered.into_iter().map(McpServer::to_wire).collect();
         if let Some(stored) = &config.resume {
             if self.info.load_session {
                 let params = json!({ "sessionId": stored, "cwd": cwd, "mcpServers": mcp_servers });
@@ -1000,6 +1016,13 @@ impl AcpSession {
     #[must_use]
     pub fn origin(&self) -> &SessionOrigin {
         &self.origin
+    }
+
+    /// The configured MCP servers the agent was not given, by name: HTTP or
+    /// SSE servers when the agent does not advertise that transport.
+    #[must_use]
+    pub fn dropped_mcp_servers(&self) -> &[String] {
+        &self.dropped_mcp_servers
     }
 
     /// Whether the agent process is still there to talk to.

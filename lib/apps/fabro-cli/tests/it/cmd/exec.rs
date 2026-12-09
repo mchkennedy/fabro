@@ -263,6 +263,8 @@ fn help() {
           --verbose                        Print tool results, the transcript, and full LLM request/response JSON to stderr
           --skills-dir <SKILLS_DIR>        Directory containing skill files (overrides default discovery)
           --output-format <OUTPUT_FORMAT>  Output format (text for human-readable, json for NDJSON event stream) [possible values: text, json]
+          --backend <BACKEND>              Where the session runs: a model through Fabro's provider client (api) or an ACP agent started on this machine (acp) [possible values: api, acp]
+          --acp-command <ACP_COMMAND>      The ACP agent to start, as a shell command line (implies --backend acp)
       -h, --help                           Print help
     ----- stderr -----
     ");

@@ -569,3 +569,39 @@ async fn a_missing_sandbox_program_is_a_spawn_error() {
         .expect_err("no such program");
     assert!(matches!(error, AcpError::Spawn { .. }), "{error}");
 }
+
+#[tokio::test]
+async fn http_and_sse_servers_reach_only_an_agent_that_takes_them() {
+    let agent = ScriptedAcpAgent::new().mcp_capabilities(true, false);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = config(Arc::new(RejectAll));
+    config.mcp_servers = vec![
+        McpServer::Stdio {
+            name:    "local".into(),
+            command: "mcp-local".into(),
+            args:    vec![],
+            env:     vec![],
+        },
+        McpServer::Http {
+            name:    "remote".into(),
+            url:     "https://mcp.example.invalid/mcp".into(),
+            headers: vec![],
+        },
+        McpServer::Sse {
+            name:    "events".into(),
+            url:     "https://mcp.example.invalid/sse".into(),
+            headers: vec![],
+        },
+    ];
+    let mut session = start_with(&agent, workspace.path(), config).await;
+    let new = &agent.requests("session/new")[0];
+    let names: Vec<&str> = new["mcpServers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|server| server["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["local", "remote"]);
+    assert_eq!(session.dropped_mcp_servers(), ["events".to_string()]);
+    session.shutdown().await;
+}

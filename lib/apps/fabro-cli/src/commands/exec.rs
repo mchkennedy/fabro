@@ -45,6 +45,8 @@ use tokio::signal;
 use tokio_util::sync::CancellationToken;
 
 use crate::args::{AgentArgs, ExecArgs, ExecOutputFormat};
+
+mod acp;
 use crate::command_context::CommandContext;
 use crate::mcp_servers::pebble_servers;
 #[cfg(feature = "sleep_inhibitor")]
@@ -147,6 +149,14 @@ pub(crate) async fn execute(mut args: ExecArgs, ctx: &CommandContext) -> AnyResu
     let cli = &ctx.user_settings().cli;
     #[cfg(feature = "sleep_inhibitor")]
     let _sleep_guard = sleep_inhibitor::guard(cli.exec.prevent_idle_sleep);
+    // The backend is chosen from the flags as given, before the API
+    // defaults fill them in.
+    let explicit = acp::ExplicitFlags::of(&args.agent);
+    let run_agent = ctx
+        .run_settings()
+        .ok()
+        .map(|settings| settings.agent.clone());
+    let acp_agent = acp::select_agent(&explicit, &cli.exec.agent, run_agent.as_ref())?;
     let provider_str = cli.exec.model.provider.as_deref();
     let model_str = cli.exec.model.name.as_deref();
     let permissions = cli.exec.agent.permissions;
@@ -183,6 +193,25 @@ pub(crate) async fn execute(mut args: ExecArgs, ctx: &CommandContext) -> AnyResu
     // Resolve color support once, leak to get 'static lifetime for use across
     // threads.
     let styles: &'static Styles = Box::leak(Box::new(Styles::detect_stderr()));
+    if let Some(command) = acp_agent {
+        tracing::info!(transport = "acp", "Agent session starting");
+        acp::refuse_api_flags(&explicit, server_target.is_some())?;
+        if cli.exec.model.provider.is_some() || cli.exec.model.name.is_some() {
+            #[expect(
+                clippy::print_stderr,
+                reason = "the notice is a diagnostic for the person running the CLI"
+            )]
+            {
+                eprintln!(
+                    "{}",
+                    styles
+                        .dim
+                        .apply_to("Ignoring [cli.exec.model]: the ACP agent picks its own model.")
+                );
+            }
+        }
+        return acp::run(args.agent, command, &mcp_servers, styles).await;
+    }
     if let Some(target) = server_target {
         tracing::info!(transport = "server", "Agent session starting");
         let provider_name = args
@@ -568,6 +597,8 @@ mod tests {
             verbose:       false,
             skills_dir:    None,
             output_format: Some(ExecOutputFormat::Text),
+            backend:       None,
+            acp_command:   None,
         }
     }
 

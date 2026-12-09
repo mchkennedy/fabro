@@ -15,6 +15,7 @@ mod doctor;
 mod dump;
 mod events;
 mod exec;
+mod exec_acp;
 mod fabro;
 mod graph;
 mod inspect;

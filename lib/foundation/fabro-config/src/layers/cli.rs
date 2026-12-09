@@ -1,7 +1,8 @@
 //! Sparse `[cli]` settings layer definitions.
 
-use fabro_types::PermissionLevel;
 use fabro_types::settings::cli::{CliAuthStrategy, OutputFormat, OutputVerbosity};
+use fabro_types::settings::run::AcpAgentSettings;
+use fabro_types::{AgentBackend, PermissionLevel};
 use serde::{Deserialize, Serialize};
 
 use super::maps::StickyMap;
@@ -116,6 +117,18 @@ pub struct CliExecAgentLayer {
     #[serde(default, skip_serializing_if = "StickyMap::is_empty")]
     #[option(value_type = "table")]
     pub mcps:        StickyMap<McpEntryLayer>,
+    /// Where `fabro exec` runs its session: `api` (a model through Fabro's
+    /// provider client) or `acp` (an ACP agent started on this machine).
+    /// Unset takes `[run.agent] backend`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[option(default = "\"api\"", value_type = "\"api\" | \"acp\"")]
+    pub backend:     Option<AgentBackend>,
+    /// The ACP agent `fabro exec` starts on `backend = "acp"`:
+    /// `command = "..."`, or a `config` table with `command`, `args` and
+    /// `env`. Unset takes `[run.agent.acp]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[option(value_type = "table")]
+    pub acp:         Option<AcpAgentSettings>,
 }
 
 /// `[cli.output]` — generic CLI output defaults.

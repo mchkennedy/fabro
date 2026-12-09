@@ -306,6 +306,8 @@ permissions = "read-write"
 
 | Key | Type / values | Default | Description |
 |---|---|---|---|
+| `acp` | table | None | The ACP agent `fabro exec` starts on `backend = "acp"`:<br />`command = "..."`, or a `config` table with `command`, `args` and<br />`env`. Unset takes `[run.agent.acp]`. |
+| `backend` | "api" \| "acp" | "api" | Where `fabro exec` runs its session: `api` (a model through Fabro's<br />provider client) or `acp` (an ACP agent started on this machine).<br />Unset takes `[run.agent] backend`. |
 | `mcps` | table | None | Agent-scoped MCP entries for `fabro exec`. |
 | `permissions` | "read-only" \| "read-write" \| "full" | "read-write" | Tool permission level for `fabro exec`. |
 

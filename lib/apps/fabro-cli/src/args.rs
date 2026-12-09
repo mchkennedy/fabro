@@ -8,7 +8,7 @@ use fabro_server::serve::DEFAULT_TCP_PORT;
 use fabro_static::EnvVars;
 use fabro_types::settings::cli::{OutputFormat, OutputVerbosity};
 use fabro_types::settings::run::MergeStrategy;
-use fabro_types::{GitHubRepositorySlug, PermissionLevel};
+use fabro_types::{AgentBackend, GitHubRepositorySlug, PermissionLevel};
 use fabro_util::printer::Printer;
 use lithos_llm::catalog::ProviderId;
 use lithos_llm::types::ReasoningEffort;
@@ -1190,6 +1190,22 @@ impl From<PermissionsArg> for PermissionLevel {
     }
 }
 
+/// Where `fabro exec` runs its session, as `--backend` spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ExecBackendArg {
+    Api,
+    Acp,
+}
+
+impl From<ExecBackendArg> for AgentBackend {
+    fn from(value: ExecBackendArg) -> Self {
+        match value {
+            ExecBackendArg::Api => Self::Api,
+            ExecBackendArg::Acp => Self::Acp,
+        }
+    }
+}
+
 /// Output format for `fabro exec`: human-readable assistant output on stdout
 /// with progress on stderr, or one coding agent event per line as JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -1236,6 +1252,16 @@ pub(crate) struct AgentArgs {
     /// Output format (text for human-readable, json for NDJSON event stream)
     #[arg(long, value_enum)]
     pub(crate) output_format: Option<ExecOutputFormat>,
+
+    /// Where the session runs: a model through Fabro's provider client
+    /// (api) or an ACP agent started on this machine (acp)
+    #[arg(long, value_enum)]
+    pub(crate) backend: Option<ExecBackendArg>,
+
+    /// The ACP agent to start, as a shell command line (implies --backend
+    /// acp)
+    #[arg(long)]
+    pub(crate) acp_command: Option<String>,
 }
 
 impl AgentArgs {

@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::run::McpServerSettings;
+use super::run::{AcpAgentSettings, McpServerSettings};
+use crate::llm_backend::AgentBackend;
 use crate::session::PermissionLevel;
 
 /// A structurally resolved `[cli]` view for consumers.
@@ -53,6 +54,12 @@ pub struct CliExecAgentSettings {
     pub permissions: Option<PermissionLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcps:        Option<HashMap<String, McpServerSettings>>,
+    /// `[cli.exec.agent] backend`; `None` takes the run's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend:     Option<AgentBackend>,
+    /// `[cli.exec.agent.acp]`; `None` takes the run's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp:         Option<AcpAgentSettings>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
