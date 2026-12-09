@@ -2313,6 +2313,11 @@ fn worker_command_default_token_omits_agent_run_tools_scope() {
     assert_eq!(claims.scope.split_whitespace().collect::<Vec<_>>(), vec![
         "run:worker"
     ]);
+    // No run tools, no MCP token for the run's agents.
+    assert!(!matches!(
+        command_env_value(&cmd, EnvVars::FABRO_MCP_TOKEN),
+        EnvOverride::Set(_)
+    ));
 }
 
 #[cfg(unix)]
@@ -2339,6 +2344,14 @@ fn worker_command_opt_in_token_includes_agent_run_tools_scope() {
         "run:worker",
         "agent:run_tools"
     ]);
+    // The run's agents get an MCP token of their own for the run.
+    let EnvOverride::Set(mcp_token) = command_env_value(&cmd, EnvVars::FABRO_MCP_TOKEN) else {
+        panic!("the MCP token env should be set");
+    };
+    let decoded =
+        crate::worker_token::decode_worker_token(&mcp_token, state.worker_token_keys()).unwrap();
+    assert_eq!(decoded.run_id, run_id);
+    assert_eq!(decoded.mcp, Some(crate::worker_token::McpGrant::RunTools));
 }
 
 #[cfg(unix)]
@@ -11150,3 +11163,5 @@ fn an_unsettled_run_takes_the_stores_status_or_a_termination_at_worker_exit() {
 mod artifact_storage;
 
 mod deletion;
+
+mod run_mcp;

@@ -41,10 +41,19 @@ pub(crate) mod test_support;
 pub(crate) mod timeline;
 pub(crate) mod wait;
 
+/// The credentials the server hands a run worker through its environment,
+/// captured and scrubbed at startup: the worker's own token, and the run's
+/// MCP token for its ACP agents when the run has Fabro's run tools.
+#[derive(Default)]
+pub(crate) struct WorkerCredentials {
+    pub(crate) token:     Option<String>,
+    pub(crate) mcp_token: Option<String>,
+}
+
 pub(crate) async fn dispatch(
     cmd: RunCommands,
     base_ctx: &CommandContext,
-    worker_token: Option<String>,
+    worker_credentials: WorkerCredentials,
 ) -> Result<()> {
     let printer = base_ctx.printer();
 
@@ -108,7 +117,11 @@ pub(crate) async fn dispatch(
             mode,
             fabro_home,
         }) => {
-            let worker_token = worker_token
+            let mcp_token = worker_credentials
+                .mcp_token
+                .filter(|token| !token.trim().is_empty());
+            let worker_token = worker_credentials
+                .token
                 .filter(|token| !token.trim().is_empty())
                 .ok_or_else(|| {
                     anyhow!("FABRO_WORKER_TOKEN is required for worker subprocess auth")
@@ -123,6 +136,7 @@ pub(crate) async fn dispatch(
                     mode,
                     fabro_home,
                     &worker_token,
+                    mcp_token.as_deref(),
                 )
                 .instrument(run_span),
             )

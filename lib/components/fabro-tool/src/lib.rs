@@ -6,6 +6,7 @@
 
 mod common;
 mod create;
+mod dispatch;
 mod events;
 pub mod fabro_client;
 mod gather;
@@ -25,6 +26,9 @@ pub use common::{
 pub use create::{
     CreateRunOptions, CreateRunSpec, CreateRunsResult, CreatedRunResult, FabroRunCreateParams,
     create_runs, create_runs_text, create_runs_with_options,
+};
+pub use dispatch::{
+    CallError, CallPolicy, PreparedCall, READ_ONLY_TOOL_NAMES, ToolOutput, ToolSet, call_tool,
 };
 pub use events::{
     FabroRunEventsParams, RunEventResult, RunEventsAction, RunEventsResult, ValidatedRunEvents,

@@ -1,5 +1,6 @@
 mod config;
 mod executable_monitor;
+mod http;
 mod server;
 
 use std::future::Future;
@@ -10,7 +11,9 @@ use std::sync::Arc;
 use anyhow::Result;
 pub use config::{config_json, init_agent};
 use fabro_client::Client;
-pub use server::start;
+use fabro_tool::{FabroToolBackend, ToolError};
+pub use http::http_service;
+pub use server::{FabroToolServer, start};
 
 /// The name this MCP server reports over the wire. It is also the default
 /// `mcpServers` key that `fabro mcp config` and `fabro mcp init` register.
@@ -19,6 +22,14 @@ pub const SERVER_NAME: &str = "fabro";
 pub type FabroClientFuture = Pin<Box<dyn Future<Output = Result<Client>> + Send>>;
 
 pub type FabroClientFactory = Arc<dyn Fn() -> FabroClientFuture + Send + Sync>;
+
+/// A backend for one call, as a future: the stdio server connects once and
+/// reuses it, the HTTP endpoint builds one per request.
+pub type BackendFuture =
+    Pin<Box<dyn Future<Output = std::result::Result<Arc<dyn FabroToolBackend>, ToolError>> + Send>>;
+
+/// What supplies a [`FabroToolServer`]'s backend when a call needs one.
+pub type BackendSource = Arc<dyn Fn() -> BackendFuture + Send + Sync>;
 
 #[derive(Clone)]
 pub struct FabroMcpServerSettings {

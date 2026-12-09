@@ -58,8 +58,14 @@ async fn main() {
     // inherits a process env that no longer contains this credential, so an
     // unscrubbed spawn site cannot leak it. The token flows to `runner::execute`
     // through explicit function arguments instead of the environment.
-    let worker_token = if subcommand == Some("__run-worker") {
-        let worker_token = process_env_var(EnvVars::FABRO_WORKER_TOKEN);
+    // The run's MCP token (for its ACP agents) is captured and scrubbed the
+    // same way: it reaches an agent only through the MCP server entry the
+    // worker offers it, never through an inherited environment.
+    let worker_credentials = if subcommand == Some("__run-worker") {
+        let credentials = commands::run::WorkerCredentials {
+            token:     process_env_var(EnvVars::FABRO_WORKER_TOKEN),
+            mcp_token: process_env_var(EnvVars::FABRO_MCP_TOKEN),
+        };
         #[expect(
             clippy::disallowed_methods,
             reason = "Scrub the worker bearer from this process's env before any \
@@ -67,10 +73,11 @@ async fn main() {
         )]
         {
             std::env::remove_var(EnvVars::FABRO_WORKER_TOKEN);
+            std::env::remove_var(EnvVars::FABRO_MCP_TOKEN);
         }
-        worker_token
+        credentials
     } else {
-        None
+        commands::run::WorkerCredentials::default()
     };
 
     install_miette_hook();
@@ -80,7 +87,7 @@ async fn main() {
 
     let start = std::time::Instant::now();
 
-    let (command_name, result) = Box::pin(main_inner(worker_token)).await;
+    let (command_name, result) = Box::pin(main_inner(worker_credentials)).await;
     let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let exit_code = result.as_ref().err().map_or(0, exit::exit_code_for);
 
@@ -188,7 +195,7 @@ pub(crate) fn process_env_var(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-async fn main_inner(worker_token: Option<String>) -> (String, Result<()>) {
+async fn main_inner(worker_credentials: commands::run::WorkerCredentials) -> (String, Result<()>) {
     let _ = default_provider().install_default();
 
     let cli = Cli::parse();
@@ -251,7 +258,7 @@ async fn main_inner(worker_token: Option<String>) -> (String, Result<()>) {
                 commands::exec::execute(args, &base_ctx).await?;
             }
             Commands::RunCmd(cmd) => {
-                Box::pin(commands::run::dispatch(cmd, &base_ctx, worker_token)).await?;
+                Box::pin(commands::run::dispatch(cmd, &base_ctx, worker_credentials)).await?;
             }
             Commands::Preflight(args) => {
                 commands::preflight::execute(args, &base_ctx).await?;

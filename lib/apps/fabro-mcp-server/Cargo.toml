@@ -19,7 +19,7 @@ fabro-manifest = { path = "../../components/fabro-manifest" }
 fabro-tool = { path = "../../components/fabro-tool" }
 fabro-types = { path = "../../foundation/fabro-types" }
 fabro-util = { path = "../../foundation/fabro-util" }
-rmcp = { workspace = true, features = ["server", "macros", "schemars", "transport-io"] }
+rmcp = { workspace = true, features = ["server", "schemars", "transport-io", "transport-streamable-http-server"] }
 schemars = "1.2.1"
 serde.workspace = true
 serde_json.workspace = true

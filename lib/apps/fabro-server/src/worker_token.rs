@@ -16,6 +16,34 @@ pub(crate) const WORKER_TOKEN_KID: &str = "fabro-worker";
 pub(crate) const WORKER_TOKEN_SCOPE: &str = "run:worker";
 pub(crate) const WORKER_RUN_TOOLS_SCOPE: &str = "agent:run_tools";
 pub(crate) const WORKER_TOKEN_TTL_SECS: u64 = 72 * 60 * 60;
+/// The scope of a token that reaches a run's MCP endpoint with every run
+/// tool, and nothing else of the API: what a workflow stage's ACP agent
+/// holds.
+pub(crate) const MCP_RUN_TOOLS_SCOPE: &str = "mcp:run_tools";
+/// The scope of a token that reaches a run's MCP endpoint with the
+/// read-only run tools, and nothing else of the API: what an Ask Fabro ACP
+/// agent holds.
+pub(crate) const MCP_RUN_INSPECT_SCOPE: &str = "mcp:run_inspect";
+
+/// What an MCP token reaches: the tools its run's MCP endpoint lists and
+/// runs for it. An MCP token is never a worker: every other route refuses
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum McpGrant {
+    /// Every run tool, as a stage's native agent has them.
+    RunTools,
+    /// The read-only run tools, as an Ask Fabro session has them.
+    Inspect,
+}
+
+impl McpGrant {
+    const fn scope(self) -> &'static str {
+        match self {
+            Self::RunTools => MCP_RUN_TOOLS_SCOPE,
+            Self::Inspect => MCP_RUN_INSPECT_SCOPE,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct WorkerTokenKeys {
@@ -98,6 +126,15 @@ impl WorkerScopeSet {
 pub(crate) struct DecodedWorkerToken {
     pub(crate) run_id: RunId,
     pub(crate) scopes: WorkerScopeSet,
+    /// Set for an MCP token, which carries no worker scope: `scopes` is
+    /// then empty and the token is no worker.
+    pub(crate) mcp:    Option<McpGrant>,
+}
+
+/// What a token's `scope` claim grants.
+enum ParsedScopes {
+    Worker(WorkerScopeSet),
+    Mcp(McpGrant),
 }
 
 pub(crate) fn issue_worker_token(
@@ -112,16 +149,31 @@ pub(crate) fn issue_worker_token_with_scopes(
     run_id: &RunId,
     scopes: WorkerScopeSet,
 ) -> Result<String, ApiError> {
+    sign_claims(keys, run_id, scopes.claim())
+}
+
+/// A token for `run_id`'s MCP endpoint with `grant`'s tools, living as long
+/// as a worker token does. It is no worker token: the endpoint is the only
+/// route that accepts it.
+pub(crate) fn issue_mcp_token(
+    keys: &WorkerTokenKeys,
+    run_id: &RunId,
+    grant: McpGrant,
+) -> Result<String, ApiError> {
+    sign_claims(keys, run_id, grant.scope().to_string())
+}
+
+fn sign_claims(keys: &WorkerTokenKeys, run_id: &RunId, scope: String) -> Result<String, ApiError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
     let claims = WorkerTokenClaims {
-        iss:    WORKER_TOKEN_ISSUER.to_string(),
-        iat:    now,
-        exp:    now + WORKER_TOKEN_TTL_SECS,
+        iss: WORKER_TOKEN_ISSUER.to_string(),
+        iat: now,
+        exp: now + WORKER_TOKEN_TTL_SECS,
         run_id: run_id.to_string(),
-        scope:  scopes.claim(),
-        jti:    Uuid::new_v4().simple().to_string(),
+        scope,
+        jti: Uuid::new_v4().simple().to_string(),
     };
     jsonwebtoken::encode(&worker_token_header(), &claims, &keys.encoding).map_err(|err| {
         ApiError::new(
@@ -148,7 +200,7 @@ pub(crate) fn decode_worker_token(
         })?
         .claims;
 
-    let scopes = parse_worker_scopes(&claims.scope).map_err(|()| {
+    let parsed = parse_worker_scopes(&claims.scope).map_err(|()| {
         warn!(
             target: "worker_auth",
             jti = %claims.jti,
@@ -162,25 +214,44 @@ pub(crate) fn decode_worker_token(
         .run_id
         .parse()
         .map_err(|_| JwtError::AccessTokenInvalid)?;
-    Ok(DecodedWorkerToken { run_id, scopes })
+    Ok(match parsed {
+        ParsedScopes::Worker(scopes) => DecodedWorkerToken {
+            run_id,
+            scopes,
+            mcp: None,
+        },
+        ParsedScopes::Mcp(grant) => DecodedWorkerToken {
+            run_id,
+            scopes: WorkerScopeSet::default(),
+            mcp: Some(grant),
+        },
+    })
 }
 
-fn parse_worker_scopes(scope: &str) -> Result<WorkerScopeSet, ()> {
+/// A worker's scopes (`run:worker`, optionally `agent:run_tools`), or
+/// exactly one MCP scope alone. An MCP scope beside a worker scope, two MCP
+/// scopes, or an unknown scope is refused.
+fn parse_worker_scopes(scope: &str) -> Result<ParsedScopes, ()> {
     let mut has_run_worker = false;
     let mut has_agent_run_tools = false;
+    let mut mcp = None;
     for scope in scope.split_whitespace() {
         match scope {
             WORKER_TOKEN_SCOPE => has_run_worker = true,
             WORKER_RUN_TOOLS_SCOPE => has_agent_run_tools = true,
+            MCP_RUN_TOOLS_SCOPE | MCP_RUN_INSPECT_SCOPE if mcp.is_some() => return Err(()),
+            MCP_RUN_TOOLS_SCOPE => mcp = Some(McpGrant::RunTools),
+            MCP_RUN_INSPECT_SCOPE => mcp = Some(McpGrant::Inspect),
             _ => return Err(()),
         }
     }
-    if !has_run_worker {
-        return Err(());
+    match mcp {
+        Some(grant) if !has_run_worker && !has_agent_run_tools => Ok(ParsedScopes::Mcp(grant)),
+        None if has_run_worker => Ok(ParsedScopes::Worker(WorkerScopeSet {
+            agent_run_tools: has_agent_run_tools,
+        })),
+        Some(_) | None => Err(()),
     }
-    Ok(WorkerScopeSet {
-        agent_run_tools: has_agent_run_tools,
-    })
 }
 
 #[cfg(test)]
@@ -192,8 +263,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        WORKER_RUN_TOOLS_SCOPE, WORKER_TOKEN_ISSUER, WORKER_TOKEN_KID, WORKER_TOKEN_SCOPE,
-        WorkerScopeSet, WorkerTokenClaims, WorkerTokenKeys, decode_worker_token,
+        MCP_RUN_INSPECT_SCOPE, MCP_RUN_TOOLS_SCOPE, McpGrant, WORKER_RUN_TOOLS_SCOPE,
+        WORKER_TOKEN_ISSUER, WORKER_TOKEN_KID, WORKER_TOKEN_SCOPE, WorkerScopeSet,
+        WorkerTokenClaims, WorkerTokenKeys, decode_worker_token, issue_mcp_token,
         issue_worker_token, issue_worker_token_with_scopes, worker_token_header,
     };
     use crate::auth::{self, JwtError};
@@ -376,6 +448,40 @@ mod tests {
             decode_worker_token(&token, &keys).expect_err("base worker scope should be required"),
             JwtError::AccessTokenInvalid,
         );
+    }
+
+    #[test]
+    fn mcp_tokens_decode_as_a_grant_and_never_as_a_worker() {
+        let run_id = run_id();
+        let keys = keys(TEST_SECRET);
+        for grant in [McpGrant::RunTools, McpGrant::Inspect] {
+            let token = issue_mcp_token(&keys, &run_id, grant).unwrap();
+            let decoded = decode_worker_token(&token, &keys).unwrap();
+            assert_eq!(decoded.run_id, run_id);
+            assert_eq!(decoded.mcp, Some(grant));
+            assert_eq!(decoded.scopes, WorkerScopeSet::default());
+        }
+        let worker = issue_worker_token(&keys, &run_id).unwrap();
+        assert_eq!(decode_worker_token(&worker, &keys).unwrap().mcp, None);
+    }
+
+    #[test]
+    fn an_mcp_scope_beside_another_scope_is_refused() {
+        let run_id = run_id();
+        let keys = keys(TEST_SECRET);
+        for scope in [
+            format!("{WORKER_TOKEN_SCOPE} {MCP_RUN_TOOLS_SCOPE}"),
+            format!("{WORKER_RUN_TOOLS_SCOPE} {MCP_RUN_INSPECT_SCOPE}"),
+            format!("{MCP_RUN_TOOLS_SCOPE} {MCP_RUN_INSPECT_SCOPE}"),
+            format!("{MCP_RUN_INSPECT_SCOPE} {MCP_RUN_INSPECT_SCOPE}"),
+        ] {
+            let token = worker_token_with_scope(&keys, &run_id, &scope);
+            assert_eq!(
+                decode_worker_token(&token, &keys).expect_err(&scope),
+                JwtError::AccessTokenInvalid,
+                "{scope}"
+            );
+        }
     }
 
     #[test]

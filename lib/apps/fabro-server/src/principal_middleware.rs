@@ -15,7 +15,7 @@ use crate::auth::{AuthErrorCode, JwtError, REFRESH_TOKEN_PREFIX};
 use crate::error::ApiError;
 use crate::jwt_auth::{self, AuthMode, ConfiguredAuth};
 use crate::server::{AppState, parse_blob_hash_path, parse_run_id_path, parse_stage_id_path};
-use crate::worker_token::{self, WORKER_TOKEN_KID, WorkerScopeSet};
+use crate::worker_token::{self, McpGrant, WORKER_TOKEN_KID, WorkerScopeSet};
 
 #[derive(Clone, Debug)]
 pub(crate) struct RequestAuthContext {
@@ -24,6 +24,10 @@ pub(crate) struct RequestAuthContext {
     pub auth_error_code: Option<AuthErrorCode>,
     pub user_profile:    Option<UserProfile>,
     pub worker_scopes:   WorkerScopeSet,
+    /// An MCP token's run and grant. Such a request has no principal: the
+    /// run's MCP endpoint ([`RequireMcpGrant`]) is the only route that
+    /// accepts it, and every other route refuses it as unauthorized.
+    pub mcp_grant:       Option<(RunId, McpGrant)>,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +71,9 @@ pub(crate) struct RequireRunManagementTarget(pub(crate) RunId, pub(crate) Princi
 pub(crate) struct RequireRunBlob(pub(crate) RunId, pub(crate) BlobHash);
 pub(crate) struct RequireRunStageScoped(pub(crate) RunId, pub(crate) String);
 pub(crate) struct RequireCommandLog(pub(crate) RunId, pub(crate) StageId);
+/// A run's MCP endpoint: the route's run and the grant of the MCP token the
+/// request carries for that run.
+pub(crate) struct RequireMcpGrant(pub(crate) RunId, pub(crate) McpGrant);
 
 #[derive(Clone, Debug)]
 pub(crate) struct AuthenticatedUser {
@@ -83,6 +90,7 @@ impl RequestAuthContext {
             auth_error_code: None,
             user_profile:    None,
             worker_scopes:   WorkerScopeSet::default(),
+            mcp_grant:       None,
         }
     }
 
@@ -94,6 +102,7 @@ impl RequestAuthContext {
             auth_error_code: None,
             user_profile,
             worker_scopes: WorkerScopeSet::default(),
+            mcp_grant: None,
         }
     }
 
@@ -105,6 +114,7 @@ impl RequestAuthContext {
             auth_error_code: None,
             user_profile:    None,
             worker_scopes:   scopes,
+            mcp_grant:       None,
         }
     }
 
@@ -132,6 +142,17 @@ impl RequestAuthContext {
             auth_error_code: code,
             user_profile:    None,
             worker_scopes:   WorkerScopeSet::default(),
+            mcp_grant:       None,
+        }
+    }
+
+    /// An MCP token: no principal, so every route but the run's MCP
+    /// endpoint refuses it as unauthorized.
+    #[must_use]
+    pub(crate) fn mcp(run_id: RunId, grant: McpGrant) -> Self {
+        Self {
+            mcp_grant: Some((run_id, grant)),
+            ..Self::rejected(AuthStatus::Invalid, Some(AuthErrorCode::Unauthorized))
         }
     }
 
@@ -264,6 +285,23 @@ impl FromRequestParts<Arc<AppState>> for RequireWorkerRunScoped {
         require_worker_for_run(&auth_slot_from_parts(parts), &run_id)
             .map_err(IntoResponse::into_response)?;
         Ok(Self(run_id))
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for RequireMcpGrant {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let Path(id): Path<String> = Path::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let run_id = parse_run_id_path(&id)?;
+        let grant = require_mcp_grant(&auth_slot_from_parts(parts), &run_id)
+            .map_err(IntoResponse::into_response)?;
+        Ok(Self(run_id, grant))
     }
 }
 
@@ -426,6 +464,26 @@ pub(crate) fn require_run_management_actor(slot: &AuthContextSlot) -> Result<Pri
     }
 }
 
+/// The MCP grant for `route_run_id`: an MCP token for that run. An MCP
+/// token for another run is forbidden; anything else (a user, a worker, no
+/// token) is unauthorized here, since the endpoint serves only the agents
+/// Fabro handed a token to.
+pub(crate) fn require_mcp_grant(
+    slot: &AuthContextSlot,
+    route_run_id: &RunId,
+) -> Result<McpGrant, ApiError> {
+    let context = slot.0.lock().expect("auth context lock poisoned");
+    match context.mcp_grant {
+        Some((run_id, grant)) if &run_id == route_run_id => Ok(grant),
+        Some(_) => Err(ApiError::forbidden()),
+        None if context.principal.is_some() => Err(ApiError::unauthorized_with_code(
+            "This endpoint takes the MCP token Fabro gives an agent session.",
+            AuthErrorCode::Unauthorized.as_str(),
+        )),
+        None => Err(auth_rejection(context.auth_status, context.auth_error_code)),
+    }
+}
+
 fn require_worker_or_user_for_run(
     slot: &AuthContextSlot,
     route_run_id: &RunId,
@@ -504,7 +562,10 @@ fn classify_request(req: &Request, state: &AppState) -> RequestAuthContext {
 
     if header.kid.as_deref() == Some(WORKER_TOKEN_KID) {
         return match worker_token::decode_worker_token(token, state.worker_token_keys()) {
-            Ok(decoded) => RequestAuthContext::authenticated_worker(decoded.run_id, decoded.scopes),
+            Ok(decoded) => match decoded.mcp {
+                Some(grant) => RequestAuthContext::mcp(decoded.run_id, grant),
+                None => RequestAuthContext::authenticated_worker(decoded.run_id, decoded.scopes),
+            },
             Err(JwtError::AccessTokenExpired) => RequestAuthContext::rejected(
                 AuthStatus::Expired,
                 Some(AuthErrorCode::AccessTokenExpired),

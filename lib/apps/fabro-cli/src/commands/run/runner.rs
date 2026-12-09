@@ -66,6 +66,7 @@ pub(crate) async fn execute(
     mode: RunWorkerMode,
     fabro_home: Option<PathBuf>,
     worker_token: &str,
+    mcp_token: Option<&str>,
 ) -> Result<()> {
     let _ = fabro_proc::title_init();
     set_worker_title(&run_id, initial_worker_title_phase(mode));
@@ -97,6 +98,7 @@ pub(crate) async fn execute(
         mode,
         fabro_home,
         worker_token,
+        mcp_token,
     }))
     .await
 }

@@ -42,6 +42,7 @@ pebble-agent.workspace = true
 pebble-coding-agent.workspace = true
 fabro-llm = { path = "../../components/fabro-llm" }
 fabro-manifest = { path = "../../components/fabro-manifest" }
+fabro-mcp-server = { path = "../fabro-mcp-server" }
 fabro-mcp-store = { path = "../../components/fabro-mcp-store" }
 fabro-petri = { path = "../../components/fabro-petri" }
 fabro-proc = { path = "../../foundation/fabro-proc" }

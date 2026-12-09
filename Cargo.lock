@@ -2655,6 +2655,7 @@ dependencies = [
  "fabro-llm",
  "fabro-macros",
  "fabro-manifest",
+ "fabro-mcp-server",
  "fabro-mcp-store",
  "fabro-petri",
  "fabro-proc",
@@ -6140,14 +6141,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0810a9f717d9828f475fe1f629f4c305c8464b7f496c3a854b58d29e65f4058e"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
  "futures",
  "http 1.4.0",
+ "http-body 1.0.1",
+ "http-body-util",
  "pastey",
  "pin-project-lite",
  "process-wrap",
+ "rand 0.10.1",
  "reqwest 0.13.4",
- "rmcp-macros",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -6156,20 +6160,9 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tower-service",
  "tracing",
-]
-
-[[package]]
-name = "rmcp-macros"
-version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6aefac48c364756e97f04c0401ba3231e8607882c7c1d92da0437dc16307904d"
-dependencies = [
- "darling 0.23.0",
- "proc-macro2",
- "quote",
- "serde_json",
- "syn",
+ "uuid",
 ]
 
 [[package]]

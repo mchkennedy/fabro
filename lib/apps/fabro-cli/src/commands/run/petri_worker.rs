@@ -124,6 +124,9 @@ pub(super) struct PetriWorker<'a> {
     /// lookup of the worker's environment.
     pub(super) fabro_home:   Option<PathBuf>,
     pub(super) worker_token: &'a str,
+    /// The run's MCP token, handed to its ACP agents with the run's MCP
+    /// endpoint when the run has Fabro's run tools.
+    pub(super) mcp_token:    Option<&'a str>,
 }
 
 /// Execute the run to its end. `Ok` when the record says it succeeded;
@@ -641,7 +644,11 @@ fn run_tool_services(worker: &PetriWorker<'_>) -> Option<FabroRunToolServices> {
         worker.run_id,
     );
     if services.is_some() {
-        info!(run_id = %worker.run_id, "Fabro's run tools are registered on this Petri run");
+        info!(
+            run_id = %worker.run_id,
+            mcp_token = worker.mcp_token.is_some(),
+            "Fabro's run tools are registered on this Petri run"
+        );
     }
     services
 }

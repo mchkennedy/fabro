@@ -61,10 +61,9 @@ const SESSION_SSE_BUFFER_CAPACITY: usize = 1024;
 
 const ASK_FABRO_SYSTEM_PROMPT: &str = include_str!("prompts/ask_fabro.md.j2");
 
-const ASK_FABRO_RUN_TOOL_NAMES: &[&str] = &[
-    fabro_tool::FABRO_RUN_EVENTS_TOOL_NAME,
-    fabro_tool::FABRO_RUN_GET_TOOL_NAME,
-];
+/// The read-only run tools, the same list the run's MCP endpoint offers an
+/// Ask Fabro ACP agent.
+const ASK_FABRO_RUN_TOOL_NAMES: &[&str] = fabro_tool::READ_ONLY_TOOL_NAMES;
 
 type SessionSseSender = mpsc::Sender<Result<Event, Infallible>>;
 

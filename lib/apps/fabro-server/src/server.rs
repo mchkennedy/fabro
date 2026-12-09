@@ -157,7 +157,9 @@ use crate::worker_control::{
     WorkerControlBusError,
 };
 use crate::worker_runtime::{LocalWorkerRuntime, WorkerLaunchSpec, WorkerRef, WorkerRuntime};
-use crate::worker_token::{WorkerScopeSet, WorkerTokenKeys, issue_worker_token_with_scopes};
+use crate::worker_token::{
+    McpGrant, WorkerScopeSet, WorkerTokenKeys, issue_mcp_token, issue_worker_token_with_scopes,
+};
 use crate::{
     canonical_host, demo, diagnostics, run_manifest, security_headers, static_files, web_auth,
 };
@@ -3955,6 +3957,18 @@ fn worker_launch_spec(
     };
     let worker_token = issue_worker_token_with_scopes(state.worker_token_keys(), &run_id, scopes)
         .map_err(|_| anyhow::anyhow!("failed to sign worker token"))?;
+    // The run's ACP agents reach the run tools through the run's MCP
+    // endpoint with a token of their own, which no other route accepts: the
+    // worker's token stays in the worker. Both live as long, so the agents
+    // keep their tools for as long as the worker keeps its access.
+    let mcp_token = if agent_fabro_tools_enabled {
+        Some(
+            issue_mcp_token(state.worker_token_keys(), &run_id, McpGrant::RunTools)
+                .map_err(|_| anyhow::anyhow!("failed to sign the run's MCP token"))?,
+        )
+    } else {
+        None
+    };
     let log_destination = resolved_log_destination(state)?;
     let fabro_log = if (state.env_lookup)(EnvVars::FABRO_LOG).is_none() {
         state.server_settings().server.logging.level.clone()
@@ -3970,6 +3984,7 @@ fn worker_launch_spec(
         run_id,
         mode: worker_mode_arg(mode),
         worker_token,
+        mcp_token,
         log_destination,
         fabro_log,
         active_config_path: state.active_config_path().to_path_buf(),

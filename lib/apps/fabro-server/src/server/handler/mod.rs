@@ -21,6 +21,7 @@ mod models;
 mod pair;
 mod petri;
 pub(in crate::server) mod pull_requests;
+mod run_mcp;
 pub(in crate::server) mod runs;
 mod sandbox;
 mod sandboxes;
@@ -226,6 +227,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(worker_control::routes())
         .merge(workflow_versions::routes())
         .merge(sessions::routes())
+        .merge(run_mcp::routes())
         .merge(system::routes())
         .merge(completions::routes())
 }

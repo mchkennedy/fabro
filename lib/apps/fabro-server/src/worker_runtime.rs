@@ -45,6 +45,9 @@ pub(crate) struct WorkerLaunchSpec {
     pub(crate) run_id:                 RunId,
     pub(crate) mode:                   &'static str,
     pub(crate) worker_token:           String,
+    /// The run's MCP token (`mcp:run_tools`) for its ACP agents, when the
+    /// run has Fabro's run tools.
+    pub(crate) mcp_token:              Option<String>,
     pub(crate) log_destination:        LogDestination,
     pub(crate) fabro_log:              Option<String>,
     pub(crate) active_config_path:     PathBuf,
@@ -121,6 +124,10 @@ impl LocalWorkerRuntime {
         cmd.env(EnvVars::FABRO_CONFIG, &spec.active_config_path);
         cmd.env_remove(EnvVars::FABRO_WORKER_TOKEN);
         cmd.env(EnvVars::FABRO_WORKER_TOKEN, &spec.worker_token);
+        cmd.env_remove(EnvVars::FABRO_MCP_TOKEN);
+        if let Some(token) = spec.mcp_token.as_deref() {
+            cmd.env(EnvVars::FABRO_MCP_TOKEN, token);
+        }
         if let Some(pem) = spec.github_app_private_key.as_deref() {
             cmd.env(EnvVars::GITHUB_APP_PRIVATE_KEY, pem);
         }
