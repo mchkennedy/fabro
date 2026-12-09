@@ -48,12 +48,17 @@ fn text_mode_prints_progress_on_stderr_and_the_answer_on_stdout() {
     let progress = stderr(&output);
     assert!(progress.contains("Using ACP agent: python3"), "{progress}");
     assert!(
-        progress.contains("Fabro answers only the permission requests it makes (permissions: read-write)"),
+        progress.contains(
+            "Fabro answers only the permission requests it makes (permissions: read-write)"
+        ),
         "{progress}"
     );
     assert!(progress.contains("● read tool (read)"), "{progress}");
     assert!(progress.contains("Tokens: 7 in, 3 out"), "{progress}");
-    assert!(!progress.contains("fn main"), "output only under --verbose: {progress}");
+    assert!(
+        !progress.contains("fn main"),
+        "output only under --verbose: {progress}"
+    );
     assert_eq!(agent.prompts(), ["What is it?"]);
     let cwd = std::fs::canonicalize(agent.cwd().expect("cwd")).unwrap();
     assert_eq!(cwd, std::fs::canonicalize(&context.temp_dir).unwrap());
@@ -64,7 +69,11 @@ fn text_mode_prints_progress_on_stderr_and_the_answer_on_stdout() {
         .output()
         .unwrap();
     assert!(verbose.status.success(), "{}", stderr(&verbose));
-    assert!(stderr(&verbose).contains("fn main() {}"), "{}", stderr(&verbose));
+    assert!(
+        stderr(&verbose).contains("fn main() {}"),
+        "{}",
+        stderr(&verbose)
+    );
 }
 
 #[test]
@@ -139,7 +148,10 @@ fn permissions_answer_by_tool_kind() {
     };
     let (read_only, progress) = answers("read-only");
     assert_eq!(read_only, ["once", "reject", "reject"]);
-    assert!(progress.contains("denied: edit something (edit)"), "{progress}");
+    assert!(
+        progress.contains("denied: edit something (edit)"),
+        "{progress}"
+    );
     assert_eq!(answers("read-write").0, ["once", "once", "reject"]);
     assert_eq!(answers("full").0, ["once", "once", "once"]);
 }
@@ -158,7 +170,15 @@ fn an_acp_agent_refuses_the_api_only_flags() {
     ");
 
     let mut cmd = context.exec_cmd();
-    cmd.args(["--backend", "acp", "--skills-dir", "skills", "--acp-command", "agent", "Go"]);
+    cmd.args([
+        "--backend",
+        "acp",
+        "--skills-dir",
+        "skills",
+        "--acp-command",
+        "agent",
+        "Go",
+    ]);
     fabro_snapshot!(context.filters(), cmd, @"
     success: false
     exit_code: 1
@@ -214,7 +234,11 @@ fn settings_choose_the_agent_and_a_model_default_is_ignored_with_a_notice() {
         .args(["--backend", "api", "Hi"])
         .output()
         .unwrap();
-    assert!(!stderr(&output).contains("Using ACP agent"), "{}", stderr(&output));
+    assert!(
+        !stderr(&output).contains("Using ACP agent"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -244,13 +268,21 @@ fn ctrl_c_cancels_the_turn_and_exits_as_the_api_backend_does() {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_fabro"));
     fabro_test::apply_test_isolation(&mut cmd, &context.home_dir);
     cmd.current_dir(&context.temp_dir)
-        .args(["exec", "--acp-command", &agent_line(&agent), "Take your time"])
+        .args([
+            "exec",
+            "--acp-command",
+            &agent_line(&agent),
+            "Take your time",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = cmd.spawn().unwrap();
     let started = Instant::now();
     while agent.prompts().is_empty() {
-        assert!(started.elapsed() < Duration::from_secs(30), "the agent got no prompt");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the agent got no prompt"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     kill(

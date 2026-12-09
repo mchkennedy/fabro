@@ -187,3 +187,31 @@ command = ["never-launched"]
         .expect("cli MCP table should be marked configured");
     assert!(mcps.is_empty());
 }
+
+#[test]
+fn cli_exec_agent_backend_and_acp_resolve_and_are_validated() {
+    let cli = UserSettingsBuilder::from_toml(
+        "_version = 1\n[cli.exec.agent]\nbackend = \"acp\"\n[cli.exec.agent.acp]\ncommand = \"agent --acp\"\n",
+    )
+    .expect("cli.exec.agent backend and acp should resolve")
+    .cli;
+    assert_eq!(cli.exec.agent.backend, Some(fabro_types::AgentBackend::Acp));
+    assert_eq!(
+        cli.exec
+            .agent
+            .acp
+            .as_ref()
+            .and_then(|acp| acp.command.as_deref()),
+        Some("agent --acp")
+    );
+
+    for source in [
+        "[cli.exec.agent.acp]\ncommand = \"'unbalanced\"\n",
+        "[cli.exec.agent.acp]\ncommand = \"a\"\nread_only_mode = \"plan\"\n",
+    ] {
+        assert!(
+            UserSettingsBuilder::from_toml(&format!("_version = 1\n{source}")).is_err(),
+            "{source}"
+        );
+    }
+}
