@@ -18,7 +18,7 @@ type = "http"
 url = "https://docs-mcp.example.com/mcp"
 ```
 
-That block needs no other keys. Run `fabro doctor` after you write it; [it says](#check-the-setup-with-fabro-doctor) what is wrong when something is.
+That block is all the run needs **when the agent's sandbox can reach the Fabro server**. A default install does not allow that: the server listens on a Unix socket (`~/.fabro/fabro.sock`) and runs go in Docker sandboxes, which cannot reach a socket on the host, so Fabro's tools are not attached (the run records why). Have the server listen on TCP and, where needed, give sandboxes its address; see [Network reachability](#network-reachability). Run `fabro doctor` after you write the block; [it says](#check-the-setup-with-fabro-doctor) what is wrong when something is.
 
 ## What each LLM use does on ACP
 
@@ -37,39 +37,56 @@ The precedence rules (node, stylesheet, graph, then settings) and the per-node a
 
 | Tools | On ACP |
 |---|---|
-| Fabro's run tools (`fabro_run_create`, `fabro_run_get`, `fabro_run_events`, ...) | **Bridged** over MCP when `[run.agent] fabro_tools = true`, as the `fabro` server, with the same scope an API agent's run tools have; runs it creates are child runs of this one. |
+| Fabro's run tools (`fabro_run_create`, `fabro_run_get`, `fabro_run_events`, ...) | **Bridged** over MCP when `[run.agent] fabro_tools = true`, as the `fabro` server, with the same reach an API agent's run tools have: [not only this run](#what-the-run-tools-token-reaches). Runs it creates are child runs of this one. |
 | `[run.agent.mcps]` servers | **Passed** to the agent: `stdio` always, `http` when the agent says it takes HTTP MCP. A `sandbox` server is left out, because ACP cannot describe a server Fabro starts inside the sandbox. |
 | File, shell, edit and search tools | **The agent's own.** Fabro's built-in tools are not used. |
 | Skills, sub-agents, web search | **Not bridged.** The agent uses its own. |
 
-Each agent node records which MCP servers it was offered and which it was not, with the reason, in the run's events (`attractor.acp.mcp`); values such as tokens and headers are never recorded.
+Each agent node records which MCP servers it was offered and which it was not, with the reason, in the run's events (`attractor.acp.mcp`); the stage's page in the web UI shows the same list above the agent's activity. Values such as tokens and headers are never recorded. A `[run.agent.mcps]` entry named `fabro` keeps its name, and Fabro's own `fabro` server is then not offered (the reason says so); rename the entry to offer both.
 
 ### How the run tools reach the agent
 
-Fabro serves each run's tools at `/api/v1/runs/<id>/mcp` on the server, behind a token that works only there and only for that run. `[run.agent.acp] fabro_mcp` chooses the transport:
+Fabro serves each run's tools at `/api/v1/runs/<id>/mcp` on the server, behind a token issued for that run that no other route of the API accepts. `[run.agent.acp] fabro_mcp` chooses the transport, for a stage's agent and for [Ask Fabro's](#ask-fabro) alike:
 
 | `fabro_mcp` | What the agent is offered |
 |---|---|
 | `"auto"` (default) | HTTP when the agent advertises HTTP MCP and its environment can reach the server; otherwise stdio. |
 | `"http"` | HTTP, or nothing (with the reason recorded). |
 | `"stdio"` | `fabro mcp start --run <id>`: a small bridge the agent starts, which forwards to the same endpoint with the run's token. |
-| `"off"` | Nothing. |
+| `"off"` | Nothing: no run tools for stage agents, and no read-only tools for Ask Fabro, whatever `fabro_tools` says. |
 
-The stdio bridge on a sandboxed run needs a `fabro` binary on the sandbox image's `PATH`; on a host run it is the worker's own executable.
+The stdio bridge on a sandboxed run needs a `fabro` binary on the sandbox image's `PATH`, and it forwards over HTTP, so the sandbox must reach the server just as for HTTP; on a host run it is the worker's own executable, which also reaches a server on a Unix socket.
+
+`[run.agent.acp]` merges key by key across the settings file, `.fabro/project.toml` and `workflow.toml`, with the agent (`command` or `config`) as one unit, so a project can set `fabro_mcp` or `read_only_mode` alone and keep the agent the settings file names.
+
+### What the run tools token reaches
+
+The token a stage's agent gets (`mcp:run_tools`) is tied to its run only in where it is accepted and in what it creates: the endpoint is the run's, and runs it creates are children of the run. **The tools themselves reach every run on the server**, as an API agent's run tools (`fabro_tools`) do: the agent can read, search and wait on other runs and message, interrupt, cancel or archive them. Actions that must come from a user, such as approving a run, are refused. The token lives as long as the run's worker token (72 hours). Turn the tools on only for agents you would give that reach; `fabro_mcp = "off"` keeps them from every ACP agent of the run.
+
+Ask Fabro's token (`mcp:run_inspect`) is narrower: it lists and calls only `fabro_run_get` and `fabro_run_events`, and only for its own run.
 
 ### Network reachability
 
-For HTTP, the agent runs in the sandbox and must reach the server:
+The agent runs in the sandbox and must reach the server, over HTTP or through the stdio bridge (which forwards over HTTP):
 
-- **Local runs** use the server's own address.
-- **Docker** reaches the host at `host.docker.internal` with a local daemon, or at `PETRI_SANDBOX_DOCKER_HOST_ADDRESS` with a remote one. A server bound to `127.0.0.1` only may not accept those connections; bind it to an address the container can reach, or set `server.api.url`.
-- **Daytona** has no route to your machine. Set `server.api.url` to an address it can reach (such as a tunnel), or use stdio with `fabro` in the image.
+- **Where the server listens.** By default it listens on a Unix socket, which no sandbox reaches. For sandboxed runs, listen on TCP:
+
+  ```toml title="settings.toml"
+  [server.listen]
+  type = "tcp"
+  address = "0.0.0.0:32276"
+  ```
+
+  or keep the socket and put a proxy in front of it at the address you give as `server.api.url`.
+- **Local runs** use the server's own address; a server on a Unix socket is reached through the stdio bridge.
+- **Docker** reaches the host at `host.docker.internal` with a local daemon, or at `PETRI_SANDBOX_DOCKER_HOST_ADDRESS` with a remote one (`DOCKER_HOST` set to a TCP address). Docker Desktop forwards `host.docker.internal` to a server bound to `127.0.0.1`; a Linux Docker host does not, so there bind the server to an address the Docker bridge reaches (such as `0.0.0.0`, behind your firewall) or set `server.api.url`. `fabro doctor` warns about a loopback bind.
+- **Daytona** has no route to your machine, for HTTP or for the stdio bridge. Set `server.api.url` to an address it can reach (such as a tunnel to a TCP listener).
 
 `server.api.url`, when set, is the address every sandbox uses.
 
 ## Ask Fabro
 
-Ask Fabro on an ACP run starts the run's agent in the run's sandbox. It gets Fabro's two read-only run tools, `fabro_run_get` and `fabro_run_events`, over MCP with a read-only token for this run. A token for one run cannot read another. The session says in a note whether the tools were attached.
+Ask Fabro on an ACP run starts the run's agent in the run's sandbox. It gets Fabro's two read-only run tools, `fabro_run_get` and `fabro_run_events`, over MCP with an `mcp:run_inspect` token scoped to this run: it reaches those two tools and nothing else, and cannot read another run. It gets them whether or not `fabro_tools` is on, over the transport `fabro_mcp` picks; `fabro_mcp = "off"` turns them off. The session says in a note whether the tools were attached. Fabro masks the token in everything the session records (the agent's answers, tool calls, errors and its stderr), and restarts a session's agent with a new token before the old one expires.
 
 Ask Fabro is still **read-only on a best-effort basis**. Fabro answers the agent's permission requests: it allows `read`, `search` and `think`, and the two run tools when the agent names them `mcp__fabro__<tool>` (as `claude-code-acp` does). It rejects everything else. An agent that names its MCP tools another way gets its run-tool requests decided by the kind it reports. An agent that runs a tool without asking is not stopped. Fabro then warns when the workspace changed during a turn. See [Ask Fabro on ACP](/core-concepts/agents#ask-fabro-on-acp) for the rest.
 
@@ -79,14 +96,17 @@ When `[run.agent] backend = "acp"`, `fabro doctor` adds an **ACP agent** section
 
 - whether the agent's command is on this machine's `PATH` (sandbox images are not checked);
 - what the agent says when started: its protocol version, whether it takes HTTP or SSE MCP, `session/load`, and its session modes, including whether `read_only_mode` is one of them;
-- with `fabro_tools`, which transport `auto` will pick and why, and the address a sandbox must reach;
-- `[run.model]` settings and `sandbox` MCP servers, which ACP ignores.
+- which transport a stage's agent (with `fabro_tools`) and Ask Fabro's agent will get and why, from where the server listens (the running server's address, else `[server.listen]`) and `server.api.url`, with a caution for a loopback server reached from Docker; when the agent did not answer, what each answer would give;
+- `[run.model]` settings, `sandbox` MCP servers, and HTTP or SSE MCP servers the agent does not take, which ACP ignores.
+
+Doctor reads the settings a run started in the current directory would get: the settings file below `.fabro/project.toml`.
 
 ```text
   ACP agent
   [✓] Agent command (claude-code-acp)
   [✓] Handshake (protocol version 1)
   [✓] Fabro run tools (http)
+  [✓] Ask Fabro tools (http)
   [!] API-only settings (1 setting ignored on ACP)
 ```
 
