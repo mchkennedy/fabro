@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use fabro_types::{
     ModelRef, ModelUsage, ParallelBranchId, ParallelBranchResult, RunProjection, RunSandbox,
-    RunSandboxFailure, StageCompletion, StageHandler, StageId, StageOutcome, StageProjection,
-    StageState, StageTiming, first_event_seq, parse_blob_ref, timing,
+    RunSandboxFailure, StageCompletion, StageHandler, StageId, StageModelUsage, StageOutcome,
+    StageProjection, StageState, StageTiming, first_event_seq, parse_blob_ref, timing,
 };
 use lithos_llm::types::Usage;
 use petri_execution::events::{Derived, RunEvent, Subject, ViewEvent, WaitState};
@@ -428,6 +428,17 @@ fn apply_metrics(stage: &mut StageProjection, metrics: &Metrics) {
         apply_agent_usage(stage, metrics, root);
     } else if let Some(usage) = usage_of(custom.get("prompt.usage")) {
         stage.usage = usage;
+    } else if let Some(usage) = usage_of(custom.get("acp.usage")) {
+        // An agent stage on ACP: the session's usage as the agent reported
+        // it, and the ACP identity when no prompt event named one.
+        stage.usage = usage;
+        if stage.provider_used.is_none() {
+            stage.provider_used = Some(StageModelUsage::new(
+                StageModelUsage::MODE_ACP,
+                Some(StageModelUsage::MODE_ACP.to_string()),
+                None,
+            ));
+        }
     }
 }
 
@@ -710,6 +721,54 @@ mod tests {
 
         assert_eq!(stage.usage, usage(10_000, 72_900));
         assert!(stage.usage_by_model.is_empty());
+    }
+
+    /// An agent stage on ACP reports its session's usage as `acp.usage`:
+    /// the stage keeps it, with the ACP identity and no model rows.
+    #[test]
+    fn an_acp_agent_stage_keeps_its_sessions_usage() {
+        let mut stage = StageProjection::new(first_event_seq(1));
+        stage.handler = Some(StageHandler::Agent);
+        let mut metrics = Metrics::default();
+        metrics
+            .custom
+            .insert("acp.usage".into(), json!(usage(12_000, 0)));
+        metrics.custom.insert("acp.turns".into(), json!(2));
+
+        apply_metrics(&mut stage, &metrics);
+
+        assert_eq!(stage.usage, usage(12_000, 0));
+        assert!(stage.usage_by_model.is_empty());
+        let used = stage.provider_used.expect("the ACP identity");
+        assert_eq!(used.mode, StageModelUsage::MODE_ACP);
+        assert_eq!(used.provider.as_deref(), Some("acp"));
+        assert_eq!(used.model, None);
+    }
+
+    /// A prompt stage on ACP reports both `prompt.usage` and the session's
+    /// `acp.usage`; the prompt's account is the stage's, counted once, and
+    /// the identity its prompt event set is kept.
+    #[test]
+    fn an_acp_prompt_stage_counts_its_usage_once() {
+        let mut stage = StageProjection::new(first_event_seq(1));
+        stage.handler = Some(StageHandler::Prompt);
+        stage.provider_used = Some(StageModelUsage::new(
+            StageModelUsage::MODE_ACP,
+            Some("acp".to_string()),
+            Some("claude-code-acp".to_string()),
+        ));
+        let mut metrics = Metrics::default();
+        for key in ["prompt.usage", "acp.usage"] {
+            metrics.custom.insert(key.into(), json!(usage(5_000, 0)));
+        }
+
+        apply_metrics(&mut stage, &metrics);
+
+        assert_eq!(stage.usage, usage(5_000, 0));
+        assert_eq!(
+            stage.provider_used.and_then(|used| used.model).as_deref(),
+            Some("claude-code-acp")
+        );
     }
 
     /// A partial success reports the failure it was converted from, a

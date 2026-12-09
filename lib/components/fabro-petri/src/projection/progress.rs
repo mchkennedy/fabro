@@ -58,10 +58,24 @@ impl RunView {
                     Progress::Pebble { event: envelope } => {
                         self.fold_pebble(execution, event, &envelope, at);
                     }
-                    Progress::Prompt { prompt, model } => {
+                    Progress::Prompt {
+                        prompt,
+                        model,
+                        backend,
+                        agent,
+                    } => {
                         if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
                             stage.prompt = prompt;
-                            if let Some(model) = model.as_deref() {
+                            // On ACP the agent owns its model: the stage's
+                            // identity is the backend and the agent's
+                            // program, and it names no model of its own.
+                            if backend.as_deref() == Some(StageModelUsage::MODE_ACP) {
+                                stage.provider_used = Some(StageModelUsage::new(
+                                    StageModelUsage::MODE_ACP,
+                                    Some(StageModelUsage::MODE_ACP.to_string()),
+                                    agent,
+                                ));
+                            } else if let Some(model) = model.as_deref() {
                                 let (provider, model_id) = split_model(model);
                                 stage.provider_used = Some(StageModelUsage::new(
                                     StageModelUsage::MODE_PROMPT,
@@ -345,13 +359,18 @@ enum Progress {
     #[serde(rename = "pebble")]
     Pebble { event: Box<CodingAgentEvent> },
     /// The prompt step before its first model call: the prompt, and the
-    /// `provider/model` selector it runs on.
+    /// `provider/model` selector it runs on, or on ACP (`backend: "acp"`)
+    /// the agent's program and a null model.
     #[serde(rename = "attractor.prompt")]
     Prompt {
         #[serde(default)]
-        prompt: Option<String>,
+        prompt:  Option<String>,
         #[serde(default)]
-        model:  Option<String>,
+        model:   Option<String>,
+        #[serde(default)]
+        backend: Option<String>,
+        #[serde(default)]
+        agent:   Option<String>,
     },
     /// The prompt step after its last model call.
     #[serde(rename = "attractor.prompt.completed")]

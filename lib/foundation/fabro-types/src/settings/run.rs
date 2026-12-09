@@ -18,7 +18,7 @@ use super::duration::Duration;
 use super::interp::{InterpString, Namespace, ResolveCtx, ResolveError};
 use super::model_ref::ModelRef;
 use super::size::Size;
-use crate::SandboxProviderKind;
+use crate::{AgentBackend, SandboxProviderKind};
 
 /// A structurally resolved `[run]` view for consumers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -324,7 +324,7 @@ where
             }
             Ok(())
         }
-        HookType::Prompt { prompt, model } | HookType::Agent { prompt, model, .. } => {
+        HookType::Prompt { prompt, model, .. } | HookType::Agent { prompt, model, .. } => {
             substitute(prompt, lookup)?;
             substitute_option(model, lookup)
         }
@@ -1303,6 +1303,40 @@ pub struct RunAgentSettings {
     #[serde(default)]
     pub fabro_tools: bool,
     pub mcps:        HashMap<String, ResolvedMcpEntry>,
+    /// The run's default backend for every LLM use (agent and prompt nodes,
+    /// prompted fan-ins, prompt and agent hooks), below the graph,
+    /// stylesheet and node choices. `None` is the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend:     Option<AgentBackend>,
+    /// The ACP agent an LLM use on `backend = "acp"` runs when the graph and
+    /// node name none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp:         Option<AcpAgentSettings>,
+}
+
+/// An ACP agent: one command line, or a stdio server config. Exactly one of
+/// the two is set; the settings resolver refuses anything else.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcpAgentSettings {
+    /// A shell-quoted command line, such as `claude-code-acp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The stdio server shape `{command, args, env}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config:  Option<AcpStdioConfig>,
+}
+
+/// An ACP agent as a stdio server: the program, its arguments and its
+/// environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcpStdioConfig {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args:    Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env:     BTreeMap<String, String>,
 }
 
 /// An MCP entry in a run's agent settings: either an inline resolved server or
@@ -1875,13 +1909,23 @@ pub enum HookType {
         tls:     TlsMode,
     },
     Prompt {
-        prompt: InterpString,
-        model:  Option<InterpString>,
+        prompt:  InterpString,
+        model:   Option<InterpString>,
+        /// `acp` runs the evaluation as one ACP agent session; `None` is the
+        /// run's default backend.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend: Option<AgentBackend>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acp:     Option<AcpAgentSettings>,
     },
     Agent {
         prompt:          InterpString,
         model:           Option<InterpString>,
         max_tool_rounds: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend:         Option<AgentBackend>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acp:             Option<AcpAgentSettings>,
     },
 }
 

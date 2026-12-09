@@ -93,6 +93,25 @@ blocking = true
 
 The `agent = "enabled"` marker selects an agent hook; `prompt` supplies its instructions. Without that marker, `prompt` selects a single-turn prompt hook.
 
+### Prompt and agent hooks on ACP
+
+A prompt or agent hook can run on an [ACP agent](/core-concepts/agents#acp-backend) instead of the LLM API:
+
+```toml title="workflow.toml"
+[[run.hooks]]
+event = "stage_start"
+prompt = "Should this stage proceed?"
+backend = "acp"
+acp = { command = "claude-code-acp" }
+```
+
+| Field | Description |
+|---|---|
+| `backend` | `"api"` or `"acp"`. Unset takes the run's `[run.agent] backend`, else `"api"`. |
+| `acp` | The ACP agent: `{ command = "..." }` or `{ config = { command, args, env } }`. Unset takes `[run.agent.acp]`. Setting it on a hook that runs on the API is an error. |
+
+On ACP the hook's instructions and event context are one ACP session in the run's sandbox, and the agent's answer is read as the same `{"ok", "reason"}` decision. A prompt hook's session runs no tools: every permission request is rejected. An agent hook's agent uses its own tools. `model` and `max_tool_rounds` do not apply. Timeouts and fail-open behave as on the API; a hook that fires before the sandbox exists is skipped and proceeds.
+
 ## Lifecycle events
 
 Each hook fires on a specific lifecycle event:
@@ -150,6 +169,8 @@ sandbox = false
 | `url` | Selects an HTTP hook. |
 | `prompt` | Instructions for a prompt hook, or for an agent hook when `agent` is set. |
 | `agent` | Set to `"enabled"` to select an agent hook. |
+| `backend` | Prompt and agent hooks only: `"api"` or `"acp"`. See [Prompt and agent hooks on ACP](#prompt-and-agent-hooks-on-acp). |
+| `acp` | Prompt and agent hooks only: the ACP agent for `backend = "acp"`. |
 | `matcher` | Regex pattern to filter which stages trigger this hook. |
 | `blocking` | Whether the hook must complete before execution continues. Defaults vary by event. |
 | `timeout` | Duration string with a unit, such as `"500ms"`, `"30s"`, or `"2m"`. Default: `"30s"` for prompt hooks, `"60s"` for other types. |
@@ -272,7 +293,7 @@ By default, command hooks run **inside the sandbox** (`sandbox = true`). This me
 
 Set `sandbox = false` to run on the host machine. This is useful for hooks that need access to host-only resources (CI systems, local credentials, notification tools).
 
-HTTP, prompt, and agent hooks ignore this setting — HTTP calls are always made from the host, and prompt/agent hooks use the LLM API directly.
+HTTP, prompt, and agent hooks ignore this setting — HTTP calls are always made from the host, and prompt/agent hooks use the LLM API directly, or on `backend = "acp"` run their ACP agent in the sandbox.
 
 ### Environment variables
 

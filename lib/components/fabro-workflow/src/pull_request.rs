@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use fabro_github::{self as github_app, ssh_url_to_https};
+use fabro_llm::acp::{self, AcpCommand};
 use fabro_llm::credentials::CredentialProvider;
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_llm::{Client, ClientOptions, Request, client as llm_client, selection};
@@ -11,6 +12,7 @@ use fabro_types::settings::run::MergeStrategy;
 use fabro_types::{
     Conclusion, PullRequestLink, RunId, RunSpec, format_cost as outcome_format_cost,
 };
+use fabro_util::error::collect_chain;
 use fabro_util::text::strip_goal_decoration;
 use lithos_llm::catalog::ProviderId;
 use lithos_llm::types::{Cost, Message, Role};
@@ -296,37 +298,129 @@ fn assemble_pr_body(
     parts.join("\n")
 }
 
+/// What writes the pull request's narrative: a model through the provider
+/// API (the run's model, or the catalog's default), or the run's ACP agent
+/// when its settings say `[run.agent] backend = "acp"`.
+#[derive(Clone)]
+pub enum PrWriter<'a> {
+    Api {
+        model:      &'a str,
+        llm_source: Arc<dyn CredentialProvider>,
+        catalog:    Arc<Catalog>,
+    },
+    Acp(AcpCommand),
+}
+
+/// How long the ACP agent has to start, open a session and write the pull
+/// request.
+const ACP_PR_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// Build complete PR content by combining LLM-generated narrative with
 /// deterministic fallbacks and programmatic sections.
 pub async fn build_pr_content(
     run_id: RunId,
     diff: &str,
     goal: &str,
-    model: &str,
-    llm_source: Arc<dyn CredentialProvider>,
-    catalog: Arc<Catalog>,
+    writer: PrWriter<'_>,
     conclusion: Option<&Conclusion>,
     run_state: Option<&RunProjection>,
 ) -> Result<PrContent, String> {
-    let client = fabro_llm::build_client(
-        Catalog::clone(&catalog),
-        llm_source,
-        ClientOptions::standard(),
-    )
-    .await
-    .map_err(|e| format!("Failed to create LLM client: {e}"))?
-    .client;
+    match writer {
+        PrWriter::Api {
+            model,
+            llm_source,
+            catalog,
+        } => {
+            let client = fabro_llm::build_client(
+                Catalog::clone(&catalog),
+                llm_source,
+                ClientOptions::standard(),
+            )
+            .await
+            .map_err(|e| format!("Failed to create LLM client: {e}"))?
+            .client;
 
-    build_pr_content_with_client(
-        diff,
-        goal,
-        model,
-        catalog.as_ref(),
-        conclusion,
-        run_state,
-        Arc::new(llm_client::for_run(&client, run_id)),
-    )
-    .await
+            build_pr_content_with_client(
+                diff,
+                goal,
+                model,
+                catalog.as_ref(),
+                conclusion,
+                run_state,
+                Arc::new(llm_client::for_run(&client, run_id)),
+            )
+            .await
+        }
+        PrWriter::Acp(command) => {
+            build_pr_content_with_acp(diff, goal, &command, conclusion, run_state).await
+        }
+    }
+}
+
+/// The run's plan, spec and graph source, read once for the prompt and
+/// the appended sections.
+struct PrContext<'a> {
+    conclusion: Option<&'a Conclusion>,
+    plan_text:  Option<String>,
+    run_spec:   Option<RunSpec>,
+    dot_source: Option<String>,
+}
+
+impl<'a> PrContext<'a> {
+    fn new(conclusion: Option<&'a Conclusion>, run_state: Option<&'a RunProjection>) -> Self {
+        Self {
+            conclusion: conclusion
+                .or_else(|| run_state.and_then(|state| state.conclusion.as_ref())),
+            plan_text:  run_state.and_then(read_plan_text),
+            run_spec:   run_state.map(|state| state.spec.clone()),
+            dot_source: run_state.and_then(|state| state.spec.graph_source.clone()),
+        }
+    }
+
+    /// The user prompt: the goal, the plan and the diff, each within `caps`.
+    fn prompt(&self, goal: &str, diff: &str, caps: &TruncationCaps) -> String {
+        let truncated_diff = truncate_chars(diff, caps.diff);
+        if let Some(ref plan) = self.plan_text {
+            let truncated_plan = truncate_chars(plan, caps.plan);
+            format!(
+                "Goal: {goal}\n\nPlan:\n```\n{truncated_plan}\n```\n\nDiff:\n```\n{truncated_diff}\n```"
+            )
+        } else {
+            format!("Goal: {goal}\n\nDiff:\n```\n{truncated_diff}\n```")
+        }
+    }
+
+    /// The generated title and body with their fallbacks, and the body's
+    /// programmatic sections appended. `writer` names what wrote it, for
+    /// the log.
+    fn finish(&self, generated: PrContent, goal: &str, writer: &str) -> PrContent {
+        let title = if generated.title.trim().is_empty() {
+            fallback_pr_title(goal)
+        } else {
+            generated.title.trim().to_string()
+        };
+        let title = enforce_title_cap(&title);
+
+        let llm_body = if generated.body.trim().is_empty() {
+            warn!(model = %writer, "LLM generated empty PR body; using skeleton PR body");
+            EMPTY_BODY_NOTICE.to_string()
+        } else {
+            generated.body
+        };
+
+        let arc_details_section = self
+            .conclusion
+            .map(|c| {
+                format_arc_details_section(c, self.run_spec.as_ref(), self.dot_source.as_deref())
+            })
+            .unwrap_or_default();
+
+        let body = assemble_pr_body(&llm_body, self.plan_text.as_deref(), &arc_details_section);
+
+        info!("PR content generated");
+
+        PrContent { title, body }
+    }
 }
 
 async fn build_pr_content_with_client(
@@ -340,23 +434,10 @@ async fn build_pr_content_with_client(
 ) -> Result<PrContent, String> {
     info!("Building PR content");
 
-    let conclusion = conclusion.or_else(|| run_state.and_then(|state| state.conclusion.as_ref()));
-    let plan_text = run_state.and_then(read_plan_text);
-    let run_spec = run_state.map(|state| state.spec.clone());
-    let dot_source = run_state.and_then(|state| state.spec.graph_source.clone());
-
+    let context = PrContext::new(conclusion, run_state);
     let eligible = client.available_providers().iter().cloned().collect();
     let caps = truncation_caps(model, &eligible, catalog);
-    let truncated_diff = truncate_chars(diff, caps.diff);
-
-    let prompt = if let Some(ref plan) = plan_text {
-        let truncated_plan = truncate_chars(plan, caps.plan);
-        format!(
-            "Goal: {goal}\n\nPlan:\n```\n{truncated_plan}\n```\n\nDiff:\n```\n{truncated_diff}\n```"
-        )
-    } else {
-        format!("Goal: {goal}\n\nDiff:\n```\n{truncated_diff}\n```")
-    };
+    let prompt = context.prompt(goal, diff, &caps);
 
     let request = Request::builder()
         .model(model)
@@ -372,30 +453,46 @@ async fn build_pr_content_with_client(
     let generated: PrContent = serde_json::from_value(completion.object)
         .map_err(|e| format!("Failed to deserialize PR content: {e}"))?;
 
-    let title = if generated.title.trim().is_empty() {
-        fallback_pr_title(goal)
-    } else {
-        generated.title.trim().to_string()
-    };
-    let title = enforce_title_cap(&title);
+    Ok(context.finish(generated, goal, model))
+}
 
-    let llm_body = if generated.body.trim().is_empty() {
-        warn!(model = %model, "LLM generated empty PR body; using skeleton PR body");
-        EMPTY_BODY_NOTICE.to_string()
-    } else {
-        generated.body
-    };
+/// The pull request written by the run's ACP agent. ACP has no system
+/// message and no structured output, so the instructions lead the prompt and
+/// the answer's shape is spelled out; the answer's last JSON object is the
+/// content, and an answer without one fails as a malformed API answer does.
+async fn build_pr_content_with_acp(
+    diff: &str,
+    goal: &str,
+    command: &AcpCommand,
+    conclusion: Option<&Conclusion>,
+    run_state: Option<&RunProjection>,
+) -> Result<PrContent, String> {
+    info!(agent = %command.program, "Building PR content on the ACP agent");
 
-    let arc_details_section = conclusion
-        .as_ref()
-        .map(|c| format_arc_details_section(c, run_spec.as_ref(), dot_source.as_deref()))
-        .unwrap_or_default();
+    let context = PrContext::new(conclusion, run_state);
+    // The agent's context window is its own: size the sections as for a
+    // model the catalog does not know.
+    let caps = truncation_caps_for_context_window(UNKNOWN_MODEL_CTX);
+    let prompt = format!(
+        "{PR_BODY_SYSTEM_PROMPT}\n\n{}\n\nReply with only a JSON object matching this JSON \
+         Schema, and nothing else:\n{}",
+        context.prompt(goal, diff, &caps),
+        *PR_CONTENT_SCHEMA
+    );
+    let text = acp::complete_text(command, &prompt, ACP_PR_TIMEOUT)
+        .await
+        .map_err(|e| {
+            format!(
+                "ACP agent generation failed: {}",
+                collect_chain(&e).join(": ")
+            )
+        })?;
+    let object = acp::last_json_object(&text)
+        .ok_or_else(|| "the ACP agent's answer has no PR content JSON object".to_string())?;
+    let generated: PrContent = serde_json::from_value(serde_json::Value::Object(object))
+        .map_err(|e| format!("Failed to deserialize PR content: {e}"))?;
 
-    let body = assemble_pr_body(&llm_body, plan_text.as_deref(), &arc_details_section);
-
-    info!("PR content generated");
-
-    Ok(PrContent { title, body })
+    Ok(context.finish(generated, goal, &command.program))
 }
 
 /// Auto-merge configuration for a pull request.
@@ -415,11 +512,10 @@ pub struct OpenPullRequestRequest<'a> {
     pub expected_head_sha: &'a str,
     pub goal:              &'a str,
     pub diff:              &'a str,
-    pub model:             &'a str,
+    /// What writes the pull request's title and body.
+    pub writer:            PrWriter<'a>,
     pub draft:             bool,
     pub auto_merge:        Option<AutoMergeOptions>,
-    pub llm_source:        Arc<dyn CredentialProvider>,
-    pub catalog:           Arc<Catalog>,
     pub conclusion:        Option<&'a Conclusion>,
     pub run_state:         Option<&'a RunProjection>,
 }
@@ -571,9 +667,7 @@ pub async fn open_pull_request(
         req.run_id,
         req.diff,
         req.goal,
-        req.model,
-        Arc::clone(&req.llm_source),
-        Arc::clone(&req.catalog),
+        req.writer.clone(),
         req.conclusion,
         req.run_state,
     )
@@ -645,6 +739,7 @@ mod tests {
     use fabro_llm::adapter::{ProviderAdapter, ResolvedCall};
     use fabro_llm::credentials::CredentialProvider;
     use fabro_llm::lithos_catalog::AdapterId;
+    use fabro_llm::test_support::ScriptedAcpAgent;
     use fabro_llm::{Response, ResponseStream};
     use fabro_types::{
         PetriAdmission, RunGraph, RunGraphEdge, RunGraphNode, RunProjection, RunSpec, StageHandler,
@@ -1079,6 +1174,74 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
         assert!(!body.contains("Narrative from mock."));
     }
 
+    /// On ACP the instructions lead the prompt, the JSON shape is asked for
+    /// in words, and the answer's last JSON object becomes the title and the
+    /// narrative, with the programmatic sections appended as on the API.
+    #[tokio::test]
+    async fn an_acp_agent_writes_the_pull_request_from_its_json_answer() {
+        let agent = ScriptedAcpAgent::new().reply(&format!(
+            "Here it is.\n```json\n{}\n```",
+            pr_content_json("ACP title", "Narrative from the agent.")
+        ));
+        let PrContent { title, body } = build_pr_content(
+            RunId::new(),
+            "diff --git a/src/lib.rs b/src/lib.rs\n+fn new_feature() {}\n",
+            "Implement feature",
+            PrWriter::Acp(agent.command()),
+            Some(&make_test_conclusion()),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(title, "ACP title");
+        assert!(body.contains("Narrative from the agent."));
+        assert!(body.contains("### Fabro Details"));
+        let prompts = agent.prompts();
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0].starts_with(PR_BODY_SYSTEM_PROMPT),
+            "{}",
+            prompts[0]
+        );
+        assert!(prompts[0].contains("Goal: Implement feature"));
+        assert!(prompts[0].contains("+fn new_feature() {}"));
+        assert!(prompts[0].contains("Reply with only a JSON object"));
+    }
+
+    /// An ACP answer without the content's JSON object fails the way a
+    /// malformed API answer does, and so does an agent that cannot start a
+    /// session.
+    #[tokio::test]
+    async fn a_bad_or_failed_acp_answer_fails_the_pull_request_content() {
+        let prose = ScriptedAcpAgent::new().reply("I would title it 'Fix bug'.");
+        let error = build_pr_content(
+            RunId::new(),
+            "diff",
+            "Fix bug",
+            PrWriter::Acp(prose.command()),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("no PR content JSON object"), "{error}");
+
+        let refused = ScriptedAcpAgent::new().refuse_session("not signed in");
+        let error = build_pr_content(
+            RunId::new(),
+            "diff",
+            "Fix bug",
+            PrWriter::Acp(refused.command()),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.starts_with("ACP agent generation failed"), "{error}");
+        assert!(error.contains("not signed in"), "{error}");
+    }
+
     #[tokio::test]
     async fn build_pr_content_uses_vault_only_openai_codex_source() {
         let run_id = RunId::new();
@@ -1118,9 +1281,11 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
             run_id,
             "diff --git a/src/lib.rs b/src/lib.rs\n+fn new_feature() {}\n",
             "Implement feature",
-            "gpt-5.4",
-            llm_source,
-            catalog,
+            PrWriter::Api {
+                model: "gpt-5.4",
+                llm_source,
+                catalog,
+            },
             Some(&make_test_conclusion()),
             None,
         )
@@ -1281,11 +1446,13 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
             expected_head_sha: "final-sha",
             goal:              "Fix bug",
             diff:              "diff --git a/src/lib.rs b/src/lib.rs\n+fn x() {}\n",
-            model:             "claude-sonnet-4-20250514",
+            writer:            PrWriter::Api {
+                model:      "claude-sonnet-4-20250514",
+                llm_source: Arc::clone(&harness.llm_source),
+                catalog:    harness.catalog.clone(),
+            },
             draft:             false,
             auto_merge:        None,
-            llm_source:        Arc::clone(&harness.llm_source),
-            catalog:           harness.catalog.clone(),
             conclusion:        None,
             run_state:         None,
         })
@@ -1564,11 +1731,13 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
             expected_head_sha: "final-sha",
             goal: "Fix telemetry leak",
             diff: "diff --git a/src/lib.rs b/src/lib.rs\n+fn x() {}\n",
-            model: "gpt-5.4",
+            writer: PrWriter::Api {
+                model:      "gpt-5.4",
+                llm_source: Arc::clone(&harness.llm_source),
+                catalog:    harness.catalog.clone(),
+            },
             draft: false,
             auto_merge: None,
-            llm_source: Arc::clone(&harness.llm_source),
-            catalog: harness.catalog.clone(),
             conclusion: None,
             run_state: None,
         })
@@ -1612,11 +1781,13 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
             expected_head_sha: "final-sha",
             goal: "Fix telemetry leak\n\ndetails...",
             diff: "diff --git a/src/lib.rs b/src/lib.rs\n+fn x() {}\n",
-            model: "gpt-5.4",
+            writer: PrWriter::Api {
+                model:      "gpt-5.4",
+                llm_source: Arc::clone(&harness.llm_source),
+                catalog:    harness.catalog.clone(),
+            },
             draft: false,
             auto_merge: None,
-            llm_source: Arc::clone(&harness.llm_source),
-            catalog: harness.catalog.clone(),
             conclusion: None,
             run_state: None,
         })
@@ -1649,11 +1820,13 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
             expected_head_sha: "final-sha",
             goal: &goal,
             diff: "diff --git a/src/lib.rs b/src/lib.rs\n+fn x() {}\n",
-            model: "gpt-5.4",
+            writer: PrWriter::Api {
+                model:      "gpt-5.4",
+                llm_source: Arc::clone(&harness.llm_source),
+                catalog:    harness.catalog.clone(),
+            },
             draft: false,
             auto_merge: None,
-            llm_source: Arc::clone(&harness.llm_source),
-            catalog: harness.catalog.clone(),
             conclusion: None,
             run_state: None,
         })

@@ -238,7 +238,7 @@ digraph G {
 
         assert_eq!(
             fixtures.len(),
-            3,
+            4,
             "dot compatibility corpus should stay intentionally small"
         );
 

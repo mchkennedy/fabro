@@ -2,8 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use fabro_llm::acp::{self, AcpCommand};
 use fabro_llm::{Client, Request, client as llm_client};
 use fabro_template::{TemplateContext, TemplateError};
+use fabro_types::settings::run::RunAgentSettings;
 use fabro_types::{MAX_RUN_TITLE_CHARS, RunGraph, RunId};
 use fabro_util::error;
 use lithos_llm::catalog::ProviderId;
@@ -24,12 +26,39 @@ pub(crate) struct TitlePromptInput<'a> {
     pub(crate) workflow:        &'a WorkflowSummary,
 }
 
-pub(crate) struct GenerateTitleInput<'a> {
-    pub(crate) client:      Arc<Client>,
-    pub(crate) model_id:    String,
-    pub(crate) provider_id: ProviderId,
-    pub(crate) prompt:      TitlePromptInput<'a>,
+/// What writes the title: a model through the provider API, or the run's
+/// ACP agent when its settings say `[run.agent] backend = "acp"`.
+pub(crate) enum TitleBackend {
+    Api {
+        client:      Arc<Client>,
+        model_id:    String,
+        provider_id: ProviderId,
+    },
+    Acp(AcpCommand),
 }
+
+pub(crate) struct GenerateTitleInput<'a> {
+    pub(crate) backend: TitleBackend,
+    pub(crate) prompt:  TitlePromptInput<'a>,
+}
+
+/// The ACP agent a run's title goes to: the run's `[run.agent.acp]`, when
+/// its settings say `backend = "acp"` and name one. A run on ACP that names
+/// no agent here keeps the API path (its nodes name their own agents).
+pub(crate) fn acp_backend(agent: &RunAgentSettings) -> Option<TitleBackend> {
+    match AcpCommand::for_run(agent) {
+        Ok(command) => command.map(TitleBackend::Acp),
+        Err(err) => {
+            let rendered_error = error::collect_chain(&err).join(": ");
+            tracing::warn!(error = %rendered_error, "The run's ACP agent cannot write its title");
+            None
+        }
+    }
+}
+
+/// How long the ACP agent has to start, open a session and answer: longer
+/// than the API's request timeout, since the agent is a fresh process.
+const ACP_TITLE_TIMEOUT: Duration = Duration::from_mins(1);
 
 pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> String {
     let current_title = input.prompt.current_title.to_string();
@@ -43,8 +72,20 @@ pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> 
             return current_title;
         }
     };
+    let (client, model_id, provider_id) = match input.backend {
+        TitleBackend::Api {
+            client,
+            model_id,
+            provider_id,
+        } => (client, model_id, provider_id),
+        TitleBackend::Acp(command) => {
+            return acp_title(&command, &prompt, input.prompt.run_id)
+                .await
+                .unwrap_or(current_title);
+        }
+    };
     let request = match Request::builder()
-        .model(format!("{}/{}", input.provider_id, input.model_id))
+        .model(format!("{provider_id}/{model_id}"))
         .user(prompt)
         .max_output_tokens(64)
         .timeout(Duration::from_secs(10))
@@ -57,7 +98,7 @@ pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> 
         }
     };
 
-    let client = llm_client::for_run(&input.client, *input.prompt.run_id);
+    let client = llm_client::for_run(&client, *input.prompt.run_id);
     let completion = match client
         .complete_object(request, "run_title", title_response_schema())
         .await
@@ -74,6 +115,38 @@ pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> 
         .and_then(serde_json::Value::as_str)
         .and_then(normalize_generated_title)
         .unwrap_or(current_title)
+}
+
+/// The title from the run's ACP agent: the title prompt with the answer's
+/// shape spelled out, since ACP has no structured output, then the last JSON
+/// object of the answer. `None` (the deterministic title stays) when the
+/// agent fails or its answer has no usable title.
+async fn acp_title(command: &AcpCommand, prompt: &str, run_id: &RunId) -> Option<String> {
+    let prompt = format!(
+        "{prompt}\n\nReply with only a JSON object matching this JSON Schema, and nothing \
+         else:\n{}",
+        title_response_schema()
+    );
+    let text = match acp::complete_text(command, &prompt, ACP_TITLE_TIMEOUT).await {
+        Ok(text) => text,
+        Err(err) => {
+            let rendered_error = error::collect_chain(&err).join(": ");
+            tracing::warn!(run_id = %run_id, error = %rendered_error, "Run title generation on the ACP agent failed");
+            return None;
+        }
+    };
+    let title = acp::last_json_object(&text)
+        .and_then(|object| {
+            object
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .and_then(|title| normalize_generated_title(&title));
+    if title.is_none() {
+        tracing::warn!(run_id = %run_id, "The ACP agent's run title answer has no usable title");
+    }
+    title
 }
 
 fn build_title_prompt(input: &TitlePromptInput<'_>) -> Result<String, TemplateError> {
@@ -193,6 +266,7 @@ mod tests {
     use async_trait::async_trait;
     use fabro_llm::adapter::{ProviderAdapter, ResolvedCall};
     use fabro_llm::lithos_catalog::AdapterId;
+    use fabro_llm::test_support::ScriptedAcpAgent;
     use fabro_llm::{Error as LlmError, Response, ResponseStream};
     use fabro_types::{RunGraphEdge, RunGraphNode, RunId, StageHandler};
     use lithos_llm::catalog::builtin;
@@ -342,6 +416,53 @@ mod tests {
         assert_eq!(invalid_shape, "Current");
     }
 
+    async fn title_from_acp_agent(agent: &ScriptedAcpAgent) -> String {
+        let run_id = RunId::new();
+        let graph = title_test_graph();
+        let summary = workflow_summary(&graph);
+        let inputs = HashMap::new();
+        generate_title_or_current(GenerateTitleInput {
+            backend: TitleBackend::Acp(agent.command()),
+            prompt:  TitlePromptInput {
+                run_id:          &run_id,
+                current_title:   "Current",
+                workflow_target: Some("workflow.fabro"),
+                run_inputs:      &inputs,
+                workflow:        &summary,
+            },
+        })
+        .await
+    }
+
+    /// On ACP the title prompt asks for the JSON shape in words, and the
+    /// agent's answer is read for its last JSON object, prose and fences
+    /// around it allowed.
+    #[tokio::test]
+    async fn an_acp_agent_writes_the_title_from_its_json_answer() {
+        let agent =
+            ScriptedAcpAgent::new().reply("Sure.\n```json\n{\"title\": \"Roll out the API\"}\n```");
+        assert_eq!(title_from_acp_agent(&agent).await, "Roll out the API");
+        let prompts = agent.prompts();
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0].contains("Reply with only a JSON object"),
+            "{}",
+            prompts[0]
+        );
+        assert!(prompts[0].contains("\"title\""), "{}", prompts[0]);
+    }
+
+    #[tokio::test]
+    async fn a_bad_or_failed_acp_answer_keeps_the_current_title() {
+        for agent in [
+            ScriptedAcpAgent::new().reply("I would call it Roll out."),
+            ScriptedAcpAgent::new().reply("{\"title\": \"first\\nsecond\"}"),
+            ScriptedAcpAgent::new().refuse_session("login required"),
+        ] {
+            assert_eq!(title_from_acp_agent(&agent).await, "Current");
+        }
+    }
+
     struct CapturedCall {
         session_id:        String,
         provider:          String,
@@ -366,10 +487,12 @@ mod tests {
         let summary = workflow_summary(&graph);
         let inputs = HashMap::new();
         let title = generate_title_or_current(GenerateTitleInput {
-            client,
-            model_id: "gpt-5.4".to_string(),
-            provider_id: builtin::openai(),
-            prompt: TitlePromptInput {
+            backend: TitleBackend::Api {
+                client,
+                model_id: "gpt-5.4".to_string(),
+                provider_id: builtin::openai(),
+            },
+            prompt:  TitlePromptInput {
                 run_id:          &run_id,
                 current_title:   "Current",
                 workflow_target: Some("workflow.fabro"),

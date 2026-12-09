@@ -11,6 +11,7 @@ import {
   filterThreadDnaItems,
   formatStageModelUsageLabel,
   groupConsecutiveTools,
+  isAcpModelUsage,
   searchableText,
   selectStageRenderer,
   turnSummary,
@@ -85,6 +86,19 @@ describe("formatStageModelUsageLabel", () => {
         speed: "fast",
       }),
     ).toBe("gpt-5.5[high]");
+  });
+
+  test("names the agent's program for a stage on ACP", () => {
+    const acpPrompt = {
+      mode: "acp",
+      provider: "acp",
+      model: "claude-code-acp",
+    };
+    expect(formatStageModelUsageLabel(acpPrompt)).toBe("claude-code-acp");
+    expect(isAcpModelUsage(acpPrompt)).toBe(true);
+    expect(
+      isAcpModelUsage({ mode: "prompt", provider: "openai", model: "gpt-5.5" }),
+    ).toBe(false);
   });
 
   test("returns null when the projection has no model", () => {

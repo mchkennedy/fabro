@@ -89,6 +89,10 @@ expression: report
   inline@fix_app
 test/dot-compatibility/acp-agent-chain.fabro: AcpAgentChain nodes=4 edges=3
   goal-inline
+test/dot-compatibility/acp-prompt-fan-in.fabro: AcpPromptFanIn nodes=7 edges=7
+  goal-inline
+  inline@plan
+  inline@merge
 test/dot-compatibility/human-default-choice.fabro: HumanDefaultChoice nodes=5 edges=5
   goal-inline
   inline@revise

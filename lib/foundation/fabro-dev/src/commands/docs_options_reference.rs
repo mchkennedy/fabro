@@ -131,8 +131,12 @@ enabled = true",
         ),
         Section::of::<fabro_config::RunAgentLayer>(
             "[run.agent]",
-            r"[run.agent]
-fabro_tools = true",
+            r#"[run.agent]
+fabro_tools = true
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-code-acp""#,
         ),
     ]
 }

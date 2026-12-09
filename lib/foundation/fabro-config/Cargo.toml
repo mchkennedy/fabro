@@ -30,6 +30,7 @@ dirs.workspace = true
 ipnet = "2.11.0"
 serde.workspace = true
 serde_json.workspace = true
+shlex = "1"
 strum.workspace = true
 strsim = "0.11"
 tempfile = "3"

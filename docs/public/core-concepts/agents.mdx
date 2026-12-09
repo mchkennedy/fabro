@@ -18,7 +18,7 @@ This loop continues until the model stops calling tools, indicating it considers
 
 ## Backends
 
-Every agent node uses a **backend** that determines how Fabro interacts with the LLM or external agent process. Prompt nodes always use the API backend. Agent nodes support two backend values: `api` and `acp`.
+Every LLM stage uses a **backend** that determines how Fabro interacts with the LLM or external agent process. Agent nodes, prompt nodes and prompted fan-ins support two backend values: `api` and `acp`. A node's own `backend` wins over a stylesheet rule, which wins over the graph's `backend`, which wins over the run settings' default (`[run.agent] backend`, see [below](#a-default-backend-for-the-run)).
 
 ### API backend (default)
 
@@ -54,11 +54,36 @@ Fabro does not install ACP agents, Node.js, npm, or `npx` at runtime. Commands m
 
 The legacy `acp_command` attribute is rejected; use `acp.command` for shell commands or `acp.config` for JSON stdio configs. ACP is supported with local, Docker, and Daytona sandboxes.
 
+#### Prompt nodes and prompted fan-ins on ACP
+
+A prompt node (`shape=tab`) or a fan-in with a `prompt` (`shape=tripleoctagon`) on `backend="acp"` runs as one ACP session per attempt: the assembled prompt is the first turn, and an `output_schema` (routing or JSON Schema) is validated and repaired in the same session, up to `output_retries`. A prompt stage promises no tools, so Fabro rejects every permission request the agent makes; an agent may still run tools it never asks about. The stage's response, usage and outcome are recorded as for an API prompt; the stage shows the agent's program in place of a model.
+
+```dot
+review [shape=tab, prompt="Review the plan.", backend="acp", acp.command="claude-code-acp"]
+```
+
+#### A default backend for the run
+
+`[run.agent] backend` and `[run.agent.acp]` in `settings.toml`, `.fabro/project.toml` or `workflow.toml` move every LLM use of a run onto one ACP agent without editing the workflow: agent nodes, prompt nodes, prompted fan-ins, and prompt and agent hooks. The workflow file is the highest of the three layers, then the project, then the user or server settings.
+
+```toml
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-code-acp"
+# or: config = { command = "gemini", args = ["--acp"], env = { MODE = "ci" } }
+```
+
+The default is the lowest precedence: a graph `backend`, a stylesheet rule or a node's `backend="api"` keeps a stage on the API, and a node's or the graph's `acp.command`/`acp.config` wins over `[run.agent.acp]`. A node that is on ACP only because of this default ignores its `model`, `provider`, `reasoning_effort`, `speed` and `max_tokens` with a warning (a node that names `backend="acp"` itself is still refused for them). Restricted `permissions` on an agent node stay an error under ACP; set `backend="api"` on that node.
+
 ### Comparison
 
 | Capability | API backend | ACP backend |
 |---|---|---|
-| Tools | Fabro built-in tools + MCP | ACP agent's own tool set |
+| Stages | Agent nodes, prompt nodes, prompted fan-ins, prompt and agent hooks | The same |
+| Tools | Fabro built-in tools + MCP | ACP agent's own tool set (none for prompt stages and prompt hooks) |
+| `output_schema` | Supported | Supported (validated and repaired in the same session) |
 | Session caching | Supported (`fidelity` + `thread_id`) | Agent-dependent |
 | Sub-agents | Supported | Not supported through Fabro tools |
 | Provider failover | Supported | Not supported |

@@ -372,15 +372,22 @@ enabled = true
 
 ## `[run.agent]`
 
-`[run.agent]` — agent knobs only (Fabro tools and MCPs)
+`[run.agent]` — agent knobs (Fabro tools, MCPs, and the run's default
+backend and ACP agent)
 
 ```toml title="settings.toml"
 [run.agent]
 fabro_tools = true
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-code-acp"
 ```
 
 | Key | Type / values | Default | Description |
 |---|---|---|---|
+| `acp` | table | None | The ACP agent LLM uses on `backend = "acp"` run when the graph and<br />the node name none: `command = "..."`, or a `config` table with<br />`command`, `args` and `env`. |
+| `backend` | "api" \| "acp" | "api" | The default backend for every LLM use of the run: agent and prompt<br />nodes, prompted fan-ins, and prompt and agent hooks. A graph<br />`backend`, a stylesheet rule or a node attribute overrides it. |
 | `fabro_tools` | boolean | false | Allow workflow agents to use Fabro run-management tools. |
 | `mcps` | table | None | Agent-scoped MCP server entries, keyed by name. |
 

@@ -29,6 +29,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use fabro_config::ServerSettingsBuilder;
 use fabro_github::token_source::{InstallationTokenSource, SecretString};
 use fabro_github::{GitHubContext, GitHubCredentials};
+use fabro_llm::acp::AcpCommand;
 use fabro_llm::credentials::{self, CredentialProvider};
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_petri::checkpoint::Site;
@@ -37,11 +38,12 @@ use fabro_petri::platform_records::PlatformRecords;
 use fabro_petri::source::{SourceCredential, SourceCredentials};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{PlatformRecord, PullRequestCreatedRecord};
-use fabro_types::settings::run::{PullRequestSettings, RunMode};
+use fabro_types::settings::run::{PullRequestSettings, RunAgentSettings, RunMode};
 use fabro_types::settings::server::GithubIntegrationStrategy;
 use fabro_types::{GitHubRepositorySlug, RunId, RunSpec, RunTarget};
+use fabro_util::error::collect_chain;
 use fabro_vault::Vault;
-use fabro_workflow::pull_request::{self, AutoMergeOptions, OpenPullRequestRequest};
+use fabro_workflow::pull_request::{self, AutoMergeOptions, OpenPullRequestRequest, PrWriter};
 use tokio::time;
 use tracing::warn;
 
@@ -159,6 +161,9 @@ pub(super) struct GitHubPublisher {
     goal:         String,
     /// The run's model, when its settings name one.
     model:        Option<String>,
+    /// The run's agent settings: on `backend = "acp"` with an
+    /// `[run.agent.acp]`, that agent writes the pull request.
+    agent:        RunAgentSettings,
     credentials:  Option<GitHubCredentials>,
     /// The run's `contents: write` token source; `None` without credentials.
     push_tokens:  Option<Arc<InstallationTokenSource>>,
@@ -204,6 +209,7 @@ impl GitHubPublisher {
             base_branch: target.branch.clone(),
             goal: spec.graph.goal.clone(),
             model: settings.model.name.clone(),
+            agent: settings.agent.clone(),
             credentials,
             push_tokens,
             pull_request: settings
@@ -237,31 +243,46 @@ impl GitHubPublisher {
         settings: &PullRequestSettings,
         publication: &Publication,
     ) -> Result<(), String> {
-        let model = self
-            .model()
-            .await
-            .ok_or_else(|| "no LLM model is available to write the pull request".to_string())?;
+        let acp = AcpCommand::for_run(&self.agent).map_err(|err| {
+            format!(
+                "the run's ACP agent cannot write the pull request: {}",
+                collect_chain(&err).join(": ")
+            )
+        })?;
+        // On ACP the agent writes the pull request and no model is needed.
+        let model;
+        let writer = if let Some(command) = acp {
+            PrWriter::Acp(command)
+        } else {
+            model = self
+                .model()
+                .await
+                .ok_or_else(|| "no LLM model is available to write the pull request".to_string())?;
+            PrWriter::Api {
+                model:      &model,
+                llm_source: Arc::clone(&self.llm_source),
+                catalog:    Arc::clone(&self.catalog),
+            }
+        };
         // The run so far, for the pull request's details: best effort.
         let run_state = self.client.get_run_state(&self.run_id).await.ok();
         let origin_url = self.repository.https_url();
         let created = pull_request::open_pull_request(OpenPullRequestRequest {
-            run_id:            self.run_id,
-            github:            context,
-            origin_url:        &origin_url,
-            base_branch:       &self.base_branch,
-            head_branch:       &publication.run_branch,
+            run_id: self.run_id,
+            github: context,
+            origin_url: &origin_url,
+            base_branch: &self.base_branch,
+            head_branch: &publication.run_branch,
             expected_head_sha: &publication.head_sha,
-            goal:              &self.goal,
-            diff:              &publication.patch,
-            model:             &model,
-            draft:             settings.draft,
-            auto_merge:        settings.auto_merge.then_some(AutoMergeOptions {
+            goal: &self.goal,
+            diff: &publication.patch,
+            writer,
+            draft: settings.draft,
+            auto_merge: settings.auto_merge.then_some(AutoMergeOptions {
                 merge_strategy: settings.merge_strategy,
             }),
-            llm_source:        Arc::clone(&self.llm_source),
-            catalog:           Arc::clone(&self.catalog),
-            conclusion:        None,
-            run_state:         run_state.as_ref(),
+            conclusion: None,
+            run_state: run_state.as_ref(),
         })
         .await
         .map_err(|err| format!("failed to create pull request: {err}"))?;

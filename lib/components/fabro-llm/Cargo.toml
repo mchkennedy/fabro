@@ -28,7 +28,9 @@ futures.workspace = true
 lithos-llm = { workspace = true, features = ["builtin-catalog", "bedrock", "bedrock-aws", "local-files"] }
 serde.workspace = true
 serde_json.workspace = true
+shlex = "1"
 strum.workspace = true
+tempfile = "3"
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true

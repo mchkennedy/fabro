@@ -183,11 +183,15 @@ async fn attempt_pull_request_creation(
         expected_head_sha: inputs.final_git_sha,
         goal: inputs.goal,
         diff: &inputs.diff,
-        model: &creation.model,
+        // An explicit creation names its model and is written on the API,
+        // whatever the run's backend.
+        writer: pull_request::PrWriter::Api {
+            model: &creation.model,
+            llm_source: Arc::clone(&state.llm_source),
+            catalog,
+        },
         draft: true,
         auto_merge: None,
-        llm_source: Arc::clone(&state.llm_source),
-        catalog,
         conclusion: Some(inputs.conclusion),
         run_state: Some(run_state),
     };

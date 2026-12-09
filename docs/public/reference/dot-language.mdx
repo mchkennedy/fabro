@@ -223,8 +223,8 @@ Other node types still need their shape, because their attributes don't identify
 | `project_memory` | Boolean | When `true` (default), prompt nodes discover and include project docs (`AGENTS.md`, `CLAUDE.md`, etc.) as a system prompt. Set to `false` to disable. |
 | `output_schema` | String | Optional structured output validation. Use `routing` for Fabro's built-in routing directive schema, `@path/to/schema.json` for a JSON Schema file, or an inline JSON Schema object string. Supported on agent, prompt, and command nodes. |
 | `output_retries` | Integer | Corrective structured-output turns inside the same prompt conversation or agent session. Default `2`; `0` validates once and fails without repair; negative values are treated as `0`. Separate from `max_retries`. |
-| `backend` | String | Agent execution backend: `api` (default) or `acp`. `api` runs Fabro's tool loop through provider APIs; `acp` runs an Agent Client Protocol stdio agent inside the active sandbox. Prompt nodes are API-only. See [Agents — Backends](/core-concepts/agents#backends). |
-| `acp.command` | String | Shell command for nodes with `backend="acp"`. Mutually exclusive with `acp.config`. The value is always parsed as a command string, not JSON. |
+| `backend` | String | Execution backend: `api` or `acp`. `api` runs Fabro's tool loop (or a prompt's model call) through provider APIs; `acp` runs an Agent Client Protocol stdio agent inside the active sandbox. Applies to agent nodes, prompt nodes and prompted fan-ins. When no node, stylesheet or graph `backend` is set, the run's `[run.agent] backend` applies, else `api`. See [Agents — Backends](/core-concepts/agents#backends). |
+| `acp.command` | String | Shell command for nodes with `backend="acp"`. Mutually exclusive with `acp.config`. The value is always parsed as a command string, not JSON. Without one on the node or the graph, `[run.agent.acp]` applies. |
 | `acp.config` | String | JSON stdio ACP config for nodes with `backend="acp"`. Mutually exclusive with `acp.command`. |
 
 #### Structured output validation
@@ -254,7 +254,7 @@ audit [
 - Agent routing fallbacks still apply to `output_schema="routing"`: response text first, then `status.json`, then the last file touched by the agent. The last-file fallback only accepts `.json` and `.md` files (case-insensitive) whose final JSON object contains the routing directive; only whitespace may follow it. Custom schemas and prompt nodes validate response text only.
 - Command nodes validate merged stdout and stderr only after the script exits with code `0`, using the same object selection as agents and prompts: custom schemas validate the last JSON object, and `routing` validates the last JSON object containing a recognized routing field. Print the intended JSON object last. A validation error is a deterministic, non-retryable failure with no repair turn or `status.json` fallback. `output_retries`, `retry_policy`, and `max_retries` do not retry it. Nonzero exits retain normal command failure behavior without schema validation.
 - For commands, custom schema output is stored at `output.{node_id}`; edge conditions cannot traverse into its fields. The `routing` schema applies routing fields and merges `context_updates` into flat context keys, which conditions can read (for example, `context.kept_count`).
-- `backend="acp"` with `output_schema` is unsupported in this release.
+- `backend="acp"` supports `output_schema` on agent nodes, prompt nodes and prompted fan-ins: the contract rides the prompt, and a failed validation is repaired with a further turn in the same ACP session. The routing fallbacks to `status.json` and the last touched file apply to API-backed agents only.
 
 ### Command nodes
 

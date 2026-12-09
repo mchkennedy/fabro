@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 
-use fabro_types::PermissionLevel;
 use fabro_types::settings::cli::{CliAuthStrategy, OutputFormat, OutputVerbosity};
-use fabro_types::settings::run::{ApprovalMode, EnvironmentNetworkMode, MergeStrategy, RunMode};
+use fabro_types::settings::run::{
+    AcpAgentSettings, ApprovalMode, EnvironmentNetworkMode, MergeStrategy, RunMode,
+};
 use fabro_types::settings::server::{
     GithubIntegrationStrategy, LogDestination, ObjectStoreProvider, ServerAuthMethod,
     WebhookStrategy,
 };
 use fabro_types::settings::{Duration, InterpString, Size};
+use fabro_types::{AgentBackend, PermissionLevel};
 
 use super::LogFilter;
 use super::cli::{CliAuthLayer, CliLoggingLayer, CliTargetLayer};
@@ -81,6 +83,8 @@ impl_combine_or_option!(
     ServerAuthMethod,
     WebhookStrategy,
     LogFilter,
+    AgentBackend,
+    AcpAgentSettings,
 );
 
 impl Combine for Option<Vec<String>> {

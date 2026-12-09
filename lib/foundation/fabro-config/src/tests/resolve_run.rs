@@ -1,7 +1,10 @@
-use fabro_types::SandboxProviderKind;
 use fabro_types::settings::InterpString;
-use fabro_types::settings::run::{ApprovalMode, EnvironmentNetworkMode, RunGoal, RunMode};
+use fabro_types::settings::run::{
+    ApprovalMode, EnvironmentNetworkMode, HookType, RunGoal, RunMode,
+};
+use fabro_types::{AgentBackend, SandboxProviderKind};
 
+use crate::layers::Combine;
 use crate::{MergeMap, SettingsLayer};
 
 fn catalog(source: &str) -> MergeMap<crate::EnvironmentLayer> {
@@ -1998,4 +2001,124 @@ command = ["fs-server"]
             "a higher-layer `enabled = false` should shadow and disable the lower-layer entry"
         );
     }
+}
+
+#[test]
+fn run_agent_backend_and_acp_resolve_and_layer() {
+    let settings = workflow_settings_from_toml(
+        r#"
+_version = 1
+
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-code-acp --verbose"
+
+[[run.hooks]]
+event = "stage_start"
+prompt = "ok?"
+backend = "api"
+
+[[run.hooks]]
+event = "stage_start"
+agent = "enabled"
+prompt = "check"
+acp = { config = { command = "agent", args = ["--acp"], env = { MODE = "hook" } } }
+"#,
+    )
+    .expect("[run.agent] backend and acp should resolve")
+    .run;
+    assert_eq!(settings.agent.backend, Some(AgentBackend::Acp));
+    let acp = settings.agent.acp.as_ref().expect("acp");
+    assert_eq!(acp.command.as_deref(), Some("claude-code-acp --verbose"));
+    match settings.hooks[0].hook_type.as_ref() {
+        Some(HookType::Prompt { backend, acp, .. }) => {
+            assert_eq!(*backend, Some(AgentBackend::Api));
+            assert!(acp.is_none());
+        }
+        other => panic!("expected a prompt hook, got {other:?}"),
+    }
+    match settings.hooks[1].hook_type.as_ref() {
+        Some(HookType::Agent { acp, .. }) => {
+            let config = acp
+                .as_ref()
+                .and_then(|acp| acp.config.as_ref())
+                .expect("config");
+            assert_eq!(config.command, "agent");
+            assert_eq!(config.args, vec!["--acp".to_string()]);
+            assert_eq!(config.env.get("MODE").map(String::as_str), Some("hook"));
+        }
+        other => panic!("expected an agent hook, got {other:?}"),
+    }
+
+    // A higher layer's backend wins over a lower layer's, key by key.
+    let lower: SettingsLayer =
+        "_version = 1\n[run.agent]\nbackend = \"acp\"\n[run.agent.acp]\ncommand = \"low\"\n"
+            .parse()
+            .expect("lower layer");
+    let higher: SettingsLayer = "_version = 1\n[run.agent]\nbackend = \"api\"\n"
+        .parse()
+        .expect("higher layer");
+    let merged = Combine::combine(higher, lower);
+    let settings = workflow_settings_from_layer(merged)
+        .expect("merged layers resolve")
+        .run;
+    assert_eq!(settings.agent.backend, Some(AgentBackend::Api));
+    assert_eq!(
+        settings.agent.acp.and_then(|acp| acp.command).as_deref(),
+        Some("low")
+    );
+
+    // Serialized back to TOML (the settings layer Petri reads), the keys
+    // survive.
+    let layer: SettingsLayer =
+        "_version = 1\n[run.agent]\nbackend = \"acp\"\n[run.agent.acp]\ncommand = \"agent\"\n"
+            .parse()
+            .expect("layer");
+    let text = toml::to_string(&layer).expect("serializes");
+    assert!(text.contains("backend = \"acp\""), "{text}");
+    assert!(text.contains("command = \"agent\""), "{text}");
+}
+
+#[test]
+fn run_agent_acp_and_hook_backends_are_validated() {
+    for (source, path) in [
+        (
+            "[run.agent.acp]\ncommand = \"a\"\nconfig = { command = \"b\" }\n",
+            "run.agent.acp",
+        ),
+        ("[run.agent.acp]\ncommand = \"  \"\n", "run.agent.acp"),
+        (
+            "[run.agent.acp]\nconfig = { command = \"\" }\n",
+            "run.agent.acp",
+        ),
+        (
+            "[[run.hooks]]\nevent = \"stage_start\"\nscript = \"true\"\nbackend = \"acp\"\n",
+            "run.hooks[0]",
+        ),
+        (
+            "[[run.hooks]]\nevent = \"stage_start\"\nprompt = \"ok?\"\nacp = { command = \"'unbalanced\" }\n",
+            "run.hooks[0].acp",
+        ),
+    ] {
+        let error = workflow_settings_from_toml(&format!("_version = 1\n{source}"))
+            .expect_err("invalid ACP settings should not resolve");
+        let crate::Error::Resolve { errors, .. } = error else {
+            panic!("expected resolve errors for {source}");
+        };
+        assert!(
+            errors.iter().any(|error| matches!(
+                error,
+                crate::ResolveError::Invalid { path: p, .. } if p == path
+            )),
+            "{source}: {errors:?}"
+        );
+    }
+    assert!(
+        "_version = 1\n[run.agent]\nbackend = \"cli\"\n"
+            .parse::<SettingsLayer>()
+            .is_err(),
+        "an unknown backend does not parse"
+    );
 }

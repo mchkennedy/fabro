@@ -848,6 +848,13 @@ export function buildThreadDnaItems(
   return out;
 }
 
+/** A stage that ran on an ACP agent, which chooses its own model. */
+export function isAcpModelUsage(
+  providerUsed: StageModelUsage | null | undefined,
+): boolean {
+  return providerUsed?.mode === "acp";
+}
+
 export function formatStageModelUsageLabel(
   providerUsed: StageModelUsage | null | undefined,
 ): string | null {
@@ -895,15 +902,21 @@ export function ModelUsagePopover({
   providerUsed: StageModelUsage;
   usage: Usage;
 }) {
+  // On ACP the agent owns its model: the stage names the agent's program.
+  const acp = isAcpModelUsage(providerUsed);
   return (
     <>
-      <PopoverHeader>Model</PopoverHeader>
+      <PopoverHeader>{acp ? "Agent" : "Model"}</PopoverHeader>
       <PopoverRows>
-        {providerUsed.provider && (
-          <PopoverRow label="Provider">{providerUsed.provider}</PopoverRow>
+        {acp ? (
+          <PopoverRow label="Backend">ACP</PopoverRow>
+        ) : (
+          providerUsed.provider && (
+            <PopoverRow label="Provider">{providerUsed.provider}</PopoverRow>
+          )
         )}
         {providerUsed.model && (
-          <PopoverRow label="Model">
+          <PopoverRow label={acp ? "Agent" : "Model"}>
             <span className="break-all font-mono">{providerUsed.model}</span>
           </PopoverRow>
         )}

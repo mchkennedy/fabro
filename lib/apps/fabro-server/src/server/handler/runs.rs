@@ -20,7 +20,6 @@ use fabro_api::types::{
 use fabro_config::{Storage, project};
 use fabro_environment::{DEFAULT_ENVIRONMENT_ID, EnvironmentId};
 use fabro_interview::AnswerSubmission;
-use fabro_llm::Client as LlmClient;
 use fabro_manifest::RunOverrideInput;
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{PlatformRecord, RunParentRecord, RunTitleRecord};
@@ -38,7 +37,6 @@ use fabro_types::{
 use fabro_util::error as error_util;
 use fabro_util::version::FABRO_VERSION;
 use fabro_workflow::{Error as WorkflowError, operations};
-use lithos_llm::catalog::ProviderId;
 use serde::de::IgnoredAny;
 use strum::VariantArray as _;
 use tokio::fs;
@@ -64,7 +62,9 @@ use crate::run_intent::{
 };
 use crate::run_manifest;
 use crate::run_selector::{ResolveRunError, resolve_run_by_selector};
-use crate::run_title_generation::{self, GenerateTitleInput, TitlePromptInput, WorkflowSummary};
+use crate::run_title_generation::{
+    self, GenerateTitleInput, TitleBackend, TitlePromptInput, WorkflowSummary,
+};
 #[cfg(any(test, feature = "test-support"))]
 use crate::test_support as server_test_support;
 
@@ -699,7 +699,13 @@ pub(crate) async fn create_run_from_intent(
         return response;
     }
     let prepared = prepared.with_web_url(state.run_web_url(&run_id));
-    finalize_created_run(state, prepared, explicit_title_supplied, entrypoint).await
+    Box::pin(finalize_created_run(
+        state,
+        prepared,
+        explicit_title_supplied,
+        entrypoint,
+    ))
+    .await
 }
 
 /// A run must not be its own parent; an explicit parent must pass
@@ -816,25 +822,33 @@ async fn finalize_created_run(
             ),
         );
     }
-    if !explicit_title_supplied && !ready_provider_ids.is_empty() {
-        if let Some(llm_result) = llm_client_for_title {
-            let run_spec = &created.spec;
-            let workflow = run_title_generation::workflow_summary(&run_spec.graph);
-            let run_inputs = run_spec.settings.run.inputs.clone();
-            let title_catalog = state.catalog();
-            if let Some(title_model) = title_catalog.small_default_for(&ready_provider_ids) {
-                spawn_generated_title_task(GeneratedTitleTask {
-                    state: Arc::clone(&state),
-                    run_id: created.run_id,
-                    deterministic_title,
-                    workflow_target: title_generation_target.to_string(),
-                    workflow,
-                    run_inputs,
-                    client: llm_result.client,
-                    model_id: title_model.model.id().to_string(),
+    if !explicit_title_supplied {
+        let run_spec = &created.spec;
+        // A run whose settings put its LLM uses on an ACP agent has the agent
+        // write its title too; otherwise a small model of a ready provider.
+        let backend = match run_title_generation::acp_backend(&run_spec.settings.run.agent) {
+            Some(backend) => Some(backend),
+            None if ready_provider_ids.is_empty() => None,
+            None => llm_client_for_title.and_then(|llm_result| {
+                let title_catalog = state.catalog();
+                let title_model = title_catalog.small_default_for(&ready_provider_ids)?;
+                Some(TitleBackend::Api {
+                    client:      Arc::new(llm_result.client),
+                    model_id:    title_model.model.id().to_string(),
                     provider_id: title_model.provider.id().clone(),
-                });
-            }
+                })
+            }),
+        };
+        if let Some(backend) = backend {
+            spawn_generated_title_task(GeneratedTitleTask {
+                state: Arc::clone(&state),
+                run_id: created.run_id,
+                deterministic_title,
+                workflow_target: title_generation_target.to_string(),
+                workflow: run_title_generation::workflow_summary(&run_spec.graph),
+                run_inputs: run_spec.settings.run.inputs.clone(),
+                backend,
+            });
         }
     }
     info!(run_id = %created.run_id, "Run created from intent");
@@ -1094,18 +1108,14 @@ struct GeneratedTitleTask {
     workflow_target:     String,
     workflow:            WorkflowSummary,
     run_inputs:          std::collections::HashMap<String, toml::Value>,
-    client:              LlmClient,
-    model_id:            String,
-    provider_id:         ProviderId,
+    backend:             TitleBackend,
 }
 
 fn spawn_generated_title_task(task: GeneratedTitleTask) {
     tokio::spawn(async move {
         let generated_title = run_title_generation::generate_title_or_current(GenerateTitleInput {
-            client:      Arc::new(task.client),
-            model_id:    task.model_id,
-            provider_id: task.provider_id,
-            prompt:      TitlePromptInput {
+            backend: task.backend,
+            prompt:  TitlePromptInput {
                 run_id:          &task.run_id,
                 current_title:   &task.deterministic_title,
                 workflow_target: Some(task.workflow_target.as_str()),

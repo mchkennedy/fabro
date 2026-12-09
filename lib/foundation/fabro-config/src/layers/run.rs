@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
+use fabro_types::AgentBackend;
 use fabro_types::settings::run::{
-    ApprovalMode, HookEvent, McpHttpProtocol, MergeStrategy, RunMode,
+    AcpAgentSettings, ApprovalMode, HookEvent, McpHttpProtocol, MergeStrategy, RunMode,
 };
 use fabro_types::settings::{Duration, InterpString, ModelRef};
 use serde::de::{self, Deserializer};
@@ -389,7 +390,8 @@ pub struct InterviewProviderLayer {
     pub channel: Option<InterpString>,
 }
 
-/// `[run.agent]` — agent knobs only (Fabro tools and MCPs).
+/// `[run.agent]` — agent knobs (Fabro tools, MCPs, and the run's default
+/// backend and ACP agent).
 #[derive(
     Debug,
     Clone,
@@ -411,6 +413,20 @@ pub struct RunAgentLayer {
     #[serde(default, skip_serializing_if = "StickyMap::is_empty")]
     #[option(value_type = "table")]
     pub mcps: StickyMap<McpEntryLayer>,
+
+    /// The default backend for every LLM use of the run: agent and prompt
+    /// nodes, prompted fan-ins, and prompt and agent hooks. A graph
+    /// `backend`, a stylesheet rule or a node attribute overrides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[option(default = "\"api\"", value_type = "\"api\" | \"acp\"")]
+    pub backend: Option<AgentBackend>,
+
+    /// The ACP agent LLM uses on `backend = "acp"` run when the graph and
+    /// the node name none: `command = "..."`, or a `config` table with
+    /// `command`, `args` and `env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[option(value_type = "table")]
+    pub acp: Option<AcpAgentSettings>,
 }
 
 /// A single MCP entry. `type` selects the transport; `script`/`command` are
@@ -756,6 +772,12 @@ pub struct HookEntry {
     pub max_tool_rounds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent:           Option<HookAgentMarker>,
+    /// A prompt or agent hook's backend; unset takes `[run.agent] backend`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend:         Option<AgentBackend>,
+    /// A prompt or agent hook's ACP agent; unset takes `[run.agent.acp]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp:             Option<AcpAgentSettings>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

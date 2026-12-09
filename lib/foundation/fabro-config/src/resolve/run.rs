@@ -4,13 +4,13 @@ use fabro_types::GitHubRepositorySlug;
 use fabro_types::settings::InterpString;
 use fabro_types::settings::interp::ResolveCtx;
 use fabro_types::settings::run::{
-    ArtifactsSettings, GitAuthorSettings, HookDefinition, HookType, InterviewProviderSettings,
-    McpServerSettings, McpTransport, MergeStrategy, NotificationProviderSettings,
-    NotificationRouteSettings, PullRequestSettings, ResolvedMcpEntry, RunAgentSettings,
-    RunBranchSettings, RunCheckpointSettings, RunCloneSettings, RunExecutionSettings,
-    RunGitSettings, RunGoal, RunIntegrationsGithubSettings, RunIntegrationsSettings,
-    RunInterviewsSettings, RunModelControls, RunModelSettings, RunNamespace, RunScmSettings,
-    ScmGitHubSettings, TlsMode,
+    AcpAgentSettings, ArtifactsSettings, GitAuthorSettings, HookDefinition, HookType,
+    InterviewProviderSettings, McpServerSettings, McpTransport, MergeStrategy,
+    NotificationProviderSettings, NotificationRouteSettings, PullRequestSettings, ResolvedMcpEntry,
+    RunAgentSettings, RunBranchSettings, RunCheckpointSettings, RunCloneSettings,
+    RunExecutionSettings, RunGitSettings, RunGoal, RunIntegrationsGithubSettings,
+    RunIntegrationsSettings, RunInterviewsSettings, RunModelControls, RunModelSettings,
+    RunNamespace, RunScmSettings, ScmGitHubSettings, TlsMode,
 };
 use fabro_util::workspace_glob::WorkspaceGlob;
 
@@ -375,10 +375,36 @@ fn resolve_agent(
         return RunAgentSettings::default();
     };
 
+    if let Some(acp) = &agent.acp {
+        validate_acp_agent(acp, "run.agent.acp", errors);
+    }
     RunAgentSettings {
         fabro_tools: agent.fabro_tools.unwrap_or(false),
         mcps:        resolve_mcp_entries(&agent.mcps, mcp_server_catalog, errors),
+        backend:     agent.backend,
+        acp:         agent.acp.clone(),
     }
+}
+
+/// An ACP agent names exactly one of a command line and a stdio config, and
+/// the one it names has a program to start.
+fn validate_acp_agent(acp: &AcpAgentSettings, path: &str, errors: &mut Vec<ResolveError>) {
+    let reason = match (&acp.command, &acp.config) {
+        (Some(_), Some(_)) => "set either `command` or `config`, not both",
+        (None, None) => "set `command` or a `config` table",
+        (Some(command), None) => match shlex::split(command.trim()) {
+            Some(words) if !words.is_empty() => return,
+            _ => "`command` must be a non-empty command line with balanced quotes",
+        },
+        (None, Some(config)) if config.command.trim().is_empty() => {
+            "`config.command` must not be empty"
+        }
+        (None, Some(_)) => return,
+    };
+    errors.push(ResolveError::Invalid {
+        path:   path.to_string(),
+        reason: reason.to_string(),
+    });
 }
 
 fn resolve_mcp_entries(
@@ -591,6 +617,15 @@ fn resolve_hook(hook: &HookEntry, index: usize, errors: &mut Vec<ResolveError>) 
             reason: "exactly one hook transport must be configured".to_string(),
         });
     }
+    if (hook.backend.is_some() || hook.acp.is_some()) && hook.prompt.is_none() {
+        errors.push(ResolveError::Invalid {
+            path:   format!("run.hooks[{index}]"),
+            reason: "only a prompt or agent hook may set `backend` or `acp`".to_string(),
+        });
+    }
+    if let Some(acp) = &hook.acp {
+        validate_acp_agent(acp, &format!("run.hooks[{index}].acp"), errors);
+    }
 
     let hook_type = resolve_hook_type(hook);
     let command = if let Some(script) = &hook.script {
@@ -666,12 +701,16 @@ fn resolve_hook_type(hook: &HookEntry) -> Option<HookType> {
                 .unwrap_or_else(|| InterpString::parse("")),
             model:           hook.model.clone(),
             max_tool_rounds: hook.max_tool_rounds,
+            backend:         hook.backend,
+            acp:             hook.acp.clone(),
         });
     }
 
     hook.prompt.as_ref().map(|prompt| HookType::Prompt {
-        prompt: prompt.clone(),
-        model:  hook.model.clone(),
+        prompt:  prompt.clone(),
+        model:   hook.model.clone(),
+        backend: hook.backend,
+        acp:     hook.acp.clone(),
     })
 }
 
