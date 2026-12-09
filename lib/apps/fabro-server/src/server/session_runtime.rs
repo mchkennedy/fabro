@@ -7,6 +7,7 @@ use fabro_types::{SessionId, TurnId};
 use pebble_coding_agent::CodingAgent;
 use sandbox_driver::Sandbox;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
+use tokio::time::Instant as AsyncInstant;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -104,25 +105,28 @@ pub(crate) struct SessionRuntimeEntry {
 /// An Ask Fabro session's live ACP agent: the process in the run's sandbox,
 /// and what the next turn needs to know about it.
 pub(crate) struct AcpSessionRuntime {
-    pub(crate) session:           AcpSession,
+    pub(crate) session:             AcpSession,
     /// The run's sandbox, where the agent runs and where the workspace
     /// check runs.
-    pub(crate) sandbox:           Arc<dyn Sandbox>,
-    pub(crate) working_directory: String,
+    pub(crate) sandbox:             Arc<dyn Sandbox>,
+    pub(crate) working_directory:   String,
     /// The agent's name for the transcript (`model` on its messages).
-    pub(crate) agent_name:        String,
+    pub(crate) agent_name:          String,
     /// Whether the agent has been given the analyst contract: false until
     /// the first turn of this process's session, unless the agent loaded
     /// a conversation that already holds it.
-    pub(crate) briefed:           bool,
+    pub(crate) briefed:             bool,
     /// Whether Fabro's read-only run tools were attached to the agent, for
     /// the contract's wording.
-    pub(crate) run_tools:         bool,
+    pub(crate) run_tools:           bool,
+    /// When the run tools' token is to be renewed by restarting the agent,
+    /// when the tools are attached.
+    pub(crate) run_tools_expire_at: Option<AsyncInstant>,
     /// Notices the next turn reports (how the session was opened).
-    pub(crate) pending_notices:   Vec<(SessionNoticeCode, String)>,
+    pub(crate) pending_notices:     Vec<(SessionNoticeCode, String)>,
     /// An earlier conversation the agent does not remember, given to it on
     /// its first turn.
-    pub(crate) replay:            Option<String>,
+    pub(crate) replay:              Option<String>,
 }
 
 impl SessionRuntimeEntry {

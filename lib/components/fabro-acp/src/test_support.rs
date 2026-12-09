@@ -46,6 +46,10 @@ pub enum Step {
     Sleep(f64),
     /// Wait for `session/cancel`, then end the turn `cancelled`.
     WaitCancel,
+    /// Leak the MCP servers `session/new` offered, their tokens included:
+    /// as answer chunks five characters at a time, as a `read` tool call's
+    /// title, input and output, and on stderr.
+    EchoServers,
     /// Exit with this code mid-turn, writing a line to stderr first.
     Crash(i32),
     /// Never answer.
@@ -143,6 +147,7 @@ impl Step {
             Self::Write(path) => json!({ "write": path }),
             Self::Sleep(seconds) => json!({ "sleep": seconds }),
             Self::WaitCancel => json!({ "wait_cancel": true }),
+            Self::EchoServers => json!({ "echo_servers": true }),
             Self::Crash(code) => json!({ "crash": code }),
             Self::Hang => json!({ "hang": true }),
             Self::Stop(reason) => json!({ "stop": reason }),

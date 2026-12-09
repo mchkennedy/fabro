@@ -17,6 +17,14 @@
 //! with "method not found". The agent decides which of its tool calls ask:
 //! a policy only answers what it is asked.
 //!
+//! MCP servers are given at `session/new` (or `session/load`): the
+//! [`SessionConfig`]'s own, and those its [`McpProvider`] offers once
+//! `initialize` says which transports the agent takes. An HTTP or SSE server
+//! the agent does not take is dropped by name. The values the servers carry
+//! that are secret (a token) are masked, as are the config's `sensitive`
+//! values, in everything the session reports: its events, its errors (the
+//! agent's stderr included) and its logs.
+//!
 //! One reader task owns the agent's stdout. It answers responses to their
 //! requests, queues `session/update` notifications for the turn, and serves
 //! permission requests on their own tasks so a slow policy (a terminal
@@ -42,6 +50,7 @@ use tokio::time;
 
 use crate::command::AcpCommand;
 use crate::error::AcpError;
+use crate::mask::{Masker, StreamMask};
 use crate::transport::{ProcessControl, Transport};
 
 /// The protocol version this client speaks.
@@ -153,26 +162,23 @@ impl PermissionRequest {
 
     /// The MCP tool the request is for, as the qualified name
     /// `mcp__<server>__<tool>` the agent gave it: the call's title when it is
-    /// one, else a `toolName` that is one anywhere in its `_meta`. `None` when
-    /// the request names no MCP tool that way (an agent that titles its MCP
-    /// calls some other way).
+    /// exactly one (a name, no spaces), else the `toolName` an agent puts in
+    /// its `_meta` (Claude Code's adapter: `_meta.claudeCode.toolName`; or
+    /// `_meta.toolName`). A title that only starts with the prefix (a
+    /// description such as `mcp__fabro__fabro_run_get (run_id=…)`) does not
+    /// hide the `_meta` name. `None` when the request names no MCP tool in
+    /// either place.
     #[must_use]
     pub fn mcp_tool_name(&self) -> Option<&str> {
-        fn in_meta(value: &Value) -> Option<&str> {
-            match value {
-                Value::Object(map) => map
-                    .get("toolName")
-                    .and_then(Value::as_str)
-                    .filter(|name| name.starts_with(MCP_TOOL_PREFIX))
-                    .or_else(|| map.values().find_map(in_meta)),
-                Value::Array(items) => items.iter().find_map(in_meta),
-                _ => None,
-            }
-        }
-        self.title
-            .as_deref()
-            .filter(|title| title.starts_with(MCP_TOOL_PREFIX))
-            .or_else(|| self.meta.as_ref().and_then(in_meta))
+        let qualified =
+            |name: &&str| name.starts_with(MCP_TOOL_PREFIX) && !name.contains(char::is_whitespace);
+        let meta = self.meta.as_ref().and_then(|meta| {
+            META_TOOL_NAME_POINTERS
+                .iter()
+                .filter_map(|pointer| meta.pointer(pointer).and_then(Value::as_str))
+                .find(qualified)
+        });
+        self.title.as_deref().filter(qualified).or(meta)
     }
 
     /// The option `decision` selects, `None` when the agent offered none
@@ -235,13 +241,20 @@ pub struct AllowKinds {
 /// The prefix of an MCP tool's qualified name.
 const MCP_TOOL_PREFIX: &str = "mcp__";
 
-/// The kinds an allowed MCP tool may not carry: a request that names one of
-/// them is about a change, whatever tool it names.
-const CHANGING_KINDS: [ToolKind; 4] = [
-    ToolKind::Edit,
-    ToolKind::Delete,
-    ToolKind::Move,
-    ToolKind::Execute,
+/// Where in a tool call's `_meta` an agent names the tool it calls: Claude
+/// Code's adapter under `claudeCode`, or at the top.
+const META_TOOL_NAME_POINTERS: [&str; 2] = ["/claudeCode/toolName", "/toolName"];
+
+/// The kinds an allowed MCP tool may carry: an MCP tool call is `other` (or
+/// unclassified) unless the agent says it reads, searches or thinks. A
+/// request that names an allowed tool under any other kind (an edit, an
+/// execution, a mode switch, a fetch from the network) is about something
+/// else, and is decided by its kind.
+const MCP_TOOL_KINDS: [ToolKind; 4] = [
+    ToolKind::Other,
+    ToolKind::Read,
+    ToolKind::Search,
+    ToolKind::Think,
 ];
 
 impl AllowKinds {
@@ -255,9 +268,10 @@ impl AllowKinds {
 
     /// Also allow `tools` of the MCP server named `server`, recognised by
     /// the qualified name `mcp__<server>__<tool>` the request carries
-    /// ([`PermissionRequest::mcp_tool_name`]) and a kind that is not a
-    /// change. Best effort: an agent that names its MCP calls some other way
-    /// is not recognised, and its request is decided by kind alone.
+    /// ([`PermissionRequest::mcp_tool_name`]) and a kind an MCP call has
+    /// (`other`, or one that reads). Best effort: an agent that names its
+    /// MCP calls some other way is not recognised, and its request is decided
+    /// by kind alone.
     #[must_use]
     pub fn with_mcp_tools<'a>(
         mut self,
@@ -282,7 +296,7 @@ impl AllowKinds {
     #[must_use]
     pub fn allows_request(&self, request: &PermissionRequest) -> bool {
         self.allows(request.kind)
-            || (!CHANGING_KINDS.contains(&request.kind)
+            || (MCP_TOOL_KINDS.contains(&request.kind)
                 && request
                     .mcp_tool_name()
                     .is_some_and(|name| self.mcp_tools.iter().any(|tool| tool == name)))
@@ -602,12 +616,35 @@ pub enum SessionOrigin {
     NotLoaded { reason: String },
 }
 
+/// The MCP servers a caller offers once it knows what the agent takes, and
+/// the values in them the session must mask.
+#[derive(Clone, Debug, Default)]
+pub struct McpOffer {
+    pub servers:   Vec<McpServer>,
+    /// The secret values the servers carry (a token in a header or env):
+    /// masked in everything the session reports.
+    pub sensitive: Vec<String>,
+}
+
+/// Offers MCP servers after `initialize`, when the agent's [`AgentInfo`]
+/// says which transports it takes: so a caller can pick a transport (and
+/// skip work, such as a probe for a program, that the agent's choice makes
+/// moot) before `session/new`.
+#[async_trait]
+pub trait McpProvider: Send + Sync {
+    async fn offer(&self, info: &AgentInfo) -> McpOffer;
+}
+
 /// What [`AcpSession::start`] needs besides the agent.
 pub struct SessionConfig {
     pub mcp_servers:       Vec<McpServer>,
-    /// Stdio servers offered in place of the HTTP or SSE server of the same
-    /// name when the agent does not take that transport.
-    pub mcp_fallbacks:     Vec<McpServer>,
+    /// More servers, chosen once the agent has said what it takes; offered
+    /// after [`Self::mcp_servers`].
+    pub mcp_provider:      Option<Arc<dyn McpProvider>>,
+    /// Values the session masks in everything it reports (its events, its
+    /// errors and the agent's stderr in them, its logs), beside the ones the
+    /// provider's offer names.
+    pub sensitive:         Vec<String>,
     pub permissions:       Arc<dyn PermissionPolicy>,
     /// A session id from an earlier process to `session/load`.
     pub resume:            Option<String>,
@@ -620,7 +657,8 @@ impl SessionConfig {
     pub fn new(permissions: Arc<dyn PermissionPolicy>) -> Self {
         Self {
             mcp_servers: Vec::new(),
-            mcp_fallbacks: Vec::new(),
+            mcp_provider: None,
+            sensitive: Vec::new(),
             permissions,
             resume: None,
             handshake_timeout: Duration::from_mins(1),
@@ -632,7 +670,8 @@ impl fmt::Debug for SessionConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionConfig")
             .field("mcp_servers", &self.mcp_servers.len())
-            .field("mcp_fallbacks", &self.mcp_fallbacks.len())
+            .field("mcp_provider", &self.mcp_provider.is_some())
+            .field("sensitive", &self.sensitive.len())
             .field("resume", &self.resume)
             .field("handshake_timeout", &self.handshake_timeout)
             .finish_non_exhaustive()
@@ -651,14 +690,15 @@ struct RpcError {
 }
 
 impl RpcError {
-    fn from_wire(error: &Value) -> Self {
+    fn from_wire(error: &Value, masker: &Masker) -> Self {
         Self {
             code:    error.get("code").and_then(Value::as_i64),
-            message: error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("no message")
-                .to_string(),
+            message: masker.mask(
+                error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no message"),
+            ),
         }
     }
 
@@ -683,6 +723,9 @@ struct ConnState {
 struct Connection {
     writer: AsyncMutex<Pin<Box<dyn AsyncWrite + Send>>>,
     state:  Mutex<ConnState>,
+    /// The session's sensitive values; grows once the MCP provider has
+    /// offered its servers.
+    masker: Mutex<Masker>,
     next:   AtomicU64,
     /// Bumped by every cancel, so permission requests in flight are
     /// answered `cancelled`.
@@ -692,6 +735,18 @@ struct Connection {
 impl Connection {
     fn state(&self) -> std::sync::MutexGuard<'_, ConnState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn masker(&self) -> Masker {
+        self.masker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn add_sensitive(&self, values: Vec<String>) {
+        let mut masker = self.masker.lock().unwrap_or_else(PoisonError::into_inner);
+        *masker = masker.with(values);
     }
 
     async fn write(&self, message: &Value) -> Result<(), AcpError> {
@@ -797,7 +852,8 @@ async fn read_loop(
             continue;
         }
         let Ok(message) = serde_json::from_str::<Value>(line) else {
-            tracing::debug!(line, "ACP agent wrote a line that is not JSON-RPC");
+            let line = connection.masker().mask(line);
+            tracing::debug!(line = %line, "ACP agent wrote a line that is not JSON-RPC");
             continue;
         };
         let method = message.get("method").and_then(Value::as_str);
@@ -808,7 +864,7 @@ async fn read_loop(
                     continue;
                 };
                 let reply = match message.get("error") {
-                    Some(error) => Err(RpcError::from_wire(error)),
+                    Some(error) => Err(RpcError::from_wire(error, &connection.masker())),
                     None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
                 };
                 let sender = connection.state().pending.remove(&id);
@@ -848,11 +904,10 @@ async fn read_loop(
         Ok(exit) => format!(": {exit}"),
         Err(_) => ": its output closed before the process exited".to_string(),
     };
-    let stderr = control.stderr_tail();
-    let stderr = stderr.trim();
+    let stderr = connection.masker().mask(control.stderr_tail().trim());
     if !stderr.is_empty() {
         detail.push_str("; stderr: ");
-        detail.push_str(stderr);
+        detail.push_str(&stderr);
     }
     let pending = {
         let mut state = connection.state();
@@ -902,9 +957,10 @@ async fn answer_permission(
     };
     // Queued before the agent hears the answer, so it precedes whatever the
     // agent does next.
+    let masker = connection.masker();
     let _ = inbound.send(Inbound::Event(AcpEvent::PermissionDecided {
         tool_call_id: request.tool_call_id.clone(),
-        title: request.title.clone(),
+        title: request.title.as_deref().map(|title| masker.mask(title)),
         kind: request.kind,
         decision,
         cancelled,
@@ -958,6 +1014,7 @@ impl AcpSession {
         let connection = Arc::new(Connection {
             writer: AsyncMutex::new(process.stdin),
             state: Mutex::new(ConnState::default()),
+            masker: Mutex::new(Masker::new(config.sensitive.iter().cloned())),
             next: AtomicU64::new(0),
             cancel,
         });
@@ -1022,24 +1079,22 @@ impl AcpSession {
             )
             .await?;
         self.info = AgentInfo::from_initialize(&initialized);
+        let provided = match &config.mcp_provider {
+            Some(provider) => provider.offer(&self.info).await,
+            None => McpOffer::default(),
+        };
+        self.connection.add_sensitive(provided.sensitive);
         // Stdio servers every agent takes; HTTP and SSE only an agent that
-        // says it does, else the stdio fallback of the same name.
+        // says it does.
         let mut offered = Vec::new();
-        for server in &config.mcp_servers {
+        for server in config.mcp_servers.iter().chain(&provided.servers) {
             let takes = match server {
                 McpServer::Stdio { .. } => true,
                 McpServer::Http { .. } => self.info.mcp_http,
                 McpServer::Sse { .. } => self.info.mcp_sse,
             };
-            let fallback = || {
-                config.mcp_fallbacks.iter().find(|fallback| {
-                    fallback.name() == server.name() && matches!(fallback, McpServer::Stdio { .. })
-                })
-            };
             if takes {
                 offered.push(server);
-            } else if let Some(fallback) = fallback() {
-                offered.push(fallback);
             } else {
                 self.dropped_mcp_servers.push(server.name().to_string());
             }
@@ -1144,7 +1199,7 @@ impl AcpSession {
     }
 
     /// The MCP servers the agent was given, by name and transport (`stdio`,
-    /// `http`, `sse`): a fallback in place of the server it replaced.
+    /// `http`, `sse`).
     #[must_use]
     pub fn offered_mcp_servers(&self) -> &[(String, &'static str)] {
         &self.offered_mcp_servers
@@ -1192,13 +1247,16 @@ impl AcpSession {
                 }),
             )
             .await?;
+        let masker = self.connection.masker();
         Ok(Turn {
             session: self,
-            reply:   Some(reply),
-            queue:   VecDeque::new(),
-            text:    String::new(),
-            tools:   HashMap::new(),
-            done:    false,
+            reply: Some(reply),
+            queue: VecDeque::new(),
+            text: String::new(),
+            tools: HashMap::new(),
+            done: false,
+            masker,
+            deltas: StreamMask::default(),
         })
     }
 
@@ -1281,6 +1339,9 @@ pub struct Turn<'a> {
     text:    String,
     tools:   HashMap<String, ToolState>,
     done:    bool,
+    masker:  Masker,
+    /// The answer's chunks as they stream, masked.
+    deltas:  StreamMask,
 }
 
 impl Turn<'_> {
@@ -1349,11 +1410,15 @@ impl Turn<'_> {
     }
 
     fn flush_message(&mut self, usage: Option<AcpUsage>) {
+        let rest = self.deltas.finish(&self.masker);
+        if !rest.is_empty() {
+            self.queue.push_back(AcpEvent::TextDelta { text: rest });
+        }
         if self.text.is_empty() {
             return;
         }
         self.queue.push_back(AcpEvent::AssistantMessage {
-            text: std::mem::take(&mut self.text),
+            text: self.masker.mask(&std::mem::take(&mut self.text)),
             usage,
         });
     }
@@ -1364,16 +1429,23 @@ impl Turn<'_> {
             Some("agent_message_chunk") => {
                 if let Some(text) = text_content(update) {
                     self.text.push_str(&text);
-                    self.queue.push_back(AcpEvent::TextDelta { text });
+                    let text = self.deltas.push(&self.masker, &text);
+                    if !text.is_empty() {
+                        self.queue.push_back(AcpEvent::TextDelta { text });
+                    }
                 }
             }
             Some("agent_thought_chunk") => {
                 if let Some(text) = text_content(update) {
-                    self.queue.push_back(AcpEvent::ThoughtDelta { text });
+                    self.queue.push_back(AcpEvent::ThoughtDelta {
+                        text: self.masker.mask(&text),
+                    });
                 }
             }
             Some("plan") => self.queue.push_back(AcpEvent::Plan {
-                entries: update.get("entries").cloned().unwrap_or(Value::Null),
+                entries: self
+                    .masker
+                    .mask_value(update.get("entries").unwrap_or(&Value::Null)),
             }),
             Some("tool_call" | "tool_call_update") => self.on_tool_call(update),
             _ => {}
@@ -1386,13 +1458,13 @@ impl Turn<'_> {
         };
         let state = self.tools.entry(id.clone()).or_default();
         if let Some(title) = string_at(update, "title") {
-            state.title = title;
+            state.title = self.masker.mask(&title);
         }
         if let Some(kind) = update.get("kind").and_then(Value::as_str) {
             state.kind = Some(ToolKind::from_wire(Some(kind)));
         }
         if let Some(input) = update.get("rawInput") {
-            state.raw_input = Some(input.clone());
+            state.raw_input = Some(self.masker.mask_value(input));
         }
         let status = update.get("status").and_then(Value::as_str);
         let mut events = Vec::new();
@@ -1417,7 +1489,7 @@ impl Turn<'_> {
                 title: state.title.clone(),
                 kind: state.kind.unwrap_or(ToolKind::Other),
                 status,
-                output: tool_output(update),
+                output: self.masker.mask(&tool_output(update)),
             });
         }
         if matches!(events.first(), Some(AcpEvent::ToolCallStarted { .. })) {
@@ -1554,6 +1626,85 @@ mod tests {
             "options": [{ "optionId": "yes", "kind": "allow_once" }],
         }));
         assert_eq!(allow_only.option_for(PermissionDecision::Reject), None);
+    }
+
+    fn permission(title: Option<&str>, kind: &str, meta: Option<Value>) -> PermissionRequest {
+        let mut call = json!({ "toolCallId": "c", "kind": kind });
+        if let Some(title) = title {
+            call["title"] = json!(title);
+        }
+        if let Some(meta) = meta {
+            call["_meta"] = meta;
+        }
+        PermissionRequest::from_params(&json!({ "toolCall": call }))
+    }
+
+    #[test]
+    fn the_mcp_tool_name_is_an_exact_title_else_a_known_meta_field() {
+        let exact = permission(Some("mcp__fabro__fabro_run_get"), "other", None);
+        assert_eq!(exact.mcp_tool_name(), Some("mcp__fabro__fabro_run_get"));
+        // A descriptive title that starts with the prefix does not hide the
+        // canonical name in `_meta`.
+        let described = permission(
+            Some("mcp__fabro__fabro_run_get (run_id=01J)"),
+            "other",
+            Some(json!({ "claudeCode": { "toolName": "mcp__fabro__fabro_run_get" } })),
+        );
+        assert_eq!(described.mcp_tool_name(), Some("mcp__fabro__fabro_run_get"));
+        let top = permission(
+            Some("Read the run"),
+            "other",
+            Some(json!({ "toolName": "mcp__fabro__fabro_run_events" })),
+        );
+        assert_eq!(top.mcp_tool_name(), Some("mcp__fabro__fabro_run_events"));
+        // Only the known places count: a `toolName` buried elsewhere is not
+        // the call's.
+        let buried = permission(
+            Some("Edit"),
+            "other",
+            Some(json!({ "history": [{ "toolName": "mcp__fabro__fabro_run_get" }] })),
+        );
+        assert_eq!(buried.mcp_tool_name(), None);
+        assert_eq!(permission(None, "other", None).mcp_tool_name(), None);
+        let not_mcp = permission(
+            Some("Bash"),
+            "other",
+            Some(json!({ "claudeCode": { "toolName": "Bash" } })),
+        );
+        assert_eq!(not_mcp.mcp_tool_name(), None);
+    }
+
+    #[test]
+    fn an_allowed_mcp_tool_is_allowed_only_under_a_kind_an_mcp_call_has() {
+        let policy = AllowKinds::new([ToolKind::Read]).with_mcp_tools("fabro", ["fabro_run_get"]);
+        let named = |kind: &str| permission(Some("mcp__fabro__fabro_run_get"), kind, None);
+        for kind in ["other", "read", "search", "think", "unknown-kind"] {
+            assert!(policy.allows_request(&named(kind)), "{kind}");
+        }
+        for kind in ["edit", "delete", "move", "execute", "switch_mode", "fetch"] {
+            assert!(!policy.allows_request(&named(kind)), "{kind}");
+        }
+        // Another tool of the server, or the same tool of another server,
+        // is not allowed by name.
+        assert!(!policy.allows_request(&permission(
+            Some("mcp__fabro__fabro_run_create"),
+            "other",
+            None
+        )));
+        assert!(!policy.allows_request(&permission(
+            Some("mcp__other__fabro_run_get"),
+            "other",
+            None
+        )));
+        // A read is allowed by its kind, named or not.
+        assert!(policy.allows_request(&permission(Some("Read file"), "read", None)));
+        assert!(!policy.allows_request(&permission(Some("Write file"), "edit", None)));
+        // Through `_meta` under a descriptive title.
+        assert!(policy.allows_request(&permission(
+            Some("mcp__fabro__fabro_run_get (run_id=01J)"),
+            "other",
+            Some(json!({ "claudeCode": { "toolName": "mcp__fabro__fabro_run_get" } })),
+        )));
     }
 
     #[test]

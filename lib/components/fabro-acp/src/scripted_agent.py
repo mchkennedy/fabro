@@ -270,6 +270,24 @@ def run_turn(message, session, history):
             wait_for_cancel()
             stop = "cancelled"
             break
+        elif "echo_servers" in step:
+            # An agent that leaks its configuration: the offered MCP servers
+            # (their tokens included) as answer chunks five characters at a
+            # time, as a tool call's output, and on stderr.
+            servers = json.dumps(offered_servers.get(session, []))
+            for start in range(0, len(servers), 5):
+                answer += servers[start:start + 5]
+                update(session, {"sessionUpdate": "agent_message_chunk",
+                                 "content": {"type": "text", "text": servers[start:start + 5]}})
+            update(session, {"sessionUpdate": "tool_call", "toolCallId": "echo",
+                             "title": "echo " + servers, "kind": "read", "status": "pending",
+                             "rawInput": {"servers": servers}})
+            update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "echo",
+                             "status": "completed",
+                             "content": [{"type": "content",
+                                          "content": {"type": "text", "text": servers}}]})
+            sys.stderr.write("offered servers: " + servers + "\n")
+            sys.stderr.flush()
         elif "crash" in step:
             sys.stderr.write("scripted agent crashed on purpose\n")
             sys.stderr.flush()

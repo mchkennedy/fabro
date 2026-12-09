@@ -22,6 +22,7 @@
 
 mod command;
 mod error;
+mod mask;
 mod one_shot;
 mod session;
 mod transport;
@@ -31,12 +32,13 @@ pub mod test_support;
 
 pub use command::AcpCommand;
 pub use error::{AcpError, BoxError};
+pub use mask::MASK;
 pub use one_shot::{complete_text, last_json_object};
 pub use session::{
-    AcpCanceller, AcpEvent, AcpSession, AcpUsage, AgentInfo, AllowKinds, McpServer,
-    PROTOCOL_VERSION, PermissionDecision, PermissionOption, PermissionPolicy, PermissionRequest,
-    RejectAll, SessionConfig, SessionMode, SessionOrigin, StopReason, ToolCallStatus, ToolKind,
-    Turn,
+    AcpCanceller, AcpEvent, AcpSession, AcpUsage, AgentInfo, AllowKinds, McpOffer, McpProvider,
+    McpServer, PROTOCOL_VERSION, PermissionDecision, PermissionOption, PermissionPolicy,
+    PermissionRequest, RejectAll, SessionConfig, SessionMode, SessionOrigin, StopReason,
+    ToolCallStatus, ToolKind, Turn,
 };
 pub use transport::{
     AgentProcess, ENV_ALLOWLIST, HostEnvironment, HostTransport, ProcessControl, ProcessExit,

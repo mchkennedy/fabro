@@ -7,9 +7,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use fabro_acp::test_support::{ScriptedAcpAgent, Step};
 use fabro_acp::{
-    AcpCommand, AcpError, AcpEvent, AcpSession, AllowKinds, HostEnvironment, HostTransport,
-    McpServer, PermissionDecision, PermissionPolicy, PermissionRequest, RejectAll,
-    SandboxTransport, SessionConfig, SessionOrigin, StopReason, ToolCallStatus, ToolKind,
+    AcpCommand, AcpError, AcpEvent, AcpSession, AgentInfo, AllowKinds, HostEnvironment,
+    HostTransport, McpOffer, McpProvider, McpServer, PermissionDecision, PermissionPolicy,
+    PermissionRequest, RejectAll, SandboxTransport, SessionConfig, SessionOrigin, StopReason,
+    ToolCallStatus, ToolKind,
 };
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
@@ -491,6 +492,132 @@ async fn modes_mcp_servers_and_capabilities_are_recorded_and_passed() {
         cwd
     );
     session.shutdown().await;
+}
+
+/// A provider that offers an HTTP server when the agent takes HTTP MCP and
+/// a stdio one otherwise, each carrying a token, and records what it saw.
+struct ChoosingProvider {
+    seen: std::sync::Mutex<Vec<bool>>,
+}
+
+const PROVIDED_TOKEN: &str = "provided-token-0123456789abcdef";
+
+#[async_trait]
+impl McpProvider for ChoosingProvider {
+    async fn offer(&self, info: &AgentInfo) -> McpOffer {
+        self.seen.lock().unwrap().push(info.mcp_http);
+        let server = if info.mcp_http {
+            McpServer::Http {
+                name:    "tools".into(),
+                url:     "http://127.0.0.1:9/mcp".into(),
+                headers: vec![("Authorization".into(), format!("Bearer {PROVIDED_TOKEN}"))],
+            }
+        } else {
+            McpServer::Stdio {
+                name:    "tools".into(),
+                command: "tools-bridge".into(),
+                args:    vec![],
+                env:     vec![("TOKEN".into(), PROVIDED_TOKEN.into())],
+            }
+        };
+        McpOffer {
+            servers:   vec![server],
+            sensitive: vec![PROVIDED_TOKEN.into()],
+        }
+    }
+}
+
+/// The provider is asked after `initialize` with what the agent takes, and
+/// its servers follow the config's own in `session/new`.
+#[tokio::test]
+async fn the_mcp_provider_chooses_after_initialize() {
+    for http in [true, false] {
+        let agent = ScriptedAcpAgent::new().mcp_capabilities(http, false);
+        let workspace = tempfile::tempdir().unwrap();
+        let provider = Arc::new(ChoosingProvider {
+            seen: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut config = config(Arc::new(RejectAll));
+        config.mcp_servers = vec![McpServer::Stdio {
+            name:    "files".into(),
+            command: "mcp-files".into(),
+            args:    vec![],
+            env:     vec![],
+        }];
+        config.mcp_provider = Some(provider.clone());
+        let mut session = start_with(&agent, workspace.path(), config).await;
+        assert_eq!(*provider.seen.lock().unwrap(), vec![http]);
+        let offered = &agent.requests("session/new")[0]["mcpServers"];
+        assert_eq!(offered[0]["name"], "files");
+        assert_eq!(offered[1]["name"], "tools");
+        assert_eq!(
+            offered[1]["type"].as_str(),
+            http.then_some("http"),
+            "{offered}"
+        );
+        let transport = if http { "http" } else { "stdio" };
+        assert_eq!(
+            session.offered_mcp_servers()[1],
+            ("tools".into(), transport)
+        );
+        assert!(session.dropped_mcp_servers().is_empty());
+        session.shutdown().await;
+    }
+}
+
+/// An agent that prints the token its MCP server carries (in its answer,
+/// split across chunks; in a tool call; on stderr as it dies) never gets it
+/// into what the session reports.
+#[tokio::test]
+async fn a_token_the_agent_leaks_is_masked_in_every_event_and_error() {
+    let agent = ScriptedAcpAgent::new()
+        .mcp_capabilities(true, false)
+        .turn(vec![Step::EchoServers, Step::chunk(" done")])
+        .turn(vec![Step::EchoServers, Step::Crash(3)]);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = config(Arc::new(RejectAll));
+    config.mcp_provider = Some(Arc::new(ChoosingProvider {
+        seen: std::sync::Mutex::new(Vec::new()),
+    }));
+    let mut session = start_with(&agent, workspace.path(), config).await;
+    let events = turn(&mut session, "leak it").await;
+    let text = serde_json::to_string(&events).unwrap();
+    assert!(!text.contains(PROVIDED_TOKEN), "{text}");
+    assert!(text.contains("Bearer REDACTED"), "{text}");
+    let deltas: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AcpEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let messages: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AcpEvent::AssistantMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas, messages,
+        "the streamed answer adds up to the messages"
+    );
+
+    let mut second = session.prompt("leak it again").await.unwrap();
+    let error = loop {
+        match time::timeout(Duration::from_secs(20), second.next())
+            .await
+            .expect("the turn progresses")
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the agent crashes"),
+            Err(error) => break error,
+        }
+    };
+    let rendered = error.to_string();
+    assert!(matches!(error, AcpError::Exited { .. }), "{rendered}");
+    assert!(rendered.contains("offered servers"), "{rendered}");
+    assert!(!rendered.contains(PROVIDED_TOKEN), "{rendered}");
 }
 
 fn process_exists(pid: i32) -> bool {
