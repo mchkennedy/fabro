@@ -2,12 +2,19 @@
 //! "acp"`: whether the agent's command is on this machine's `PATH`, what it
 //! says at `initialize` (probed by starting it in an empty directory and
 //! opening one session, with every permission request rejected), how Fabro
-//! will offer it the run tools, and which settings the API alone reads.
+//! will offer its tools to a stage's agent and to Ask Fabro's, and which
+//! settings the agent ignores.
+//!
+//! The run settings are the ones a run started here would get from this
+//! machine: the settings file below the project's `.fabro/project.toml`.
+//! Where the server listens is the running server's record when there is
+//! one, else `[server.listen]`. The transport is `fabro_tool::mcp_route`'s
+//! decision, the one a run makes.
 //!
 //! Everything here is checked on the machine doctor runs on. A sandbox
 //! image is not checked: an agent a Docker or Daytona run starts must be on
-//! that image's `PATH`, and the route from the sandbox to the server is
-//! inferred from the settings, not tried.
+//! that image's `PATH`, so must `fabro` for the stdio bridge, and the route
+//! from the sandbox to the server is inferred from the settings, not tried.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,10 +23,12 @@ use std::time::Duration;
 use fabro_acp::{
     AcpCommand, AcpSession, AgentInfo, HostEnvironment, HostTransport, RejectAll, SessionConfig,
 };
-use fabro_petri::run_mcp::Place;
 use fabro_static::EnvVars;
+use fabro_tool::mcp_route::{self, Decision, FabroProbe, Place, Route, ServerAddress, Transport};
 use fabro_types::AgentBackend;
-use fabro_types::settings::run::{FabroMcpMode, McpTransport, ResolvedMcpEntry, RunNamespace};
+use fabro_types::settings::run::{
+    FabroMcpMode, McpHttpProtocol, McpTransport, ResolvedMcpEntry, RunNamespace,
+};
 use tokio::fs;
 
 use super::{CheckDetail, CheckResult, CheckSection, CheckStatus};
@@ -31,12 +40,20 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// modes, or why it did not start.
 pub(super) type Probe = Result<AgentInfo, String>;
 
+/// Where the server listens, as doctor read it.
+pub(super) struct ServerReach {
+    /// The server's address, or why it is unknown.
+    pub(super) address:   Result<ServerAddress, String>,
+    /// Where the address was read, as a detail line.
+    pub(super) read_from: String,
+}
+
 /// The ACP section for `run`, or `None` when the run is not on ACP.
-/// `api_url` is `server.api.url` from the settings file; `lookup` reads the
-/// environment (`PATH`, `DOCKER_HOST`, `PETRI_SANDBOX_DOCKER_HOST_ADDRESS`).
+/// `lookup` reads the environment (`PATH`, `DOCKER_HOST`,
+/// `PETRI_SANDBOX_DOCKER_HOST_ADDRESS`).
 pub(super) async fn section(
     run: &RunNamespace,
-    api_url: Option<&str>,
+    server: &ServerReach,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Option<CheckSection> {
     if run.agent.backend != Some(AgentBackend::Acp) {
@@ -47,7 +64,8 @@ pub(super) async fn section(
         Ok(command) => command,
         Err(check) => {
             checks.push(*check);
-            checks.push(api_only_settings(run));
+            checks.extend(run_tools(run, None, server, &lookup).await);
+            checks.push(api_only_settings(run, None));
             return Some(acp_section(checks));
         }
     };
@@ -59,8 +77,12 @@ pub(super) async fn section(
         None
     };
     checks.extend(probe_checks(run, probe.as_ref()));
-    checks.push(run_tools(run, probe.as_ref(), api_url, &lookup));
-    checks.push(api_only_settings(run));
+    checks.extend(run_tools(run, probe.as_ref(), server, &lookup).await);
+    let info = match &probe {
+        Some(Ok(info)) => Some(info),
+        _ => None,
+    };
+    checks.push(api_only_settings(run, info));
     Some(acp_section(checks))
 }
 
@@ -95,7 +117,7 @@ fn check(
 
 /// The run's own agent, or the check that says why there is none.
 fn agent_command(run: &RunNamespace) -> Result<AcpCommand, Box<CheckResult>> {
-    let Some(acp) = &run.agent.acp else {
+    let Some(acp) = run.agent.acp.as_ref().filter(|acp| acp.names_agent()) else {
         return Err(Box::new(check(
             "Agent command",
             CheckStatus::Warning,
@@ -275,159 +297,294 @@ fn probe_checks(run: &RunNamespace, probe: Option<&Probe>) -> Vec<CheckResult> {
     checks
 }
 
-/// Where a process in the run's sandbox reaches the server, or why it
-/// cannot.
-fn reach(place: &Place, api_url: Option<&str>) -> Result<String, String> {
-    match place {
-        Place::Host => Ok(api_url.map_or_else(
-            || "the server's own address (a host scope)".to_string(),
-            str::to_string,
-        )),
-        Place::Sandbox { host_address } => match (api_url, host_address) {
-            (Some(url), _) => Ok(url.to_string()),
-            (None, Ok(host)) => Ok(format!("the server's port on {host}")),
-            (None, Err(reason)) => Err(reason.clone()),
-        },
+/// The two places Fabro offers its tools to an ACP agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Consumer {
+    /// A workflow stage's agent: every run tool, when `fabro_tools` is on.
+    Workflow,
+    /// Ask Fabro's agent: the two read-only tools.
+    AskFabro,
+}
+
+impl Consumer {
+    fn check_name(self) -> &'static str {
+        match self {
+            Self::Workflow => "Fabro run tools",
+            Self::AskFabro => "Ask Fabro tools",
+        }
     }
 }
 
-/// Which transport the run tools will take, and why.
-fn run_tools(
+/// How Fabro will offer its tools to the run's ACP agents: to a stage's
+/// agent when `fabro_tools` is on, and to Ask Fabro's agent when the run
+/// names one. Both go through [`mcp_route::choose`], as a run does, with
+/// the sandbox's `fabro` binary unchecked.
+async fn run_tools(
     run: &RunNamespace,
     probe: Option<&Probe>,
-    api_url: Option<&str>,
+    server: &ServerReach,
     lookup: &impl Fn(&str) -> Option<String>,
-) -> CheckResult {
-    let name = "Fabro run tools";
-    if !run.agent.fabro_tools {
-        return check(
-            name,
-            CheckStatus::Pass,
-            "not offered to workflow nodes",
-            vec![
-                "[run.agent] fabro_tools is off.".to_string(),
-                "Ask Fabro on ACP still offers its two read-only tools.".to_string(),
-            ],
-            None,
-        );
-    }
+) -> Vec<CheckResult> {
     let mode = run
         .agent
         .acp
         .as_ref()
         .and_then(|acp| acp.fabro_mcp)
         .unwrap_or_default();
-    let provider = run.environment.provider.as_str();
-    let place = Place::of_provider(provider, lookup);
-    let origin = reach(&place, api_url);
-    let http = match probe {
+    let agent_http = match probe {
         Some(Ok(info)) => Some(info.mcp_http),
         _ => None,
     };
-    let route = |origin: &str| match place {
-        Place::Host => format!("The run's agents start on this machine and reach {origin}."),
+    let provider = run.environment.provider.as_str();
+    let place = Place::of_provider(provider, lookup);
+    let mut checks = Vec::new();
+    checks.push(if run.agent.fabro_tools {
+        transport_check(
+            Consumer::Workflow,
+            mode,
+            agent_http,
+            server,
+            &place,
+            provider,
+        )
+        .await
+    } else {
+        check(
+            Consumer::Workflow.check_name(),
+            CheckStatus::Pass,
+            "not offered to workflow nodes",
+            vec!["[run.agent] fabro_tools is off.".to_string()],
+            None,
+        )
+    });
+    if run.agent.ask_fabro_backend() == AgentBackend::Acp {
+        checks.push(
+            transport_check(
+                Consumer::AskFabro,
+                mode,
+                agent_http,
+                server,
+                &place,
+                provider,
+            )
+            .await,
+        );
+    }
+    checks
+}
+
+/// The check for one consumer's transport.
+async fn transport_check(
+    consumer: Consumer,
+    mode: FabroMcpMode,
+    agent_http: Option<bool>,
+    server: &ServerReach,
+    place: &Place,
+    provider: &str,
+) -> CheckResult {
+    let name = consumer.check_name();
+    let tools = match consumer {
+        Consumer::Workflow => "the run tools",
+        Consumer::AskFabro => "Ask Fabro's two read-only tools",
+    };
+    if mode == FabroMcpMode::Off {
+        return check(
+            name,
+            CheckStatus::Pass,
+            "off",
+            vec![format!(
+                "[run.agent.acp] fabro_mcp = \"off\": the agent gets none of {tools}."
+            )],
+            None,
+        );
+    }
+    let address = match &server.address {
+        Ok(address) => address,
+        Err(reason) => {
+            return check(
+                name,
+                CheckStatus::Warning,
+                "unchecked: the server's address is unknown",
+                vec![reason.clone()],
+                Some(
+                    "Start the server, or set [server.listen] in settings.toml, then run \
+                     `fabro doctor` again."
+                        .to_string(),
+                ),
+            );
+        }
+    };
+    let decide = |agent_http: bool| async move {
+        let own_executable = std::env::current_exe().ok();
+        mcp_route::choose(
+            Route {
+                mode,
+                agent_http,
+                address,
+                place,
+                own_executable: own_executable.as_deref(),
+            },
+            || async { FabroProbe::Unchecked },
+        )
+        .await
+    };
+    let Some(agent_http) = agent_http.or((mode == FabroMcpMode::Stdio).then_some(false)) else {
+        // The agent did not answer: say what each answer would give rather
+        // than guess one.
+        let with_http = decide(true).await;
+        let without_http = decide(false).await;
+        if let (Decision::Withheld(reason), Decision::Withheld(_)) = (&with_http, &without_http) {
+            // Nothing reaches the server whatever the agent takes.
+            return check(
+                name,
+                CheckStatus::Error,
+                "not offered",
+                vec![reason.clone(), server.read_from.clone()],
+                Some(UNREACHABLE_REMEDIATION.to_string()),
+            );
+        }
+        let mut details = vec![
+            "The agent did not answer, so its HTTP MCP support is unknown.".to_string(),
+            format!("If it takes HTTP MCP: {}.", describe(&with_http)),
+        ];
+        if without_http != with_http {
+            details.push(format!("If it does not: {}.", describe(&without_http)));
+        }
+        details.push(server.read_from.clone());
+        return check(
+            name,
+            CheckStatus::Warning,
+            "unchecked",
+            details,
+            Some("Fix the agent's handshake, then run `fabro doctor` again.".to_string()),
+        );
+    };
+    let decision = decide(agent_http).await;
+    let route_note = |origin: &str| match place {
+        Place::Host => format!("The agent starts on this machine and reaches {origin}."),
         Place::Sandbox { .. } => {
             format!("A `{provider}` sandbox must reach {origin}; doctor does not try that route.")
         }
     };
-    let stdio = |why: String| -> CheckResult {
-        let (status, mut details, remediation) = match (&place, &origin) {
-            (Place::Host, _) => (
-                CheckStatus::Pass,
-                vec!["`fabro mcp start --run <id>` from this Fabro executable.".to_string()],
-                None,
-            ),
-            (Place::Sandbox { .. }, Ok(origin)) => (
-                CheckStatus::Warning,
-                vec![
-                    "`fabro mcp start --run <id>` needs `fabro` on the sandbox image's PATH \
-                     (not checked)."
-                        .to_string(),
-                    route(origin),
-                ],
-                Some(
-                    "Install `fabro` in the sandbox image, or use an agent that takes HTTP MCP."
-                        .to_string(),
-                ),
-            ),
-            (Place::Sandbox { .. }, Err(reason)) => (
-                CheckStatus::Error,
-                vec![reason.clone()],
-                Some("Set server.api.url to an address the sandbox reaches.".to_string()),
-            ),
-        };
-        details.insert(0, why);
-        check(name, status, "stdio", details, remediation)
-    };
-    let http_check = |why: &str, origin: &str| {
-        check(
-            name,
-            CheckStatus::Pass,
-            "http",
-            vec![why.to_string(), route(origin)],
-            None,
-        )
-    };
-    let unreachable_http = |reason: &String| {
-        check(
-            name,
-            CheckStatus::Error,
-            "http, which the sandbox cannot reach",
-            vec![reason.clone()],
-            Some("Set server.api.url to an address the sandbox reaches.".to_string()),
-        )
-    };
-    match mode {
-        FabroMcpMode::Off => check(
-            name,
-            CheckStatus::Pass,
-            "off",
-            vec!["[run.agent.acp] fabro_mcp = \"off\": no ACP agent gets the run tools.".into()],
-            None,
-        ),
-        FabroMcpMode::Http if http == Some(false) => check(
-            name,
-            CheckStatus::Error,
-            "http, which the agent does not take",
-            vec!["The agent does not advertise MCP over HTTP.".to_string()],
-            Some("Set [run.agent.acp] fabro_mcp to \"auto\" or \"stdio\".".to_string()),
-        ),
-        FabroMcpMode::Http => match &origin {
-            Ok(origin) if http.is_none() => check(
+    let caution = address.loopback_caution(place);
+    match decision {
+        Decision::Off => check(name, CheckStatus::Pass, "off", Vec::new(), None),
+        Decision::Offer(Transport::Http { origin }) => {
+            let why = match mode {
+                FabroMcpMode::Http => "[run.agent.acp] fabro_mcp = \"http\".".to_string(),
+                _ => "auto picks http: the agent advertises MCP over HTTP.".to_string(),
+            };
+            let mut details = vec![why, route_note(&origin), server.read_from.clone()];
+            let (status, remediation) = match caution {
+                Some(caution) => {
+                    details.push(format!("Caution: {caution}."));
+                    (
+                        CheckStatus::Warning,
+                        Some(
+                            "On a Linux Docker host, listen on an address the Docker bridge \
+                             reaches, or set server.api.url."
+                                .to_string(),
+                        ),
+                    )
+                }
+                None => (CheckStatus::Pass, None),
+            };
+            check(name, status, "http", details, remediation)
+        }
+        Decision::Offer(Transport::Stdio {
+            command,
+            server: target,
+            checked,
+        }) => {
+            let why = match mode {
+                FabroMcpMode::Stdio => "[run.agent.acp] fabro_mcp = \"stdio\".".to_string(),
+                _ if !agent_http => {
+                    "auto picks stdio: the agent does not advertise MCP over HTTP.".to_string()
+                }
+                _ => "auto picks stdio: HTTP does not reach the server from here.".to_string(),
+            };
+            if checked {
+                return check(
+                    name,
+                    CheckStatus::Pass,
+                    "stdio",
+                    vec![
+                        why,
+                        format!(
+                            "`{command} mcp start --run <id> --server {target}` on this machine."
+                        ),
+                        server.read_from.clone(),
+                    ],
+                    None,
+                );
+            }
+            let mut details = vec![
+                why,
+                "`fabro mcp start --run <id>` needs `fabro` on the sandbox image's PATH (not \
+                 checked)."
+                    .to_string(),
+                route_note(&target),
+                server.read_from.clone(),
+            ];
+            if let Some(caution) = caution {
+                details.push(format!("Caution: {caution}."));
+            }
+            let remediation = if agent_http {
+                "Install `fabro` in the sandbox image, or set [run.agent.acp] fabro_mcp to \
+                 \"auto\" or \"http\": the agent takes HTTP MCP."
+            } else {
+                "Install `fabro` in the sandbox image, or use an agent that takes HTTP MCP."
+            };
+            check(
                 name,
                 CheckStatus::Warning,
-                "http, unchecked",
-                vec![
-                    "[run.agent.acp] fabro_mcp = \"http\".".to_string(),
-                    "The agent did not answer, so its HTTP MCP support is unchecked.".to_string(),
-                    route(origin),
-                ],
-                Some("Fix the agent's handshake, then run `fabro doctor` again.".to_string()),
-            ),
-            Ok(origin) => http_check("[run.agent.acp] fabro_mcp = \"http\".", origin),
-            Err(reason) => unreachable_http(reason),
-        },
-        FabroMcpMode::Stdio => stdio("[run.agent.acp] fabro_mcp = \"stdio\".".to_string()),
-        FabroMcpMode::Auto => match (http, &origin) {
-            (Some(true), Ok(origin)) => http_check(
-                "auto picks http: the agent advertises MCP over HTTP.",
-                origin,
-            ),
-            (Some(true), Err(reason)) => {
-                stdio(format!("auto picks stdio: no HTTP route ({reason})."))
-            }
-            (Some(false), _) => {
-                stdio("auto picks stdio: the agent does not advertise MCP over HTTP.".to_string())
-            }
-            (None, _) => stdio(
-                "auto: the agent did not answer, so its HTTP MCP support is unknown.".to_string(),
-            ),
-        },
+                "stdio",
+                details,
+                Some(remediation.to_string()),
+            )
+        }
+        Decision::Withheld(reason) => {
+            let remediation = if mode == FabroMcpMode::Http && !agent_http {
+                "Set [run.agent.acp] fabro_mcp to \"auto\" or \"stdio\"."
+            } else {
+                UNREACHABLE_REMEDIATION
+            };
+            check(
+                name,
+                CheckStatus::Error,
+                "not offered",
+                vec![reason, server.read_from.clone()],
+                Some(remediation.to_string()),
+            )
+        }
     }
 }
 
-/// The settings only the API reads, which an LLM use on ACP ignores.
-fn api_only_settings(run: &RunNamespace) -> CheckResult {
+/// What to change when the agent's sandbox has no route to the server.
+const UNREACHABLE_REMEDIATION: &str = "Set server.api.url to an address the sandbox reaches; a \
+                                       server on a Unix socket must also listen on TCP \
+                                       ([server.listen] type = \"tcp\") or sit behind a proxy \
+                                       at that address.";
+
+/// A decision, as one clause.
+fn describe(decision: &Decision) -> String {
+    match decision {
+        Decision::Off => "none".to_string(),
+        Decision::Offer(Transport::Http { origin }) => format!("http, at {origin}"),
+        Decision::Offer(Transport::Stdio { checked: true, .. }) => {
+            "stdio, through this Fabro executable".to_string()
+        }
+        Decision::Offer(Transport::Stdio { .. }) => {
+            "stdio, if `fabro` is on the sandbox image's PATH".to_string()
+        }
+        Decision::Withheld(reason) => format!("none ({reason})"),
+    }
+}
+
+/// The settings an LLM use on ACP ignores: the ones only the API reads, the
+/// `sandbox` MCP servers no ACP agent can be told about, and the HTTP or SSE
+/// MCP servers this agent said it does not take.
+fn api_only_settings(run: &RunNamespace, info: Option<&AgentInfo>) -> CheckResult {
     let model = &run.model;
     let mut ignored = Vec::new();
     if model.provider.is_some() {
@@ -456,7 +613,30 @@ fn api_only_settings(run: &RunNamespace) -> CheckResult {
         .map(|(key, _)| key.as_str())
         .collect();
     sandbox_mcps.sort_unstable();
-    if ignored.is_empty() && sandbox_mcps.is_empty() {
+    let mut refused_mcps: Vec<(&str, &str)> = info
+        .map(|info| {
+            run.agent
+                .mcps
+                .iter()
+                .filter_map(|(key, entry)| match entry {
+                    ResolvedMcpEntry::Resolved(server) => match &server.transport {
+                        McpTransport::Http {
+                            protocol: McpHttpProtocol::Sse,
+                            ..
+                        } if !info.mcp_sse => Some((key.as_str(), "SSE")),
+                        McpTransport::Http {
+                            protocol: McpHttpProtocol::StreamableHttp,
+                            ..
+                        } if !info.mcp_http => Some((key.as_str(), "HTTP")),
+                        _ => None,
+                    },
+                    ResolvedMcpEntry::Reference(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    refused_mcps.sort_unstable();
+    if ignored.is_empty() && sandbox_mcps.is_empty() && refused_mcps.is_empty() {
         return check(
             "API-only settings",
             CheckStatus::Pass,
@@ -477,7 +657,13 @@ fn api_only_settings(run: &RunNamespace) -> CheckResult {
              cannot be told about a server Fabro starts in the sandbox."
         )
     }));
-    let count = ignored.len() + sandbox_mcps.len();
+    details.extend(refused_mcps.iter().map(|(key, transport)| {
+        format!(
+            "[run.agent.mcps.{key}]: the agent does not advertise MCP over {transport}, so this \
+             server is not offered to it."
+        )
+    }));
+    let count = ignored.len() + sandbox_mcps.len() + refused_mcps.len();
     check(
         "API-only settings",
         CheckStatus::Warning,
@@ -487,8 +673,8 @@ fn api_only_settings(run: &RunNamespace) -> CheckResult {
         ),
         details,
         Some(
-            "Configure the model in the agent itself, and give it MCP servers over stdio or \
-             HTTP; or remove these settings."
+            "Configure the model in the agent itself, and give it MCP servers over a transport \
+             it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings."
                 .to_string(),
         ),
     )
@@ -497,7 +683,8 @@ fn api_only_settings(run: &RunNamespace) -> CheckResult {
 #[cfg(test)]
 mod tests {
     use fabro_acp::test_support::ScriptedAcpAgent;
-    use fabro_types::settings::run::{AcpAgentSettings, McpHttpProtocol, McpServerSettings};
+    use fabro_tool::mcp_route::LocalServer;
+    use fabro_types::settings::run::{AcpAgentSettings, McpServerSettings};
     use fabro_util::check_report::CheckReport;
     use fabro_util::terminal::Styles;
 
@@ -518,6 +705,36 @@ mod tests {
         report.render(&Styles::new(false), true, None, Some(200))
     }
 
+    /// A server listening on loopback TCP, with `public_url` as its
+    /// `server.api.url`.
+    fn tcp_server(public_url: Option<&str>) -> ServerReach {
+        ServerReach {
+            address:   Ok(ServerAddress {
+                local:      LocalServer::Http("http://127.0.0.1:32276".to_string()),
+                public_url: public_url.map(str::to_string),
+            }),
+            read_from: "The server's address is [server.listen].".to_string(),
+        }
+    }
+
+    /// A server on its default Unix socket, with no `server.api.url`.
+    fn socket_server() -> ServerReach {
+        ServerReach {
+            address:   Ok(ServerAddress {
+                local:      LocalServer::UnixSocket(PathBuf::from("/home/user/.fabro/fabro.sock")),
+                public_url: None,
+            }),
+            read_from: "The server's address is [server.listen].".to_string(),
+        }
+    }
+
+    fn http_agent_info() -> AgentInfo {
+        AgentInfo {
+            mcp_http: true,
+            ..AgentInfo::default()
+        }
+    }
+
     /// `PATH` from the test process; no Docker overrides.
     fn lookup(key: &str) -> Option<String> {
         if key == EnvVars::PATH {
@@ -530,7 +747,7 @@ mod tests {
     #[tokio::test]
     async fn an_api_run_has_no_acp_section() {
         assert!(
-            section(&RunNamespace::default(), None, lookup)
+            section(&RunNamespace::default(), &tcp_server(None), lookup)
                 .await
                 .is_none()
         );
@@ -547,7 +764,9 @@ mod tests {
         let mut run = acp_run(Some(settings));
         run.agent.fabro_tools = true;
         run.environment.provider = fabro_types::SandboxProviderKind::LOCAL;
-        let section = section(&run, None, lookup).await.expect("an ACP section");
+        let section = section(&run, &tcp_server(None), lookup)
+            .await
+            .expect("an ACP section");
         let python = find_program("python3", lookup(EnvVars::PATH).as_deref())
             .await
             .expect("python3 on PATH");
@@ -569,7 +788,12 @@ mod tests {
               • Ask Fabro selects `plan` before its first turn.
           [✓] Fabro run tools (http)
               • auto picks http: the agent advertises MCP over HTTP.
-              • The run's agents start on this machine and reach the server's own address (a host scope).
+              • The agent starts on this machine and reaches http://127.0.0.1:32276.
+              • The server's address is [server.listen].
+          [✓] Ask Fabro tools (http)
+              • auto picks http: the agent advertises MCP over HTTP.
+              • The agent starts on this machine and reaches http://127.0.0.1:32276.
+              • The server's address is [server.listen].
           [✓] API-only settings (none set)
 
         All checks passed.
@@ -604,28 +828,35 @@ mod tests {
                 tool_timeout_secs:    60,
             }),
         );
-        let section = section(&run, None, lookup).await.expect("an ACP section");
-        insta::assert_snapshot!(render(section), @"
+        let section = section(&run, &tcp_server(None), lookup)
+            .await
+            .expect("an ACP section");
+        insta::assert_snapshot!(render(section), @r#"
         Fabro Doctor
 
           [✗] Agent command (`no-such-acp-agent` not found on PATH)
               • Checked on this machine only; a sandbox image is not checked.
-          [✗] Fabro run tools (http, which the sandbox cannot reach)
-              • a `daytona` sandbox has no route to the Fabro server's host
+          [✗] Fabro run tools (not offered)
+              • `fabro_mcp = "http"`, but a `daytona` sandbox has no route to the Fabro server's host; set `server.api.url` to an address the sandbox reaches (and, when the server listens on a Unix socket, s…
+              • The server's address is [server.listen].
+          [✗] Ask Fabro tools (not offered)
+              • `fabro_mcp = "http"`, but a `daytona` sandbox has no route to the Fabro server's host; set `server.api.url` to an address the sandbox reaches (and, when the server listens on a Unix socket, s…
+              • The server's address is [server.listen].
           [!] API-only settings (3 settings ignored on ACP)
               • [run.model] name: the ACP agent chooses its own model; only LLM uses on the API read it.
               • [run.model.controls] reasoning_effort: the ACP agent chooses its own model; only LLM uses on the API read it.
               • [run.agent.mcps.browser]: a `sandbox` transport is not offered to ACP agents, which cannot be told about a server Fabro starts in the sandbox.
 
-        Found issues in 3 categories.
+        Found issues in 4 categories.
 
         Errors:
           • Agent command — Install no-such-acp-agent, or set [run.agent.acp] command to its full path.
-          • Fabro run tools — Set server.api.url to an address the sandbox reaches.
+          • Fabro run tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+          • Ask Fabro tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
 
         Warnings:
-          • API-only settings — Configure the model in the agent itself, and give it MCP servers over stdio or HTTP; or remove these settings.
-        ");
+          • API-only settings — Configure the model in the agent itself, and give it MCP servers over a transport it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings.
+        "#);
     }
 
     #[tokio::test]
@@ -637,11 +868,12 @@ mod tests {
         let checks = run_tools(
             &run,
             Some(&Ok(AgentInfo::default())),
-            Some("https://fabro.example.com"),
+            &tcp_server(Some("https://fabro.example.com")),
             &lookup,
-        );
+        )
+        .await;
         insta::assert_snapshot!(
-            render(CheckSection { title: "ACP agent".into(), checks: vec![checks] }),
+            render(CheckSection { title: "ACP agent".into(), checks }),
             @"
         Fabro Doctor
 
@@ -649,11 +881,18 @@ mod tests {
               • auto picks stdio: the agent does not advertise MCP over HTTP.
               • `fabro mcp start --run <id>` needs `fabro` on the sandbox image's PATH (not checked).
               • A `docker` sandbox must reach https://fabro.example.com; doctor does not try that route.
+              • The server's address is [server.listen].
+          [!] Ask Fabro tools (stdio)
+              • auto picks stdio: the agent does not advertise MCP over HTTP.
+              • `fabro mcp start --run <id>` needs `fabro` on the sandbox image's PATH (not checked).
+              • A `docker` sandbox must reach https://fabro.example.com; doctor does not try that route.
+              • The server's address is [server.listen].
 
-        Found issues in 1 category.
+        Found issues in 2 categories.
 
         Warnings:
           • Fabro run tools — Install fabro in the sandbox image, or use an agent that takes HTTP MCP.
+          • Ask Fabro tools — Install fabro in the sandbox image, or use an agent that takes HTTP MCP.
         "
         );
     }
@@ -662,7 +901,9 @@ mod tests {
     async fn an_agent_that_fails_its_handshake_says_so() {
         let agent = ScriptedAcpAgent::new().refuse_session("not logged in");
         let run = acp_run(Some(agent.settings()));
-        let section = section(&run, None, lookup).await.expect("an ACP section");
+        let section = section(&run, &tcp_server(None), lookup)
+            .await
+            .expect("an ACP section");
         let python = find_program("python3", lookup(EnvVars::PATH).as_deref())
             .await
             .expect("python3 on PATH");
@@ -679,13 +920,169 @@ mod tests {
               • the ACP agent refused `session/new`: not logged in
           [✓] Fabro run tools (not offered to workflow nodes)
               • [run.agent] fabro_tools is off.
-              • Ask Fabro on ACP still offers its two read-only tools.
+          [!] Ask Fabro tools (unchecked)
+              • The agent did not answer, so its HTTP MCP support is unknown.
+              • If it takes HTTP MCP: http, at http://127.0.0.1:32276.
+              • If it does not: stdio, through this Fabro executable.
+              • The server's address is [server.listen].
           [✓] API-only settings (none set)
 
-        Found issues in 1 category.
+        Found issues in 2 categories.
 
         Errors:
           • Handshake — Run the agent's command by hand and check that it speaks ACP on stdio and is logged in.
+
+        Warnings:
+          • Ask Fabro tools — Fix the agent's handshake, then run fabro doctor again.
         ");
+    }
+
+    /// The default deployment (a server on a Unix socket, Docker sandboxes,
+    /// no `server.api.url`) offers the tools nowhere, and doctor says so.
+    #[tokio::test]
+    async fn a_unix_socket_server_and_docker_sandboxes_reach_no_tools() {
+        let agent = ScriptedAcpAgent::new();
+        let mut run = acp_run(Some(agent.settings()));
+        run.agent.fabro_tools = true;
+        run.environment.provider = fabro_types::SandboxProviderKind::DOCKER;
+        let checks = run_tools(
+            &run,
+            Some(&Ok(http_agent_info())),
+            &socket_server(),
+            &lookup,
+        )
+        .await;
+        insta::assert_snapshot!(
+            render(CheckSection { title: "ACP agent".into(), checks }),
+            @r#"
+        Fabro Doctor
+
+          [✗] Fabro run tools (not offered)
+              • neither HTTP nor the stdio bridge reaches the server from the sandbox: the Fabro server listens on a Unix socket, which the sandbox cannot reach; set `server.api.url` to an address the sandbo…
+              • The server's address is [server.listen].
+          [✗] Ask Fabro tools (not offered)
+              • neither HTTP nor the stdio bridge reaches the server from the sandbox: the Fabro server listens on a Unix socket, which the sandbox cannot reach; set `server.api.url` to an address the sandbo…
+              • The server's address is [server.listen].
+
+        Found issues in 2 categories.
+
+        Errors:
+          • Fabro run tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+          • Ask Fabro tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+        "#
+        );
+    }
+
+    /// `fabro_tools` off and `fabro_mcp = "off"`: neither consumer gets
+    /// tools, and doctor does not claim Ask Fabro's are offered.
+    #[tokio::test]
+    async fn fabro_mcp_off_turns_off_ask_fabros_tools_too() {
+        let agent = ScriptedAcpAgent::new();
+        let mut settings = agent.settings();
+        settings.fabro_mcp = Some(FabroMcpMode::Off);
+        let run = acp_run(Some(settings));
+        let checks = run_tools(
+            &run,
+            Some(&Ok(http_agent_info())),
+            &tcp_server(None),
+            &lookup,
+        )
+        .await;
+        insta::assert_snapshot!(
+            render(CheckSection { title: "ACP agent".into(), checks }),
+            @r#"
+        Fabro Doctor
+
+          [✓] Fabro run tools (not offered to workflow nodes)
+              • [run.agent] fabro_tools is off.
+          [✓] Ask Fabro tools (off)
+              • [run.agent.acp] fabro_mcp = "off": the agent gets none of Ask Fabro's two read-only tools.
+
+        All checks passed.
+        "#
+        );
+    }
+
+    /// A loopback server reached through the Docker alias works on Docker
+    /// Desktop only: a caution, not a pass. An agent whose handshake failed
+    /// is not guessed onto stdio.
+    #[tokio::test]
+    async fn a_loopback_server_is_cautioned_and_an_unknown_agent_is_not_guessed() {
+        let agent = ScriptedAcpAgent::new();
+        let mut run = acp_run(Some(agent.settings()));
+        run.agent.fabro_tools = true;
+        run.environment.provider = fabro_types::SandboxProviderKind::DOCKER;
+        let checks = run_tools(
+            &run,
+            Some(&Ok(http_agent_info())),
+            &tcp_server(None),
+            &lookup,
+        )
+        .await;
+        let unknown = run_tools(
+            &run,
+            Some(&Err("not logged in".to_string())),
+            &tcp_server(None),
+            &lookup,
+        )
+        .await;
+        insta::assert_snapshot!(
+            render(CheckSection { title: "ACP agent".into(), checks: vec![checks[0].clone(), unknown[0].clone()] }),
+            @"
+        Fabro Doctor
+
+          [!] Fabro run tools (http)
+              • auto picks http: the agent advertises MCP over HTTP.
+              • A `docker` sandbox must reach http://host.docker.internal:32276; doctor does not try that route.
+              • The server's address is [server.listen].
+              • Caution: the server listens on loopback (`http://127.0.0.1:32276`), which a container reaches through `host.docker.internal` on Docker Desktop but not on a Linux Docker host; there, listen on…
+          [!] Fabro run tools (unchecked)
+              • The agent did not answer, so its HTTP MCP support is unknown.
+              • If it takes HTTP MCP: http, at http://host.docker.internal:32276.
+              • If it does not: stdio, if `fabro` is on the sandbox image's PATH.
+              • The server's address is [server.listen].
+
+        Found issues in 2 categories.
+
+        Warnings:
+          • Fabro run tools — On a Linux Docker host, listen on an address the Docker bridge reaches, or set server.api.url.
+          • Fabro run tools — Fix the agent's handshake, then run fabro doctor again.
+        "
+        );
+    }
+
+    /// An HTTP `[run.agent.mcps]` entry the agent does not take is named.
+    #[test]
+    fn an_http_mcp_server_the_agent_does_not_take_is_named() {
+        let mut run = acp_run(None);
+        run.agent.mcps.insert(
+            "docs".to_string(),
+            ResolvedMcpEntry::Resolved(McpServerSettings {
+                name:                 "docs".to_string(),
+                transport:            McpTransport::Http {
+                    protocol: McpHttpProtocol::StreamableHttp,
+                    url:      "https://docs.example.com/mcp".to_string(),
+                    headers:  std::collections::HashMap::new(),
+                },
+                current_dir:          None,
+                clear_env:            false,
+                startup_timeout_secs: 10,
+                tool_timeout_secs:    60,
+            }),
+        );
+        let refused = api_only_settings(&run, Some(&AgentInfo::default()));
+        assert_eq!(refused.status, CheckStatus::Warning);
+        assert!(
+            refused.details.iter().any(|detail| detail
+                .text
+                .contains("[run.agent.mcps.docs]: the agent does not advertise MCP over HTTP")),
+            "{:?}",
+            refused.details
+        );
+        assert_eq!(
+            api_only_settings(&run, Some(&http_agent_info())).status,
+            CheckStatus::Pass
+        );
+        assert_eq!(api_only_settings(&run, None).status, CheckStatus::Pass);
     }
 }

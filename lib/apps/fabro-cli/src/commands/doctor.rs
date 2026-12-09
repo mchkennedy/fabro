@@ -14,6 +14,13 @@ use fabro_util::version::FABRO_VERSION;
 
 mod acp;
 
+use fabro_config::bind::Bind;
+use fabro_config::daemon::ServerDaemon;
+use fabro_config::{RunSettingsBuilder, ServerSettingsBuilder, Storage, project};
+use fabro_tool::mcp_route::{LocalServer, ServerAddress};
+use fabro_types::settings::RunNamespace;
+use fabro_types::settings::server::ServerListenSettings;
+
 use crate::args::DoctorArgs;
 use crate::command_context::CommandContext;
 use crate::shared::{cyan_spinner, print_json_pretty};
@@ -142,17 +149,65 @@ fn wildcard_public_url_details(path: &Path) -> Vec<CheckDetail> {
     details
 }
 
-/// `server.api.url` from the settings file, when it sets one.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "Doctor synchronously reads one small local settings file while assembling a CLI report."
-)]
-fn settings_api_url(path: &Path) -> Option<String> {
-    let doc = std::fs::read_to_string(path)
-        .ok()?
-        .parse::<toml::Value>()
-        .ok()?;
-    toml_string_at(&doc, &["server", "api", "url"]).map(str::to_string)
+/// The run settings a run started here would get from this machine: the
+/// project's `.fabro/project.toml` (found from the working directory) above
+/// the settings file.
+fn doctor_run_settings(base_ctx: &CommandContext, settings_path: &Path) -> Result<RunNamespace> {
+    let project = project::discover_project_config(base_ctx.cwd())?;
+    Ok(RunSettingsBuilder::load_with_project(
+        settings_path.exists().then_some(settings_path),
+        project.as_deref(),
+        fabro_environment::seeded_catalog_layer(),
+    )?)
+}
+
+/// Where the server listens: the running server's record when it has one,
+/// else `[server.listen]` from the settings file; with `server.api.url`
+/// from the settings file either way.
+fn server_reach(base_ctx: &CommandContext, settings_path: &Path) -> acp::ServerReach {
+    let (listen, public_url) = match ServerSettingsBuilder::load_address(
+        settings_path.exists().then_some(settings_path),
+    ) {
+        Ok(address) => address,
+        Err(err) => {
+            return acp::ServerReach {
+                address:   Err(format!("[server.listen] does not resolve: {err}")),
+                read_from: format!("Read from {}.", contract_tilde(settings_path).display()),
+            };
+        }
+    };
+    let runtime_directory = Storage::new(base_ctx.storage_dir()).runtime_directory();
+    let running = ServerDaemon::read(&runtime_directory)
+        .ok()
+        .flatten()
+        .filter(ServerDaemon::is_running);
+    let (local, read_from) = match running {
+        Some(daemon) => (
+            match daemon.bind {
+                Bind::Unix(path) => LocalServer::UnixSocket(path),
+                Bind::Tcp(address) => LocalServer::Http(format!("http://{address}")),
+            },
+            format!(
+                "The server's address is the running server's (pid {}).",
+                daemon.pid
+            ),
+        ),
+        None => (
+            match listen {
+                ServerListenSettings::Unix { path } => LocalServer::UnixSocket(PathBuf::from(path)),
+                ServerListenSettings::Tcp { address } => {
+                    LocalServer::Http(format!("http://{address}"))
+                }
+            },
+            "The server is not running here; its address is [server.listen] from the settings \
+             file."
+                .to_string(),
+        ),
+    };
+    acp::ServerReach {
+        address: Ok(ServerAddress { local, public_url }),
+        read_from,
+    }
 }
 
 fn toml_string_at<'a>(doc: &'a toml::Value, path: &[&str]) -> Option<&'a str> {
@@ -282,9 +337,9 @@ pub(crate) async fn run_doctor(
             checks: local_checks,
         }],
     };
-    if let Ok(run) = base_ctx.run_settings() {
-        let api_url = settings_api_url(&settings_config_path);
-        if let Some(section) = acp::section(run, api_url.as_deref(), crate::process_env_var).await {
+    if let Ok(run) = doctor_run_settings(base_ctx, &settings_config_path) {
+        let server = server_reach(base_ctx, &settings_config_path);
+        if let Some(section) = acp::section(&run, &server, crate::process_env_var).await {
             report.sections.push(section);
         }
     }

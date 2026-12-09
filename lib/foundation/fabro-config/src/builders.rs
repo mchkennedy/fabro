@@ -3,6 +3,7 @@ use std::fmt;
 use std::path::Path;
 
 use fabro_types::settings::run::McpServerSettings;
+use fabro_types::settings::server::ServerListenSettings;
 use fabro_types::settings::{RunNamespace, WorkflowNamespace};
 use fabro_types::{ServerSettings, UserSettings, WorkflowSettings};
 use fabro_util::error::SharedError;
@@ -11,7 +12,8 @@ use crate::defaults::DEFAULTS_LAYER;
 use crate::load::load_settings_path;
 use crate::parse::{SettingsSource, validate_settings_source};
 use crate::resolve::{
-    ResolveError, resolve_cli, resolve_project, resolve_run, resolve_server, resolve_workflow,
+    ResolveError, resolve_cli, resolve_project, resolve_run, resolve_server,
+    resolve_server_address, resolve_workflow,
 };
 use crate::user::load_settings_config;
 use crate::{
@@ -89,6 +91,20 @@ impl ServerSettingsBuilder {
     pub fn from_toml(source: &str) -> Result<ServerSettings> {
         let layer = parse_settings_toml(source, SettingsSource::ActiveSettings)?;
         Self::from_layer(&layer)
+    }
+
+    /// Where the server listens and `server.api.url`, from the settings file
+    /// at `path` (the default one when `None`), whether or not the rest of
+    /// `[server]` resolves.
+    pub fn load_address(path: Option<&Path>) -> Result<(ServerListenSettings, Option<String>)> {
+        let layer = match path {
+            Some(path) => load_settings_path(path, SettingsSource::ActiveSettings)?,
+            None => load_settings_config(None)?,
+        };
+        let layer = layer.combine(DEFAULTS_LAYER.clone());
+        let mut errors = Vec::new();
+        let address = resolve_server_address(&layer.server.unwrap_or_default(), &mut errors);
+        finish_result(address, "failed to resolve [server.listen]", errors)
     }
 
     pub(crate) fn from_layer(layer: &SettingsLayer) -> Result<ServerSettings> {
@@ -185,6 +201,25 @@ impl RunSettingsBuilder {
         catalog: MergeMap<EnvironmentLayer>,
     ) -> Result<RunNamespace> {
         let mut layer = load_settings_path(path, SettingsSource::DirectRun)?;
+        layer.environments = layer.environments.combine(catalog);
+        Self::from_layer(&layer)
+    }
+
+    /// The run settings a run started beside `project` (a
+    /// `.fabro/project.toml`) gets from this machine: the project layer above
+    /// the settings file at `path` (the default one when `None`).
+    pub fn load_with_project(
+        path: Option<&Path>,
+        project: Option<&Path>,
+        catalog: MergeMap<EnvironmentLayer>,
+    ) -> Result<RunNamespace> {
+        let mut layer = match path {
+            Some(path) => load_settings_path(path, SettingsSource::DirectRun)?,
+            None => load_settings_config(None)?,
+        };
+        if let Some(project) = project {
+            layer = load_settings_path(project, SettingsSource::Project)?.combine(layer);
+        }
         layer.environments = layer.environments.combine(catalog);
         Self::from_layer(&layer)
     }

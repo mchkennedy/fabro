@@ -24,6 +24,17 @@ use crate::{
     ServerSandboxLayer, ServerSandboxProviderLayer, ServerStorageLayer, ServerWebLayer,
 };
 
+/// `[server.listen]` and `server.api.url` alone, for a caller that needs
+/// only where the server is (`fabro doctor`): the rest of `[server]` need
+/// not resolve.
+pub fn resolve_server_address(
+    layer: &ServerLayer,
+    errors: &mut Vec<ResolveError>,
+) -> (ServerListenSettings, Option<String>) {
+    let listen = resolve_listen(layer.listen.as_ref(), errors);
+    (listen, layer.api.as_ref().and_then(|api| api.url.clone()))
+}
+
 pub fn resolve_server(layer: &ServerLayer, errors: &mut Vec<ResolveError>) -> ServerNamespace {
     let storage = resolve_storage(layer.storage.as_ref());
     let listen = resolve_listen(layer.listen.as_ref(), errors);
