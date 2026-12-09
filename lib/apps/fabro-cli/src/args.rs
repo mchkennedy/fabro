@@ -195,7 +195,7 @@ pub(crate) struct McpStartArgs {
     /// FABRO_MCP_TOKEN allows (how a run offers its tools to an ACP agent
     /// over stdio)
     #[arg(long, value_name = "RUN_ID")]
-    pub(crate) run:        Option<String>,
+    pub(crate) run:        Option<fabro_types::RunId>,
 }
 
 #[derive(Args, Debug, Clone)]

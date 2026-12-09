@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result};
 use fabro_static::EnvVars;
+use fabro_types::RunId;
 
 use crate::args::{
     McpAgent, McpCommand, McpConfigArgs, McpInitArgs, McpNamespace, McpStartArgs,
@@ -58,8 +59,12 @@ fn server_settings(
 
 /// The run bridge: the server `--server` names and the run's MCP token from
 /// `FABRO_MCP_TOKEN`; the user's own settings and credentials play no part.
-fn bridge_settings(args: &McpStartArgs, run_id: &str) -> Result<fabro_mcp_server::BridgeSettings> {
+fn bridge_settings(
+    args: &McpStartArgs,
+    run_id: &RunId,
+) -> Result<fabro_mcp_server::BridgeSettings> {
     let token = crate::process_env_var(EnvVars::FABRO_MCP_TOKEN)
+        .map(|token| token.trim().to_owned())
         .filter(|token| !token.is_empty())
         .context("`fabro mcp start --run` needs the run's MCP token in FABRO_MCP_TOKEN")?;
     let server = args
@@ -71,7 +76,7 @@ fn bridge_settings(args: &McpStartArgs, run_id: &str) -> Result<fabro_mcp_server
         .parse()?;
     Ok(fabro_mcp_server::BridgeSettings {
         server,
-        run_id: run_id.to_owned(),
+        run_id: run_id.to_string(),
         token,
     })
 }
