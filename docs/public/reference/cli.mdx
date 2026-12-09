@@ -52,6 +52,34 @@ Explicit `http(s)://...` targets are always treated as remote servers. They do n
 
 CLI flags always override `settings.toml` values, which override hardcoded defaults.
 
+### `fabro exec` on an ACP agent
+
+`fabro exec` runs its session through Fabro's own agent loop by default. `--backend acp` runs it on an [ACP](/core-concepts/agents#acp-backend) agent instead, started on this machine in the current directory with the shell's environment:
+
+```bash
+fabro exec --backend acp --acp-command "claude-code-acp" "Fix the failing test"
+fabro exec --acp-command "gemini --acp" "Summarize this repo"   # --acp-command implies --backend acp
+```
+
+Without flags, `[cli.exec.agent] backend` and `[cli.exec.agent.acp]` choose, and each falls back to `[run.agent] backend` and `[run.agent.acp]`:
+
+```toml title="settings.toml"
+[cli.exec.agent]
+backend = "acp"
+
+[cli.exec.agent.acp]
+command = "claude-code-acp"
+```
+
+The agent owns its model, provider, login and tools, so on ACP:
+
+- `--model`, `--provider`, `--skills-dir` and a server target (`--server` or `FABRO_SERVER`) are errors; `[cli.exec.model]` is ignored with a note. `--backend api` with `--acp-command` is an error.
+- `--permissions` answers the permission requests the agent makes, by the tool kind it reports: `read`, `search` and `think` at `read-only`; also `edit`, `delete` and `move` at `read-write`; everything at `full`. A request outside the level is asked in the terminal when interactive (`always` raises the level for the session), and refused with `--auto-approve` or without a TTY. An agent that runs a tool without asking is not stopped by this.
+- MCP servers from `[cli.exec.agent.mcps]` reach the agent when it accepts their transport (stdio always; HTTP and SSE when it says it supports them); the others are left out with a warning.
+- Ctrl-C sends `session/cancel`, waits a few seconds for the agent to stop, then stops it. The session ends as interrupted, with the same exit code as an interrupted API session.
+
+Text output shows the agent's progress on stderr and its answer on stdout; `--verbose` adds each tool call's input and output and the agent's plans. `--output-format json` prints one JSON object per line: first `{"backend":"acp","agent":...,"session_id":...}`, then one line per ACP event (`text_delta`, `thought_delta`, `assistant_message`, `tool_call_started`, `tool_call_finished`, `plan`, `permission_decided`, `turn_ended`, tagged by `type`). This schema is not the API backend's Pebble event stream; a consumer of one does not read the other.
+
 {/* generated:cli */}
 ## `fabro`
 

@@ -33,7 +33,7 @@ import type { ErrorResponse } from '../models';
 export const CompletionsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
-         * Generate a text completion. Set `stream: true` for SSE streaming.  All SSE frames use `event: stream_event` with a JSON-serialized lithos `StreamEvent` payload, discriminated by `type`: started, content_block_start, text_delta, reasoning_delta, tool_call_delta, content_block_end, usage, rate_limits, ended, and error.
+         * Generate a text completion. Set `stream: true` for SSE streaming.  Completions are API-only: they always go through Fabro\'s provider client, whatever a run\'s or the CLI\'s `backend` setting says. There is no ACP agent behind this endpoint.  All SSE frames use `event: stream_event` with a JSON-serialized lithos `StreamEvent` payload, discriminated by `type`: started, content_block_start, text_delta, reasoning_delta, tool_call_delta, content_block_end, usage, rate_limits, ended, and error.
          * @summary Create Completion
          * @param {CreateCompletionRequest} createCompletionRequest
          * @param {*} [options] Override http request option.
@@ -83,7 +83,7 @@ export const CompletionsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = CompletionsApiAxiosParamCreator(configuration)
     return {
         /**
-         * Generate a text completion. Set `stream: true` for SSE streaming.  All SSE frames use `event: stream_event` with a JSON-serialized lithos `StreamEvent` payload, discriminated by `type`: started, content_block_start, text_delta, reasoning_delta, tool_call_delta, content_block_end, usage, rate_limits, ended, and error.
+         * Generate a text completion. Set `stream: true` for SSE streaming.  Completions are API-only: they always go through Fabro\'s provider client, whatever a run\'s or the CLI\'s `backend` setting says. There is no ACP agent behind this endpoint.  All SSE frames use `event: stream_event` with a JSON-serialized lithos `StreamEvent` payload, discriminated by `type`: started, content_block_start, text_delta, reasoning_delta, tool_call_delta, content_block_end, usage, rate_limits, ended, and error.
          * @summary Create Completion
          * @param {CreateCompletionRequest} createCompletionRequest
          * @param {*} [options] Override http request option.
@@ -105,7 +105,7 @@ export const CompletionsApiFactory = function (configuration?: Configuration, ba
     const localVarFp = CompletionsApiFp(configuration)
     return {
         /**
-         * Generate a text completion. Set `stream: true` for SSE streaming.  All SSE frames use `event: stream_event` with a JSON-serialized lithos `StreamEvent` payload, discriminated by `type`: started, content_block_start, text_delta, reasoning_delta, tool_call_delta, content_block_end, usage, rate_limits, ended, and error.
+         * Generate a text completion. Set `stream: true` for SSE streaming.  Completions are API-only: they always go through Fabro\'s provider client, whatever a run\'s or the CLI\'s `backend` setting says. There is no ACP agent behind this endpoint.  All SSE frames use `event: stream_event` with a JSON-serialized lithos `StreamEvent` payload, discriminated by `type`: started, content_block_start, text_delta, reasoning_delta, tool_call_delta, content_block_end, usage, rate_limits, ended, and error.
          * @summary Create Completion
          * @param {CreateCompletionRequest} createCompletionRequest
          * @param {*} [options] Override http request option.
@@ -122,7 +122,7 @@ export const CompletionsApiFactory = function (configuration?: Configuration, ba
  */
 export class CompletionsApi extends BaseAPI {
     /**
-     * Generate a text completion. Set `stream: true` for SSE streaming.  All SSE frames use `event: stream_event` with a JSON-serialized lithos `StreamEvent` payload, discriminated by `type`: started, content_block_start, text_delta, reasoning_delta, tool_call_delta, content_block_end, usage, rate_limits, ended, and error.
+     * Generate a text completion. Set `stream: true` for SSE streaming.  Completions are API-only: they always go through Fabro\'s provider client, whatever a run\'s or the CLI\'s `backend` setting says. There is no ACP agent behind this endpoint.  All SSE frames use `event: stream_event` with a JSON-serialized lithos `StreamEvent` payload, discriminated by `type`: started, content_block_start, text_delta, reasoning_delta, tool_call_delta, content_block_end, usage, rate_limits, ended, and error.
      * @summary Create Completion
      * @param {CreateCompletionRequest} createCompletionRequest
      * @param {*} [options] Override http request option.

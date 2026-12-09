@@ -99,6 +99,7 @@ Other differences from Ask Fabro on the API:
 
 - The agent has no run tools: it sees the run through the snapshot each question carries, not the run's event history.
 - The agent process gets the sandbox's environment and the agent's own `env`; Fabro does not pass it the run's secrets. Install and log in the agent in the sandbox image, or give it its key in `config.env`.
+- The web UI marks such a session "ACP agent" and shows Fabro's notes (rejected tools, a changed workspace, an unavailable `read_only_mode`) in the conversation; `fabro ask` prints them on stderr.
 - When the server restarts, the next turn starts a new agent. Fabro offers it the earlier agent session (`session/load`); an agent that cannot load it gets the earlier messages as text, and the conversation shows a note.
 
 ### Comparison
@@ -113,6 +114,11 @@ Other differences from Ask Fabro on the API:
 | Provider failover | Supported | Not supported |
 | Model/provider credentials | Resolved by Fabro | Not used by Fabro |
 | File tracking | Tool call events | `git diff` before/after |
+| Ask Fabro | Fabro's analyst loop with the run tools | The run's `[run.agent.acp]` agent in the run's sandbox; read-only on a best-effort basis, no run tools ([above](#ask-fabro-on-acp)) |
+| `fabro exec` | Pebble agent loop with Fabro's tools | `--backend acp` or `[cli.exec.agent] backend = "acp"`: an ACP agent started on this machine ([CLI reference](/reference/cli#fabro-exec-on-an-acp-agent)) |
+| Pull request text | The requested or default model | The run's ACP agent, when the run is on ACP and the request names no model |
+| Run titles | The default model | The run's ACP agent, when the run is on ACP |
+| `POST /completions` | Supported | API only: completions always go through Fabro's provider client |
 
 ### When to use the ACP backend
 

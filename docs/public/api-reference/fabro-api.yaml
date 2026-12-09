@@ -6037,6 +6037,10 @@ paths:
       description: |
         Generate a text completion. Set `stream: true` for SSE streaming.
 
+        Completions are API-only: they always go through Fabro's provider
+        client, whatever a run's or the CLI's `backend` setting says. There is
+        no ACP agent behind this endpoint.
+
         All SSE frames use `event: stream_event` with a JSON-serialized lithos
         `StreamEvent` payload, discriminated by `type`: started,
         content_block_start, text_delta, reasoning_delta, tool_call_delta,
