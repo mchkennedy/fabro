@@ -21,6 +21,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+fabro-acp = { path = "../fabro-acp" }
 fabro-auth = { path = "../../foundation/fabro-auth" }
 fabro-config = { path = "../../foundation/fabro-config" }
 sandbox-driver.workspace = true
@@ -51,6 +52,7 @@ tempfile = "3"
 toml.workspace = true
 fabro-vault = { path = "../../foundation/fabro-vault" }
 [dev-dependencies]
+fabro-acp = { path = "../fabro-acp", features = ["test-support"] }
 fabro-dump = { path = "../fabro-dump" }
 fabro-client = { path = "../../foundation/fabro-client" }
 fabro-workflow-version = { path = "../fabro-workflow-version" }

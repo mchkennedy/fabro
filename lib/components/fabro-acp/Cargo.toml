@@ -1,0 +1,38 @@
+[package]
+name = "fabro-acp"
+edition.workspace = true
+version.workspace = true
+publish = false
+license.workspace = true
+description = "Fabro's Agent Client Protocol client: multi-turn sessions with an ACP agent over a host process or a sandbox process"
+
+[lib]
+doctest = false
+
+[features]
+default = []
+test-support = []
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+fabro-types = { path = "../../foundation/fabro-types" }
+sandbox-driver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shlex = "1"
+strum.workspace = true
+tempfile = "3"
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+fabro-acp = { path = ".", features = ["test-support"] }
+sandbox-driver-host.workspace = true
+tokio = { workspace = true, features = ["test-util", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", features = ["signal"] }

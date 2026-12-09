@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fabro_llm::acp::{self, AcpCommand};
+use fabro_acp::{self as acp, AcpCommand};
 use fabro_llm::{Client, Request, client as llm_client};
 use fabro_template::{TemplateContext, TemplateError};
 use fabro_types::settings::run::RunAgentSettings;
@@ -264,9 +264,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
+    use fabro_acp::test_support::ScriptedAcpAgent;
     use fabro_llm::adapter::{ProviderAdapter, ResolvedCall};
     use fabro_llm::lithos_catalog::AdapterId;
-    use fabro_llm::test_support::ScriptedAcpAgent;
     use fabro_llm::{Error as LlmError, Response, ResponseStream};
     use fabro_types::{RunGraphEdge, RunGraphNode, RunId, StageHandler};
     use lithos_llm::catalog::builtin;

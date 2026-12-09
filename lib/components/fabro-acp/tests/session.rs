@@ -1,0 +1,571 @@
+//! The multi-turn ACP session against the scripted agent.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use fabro_acp::test_support::{ScriptedAcpAgent, Step};
+use fabro_acp::{
+    AcpCommand, AcpError, AcpEvent, AcpSession, AllowKinds, HostEnvironment, HostTransport,
+    McpServer, PermissionDecision, PermissionPolicy, PermissionRequest, RejectAll,
+    SandboxTransport, SessionConfig, SessionOrigin, StopReason, ToolCallStatus, ToolKind,
+};
+use nix::sys::signal::kill;
+use nix::unistd::Pid;
+use sandbox_driver::{SandboxProvider as _, SandboxSource, SandboxSpec};
+use sandbox_driver_host::HostProvider;
+use serde_json::json;
+use tokio::fs::{canonicalize, write};
+use tokio::time;
+
+fn config(policy: Arc<dyn PermissionPolicy>) -> SessionConfig {
+    let mut config = SessionConfig::new(policy);
+    config.handshake_timeout = Duration::from_secs(20);
+    config
+}
+
+async fn start(agent: &ScriptedAcpAgent, workspace: &std::path::Path) -> AcpSession {
+    start_with(agent, workspace, config(Arc::new(RejectAll))).await
+}
+
+async fn start_with(
+    agent: &ScriptedAcpAgent,
+    workspace: &std::path::Path,
+    config: SessionConfig,
+) -> AcpSession {
+    let transport = HostTransport::new(workspace, HostEnvironment::Inherit);
+    AcpSession::start(&transport, &agent.command(), config)
+        .await
+        .expect("the session starts")
+}
+
+/// Every event of one turn.
+async fn turn(session: &mut AcpSession, text: &str) -> Vec<AcpEvent> {
+    let mut turn = session.prompt(text).await.expect("the prompt is sent");
+    let mut events = Vec::new();
+    while let Some(event) = time::timeout(Duration::from_secs(20), turn.next())
+        .await
+        .expect("the turn progresses")
+        .expect("the turn succeeds")
+    {
+        events.push(event);
+    }
+    events
+}
+
+fn text(text: &str) -> AcpEvent {
+    AcpEvent::TextDelta {
+        text: text.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn turns_stream_text_and_close_messages_with_usage() {
+    let agent = ScriptedAcpAgent::new()
+        .turn(vec![
+            Step::chunk("Hel"),
+            Step::chunk("lo"),
+            Step::Usage(json!({ "inputTokens": 12, "outputTokens": 3 })),
+        ])
+        .turn(vec![Step::chunk("Second")]);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = start(&agent, workspace.path()).await;
+    assert_eq!(session.origin(), &SessionOrigin::New);
+
+    let first = turn(&mut session, "one").await;
+    let AcpEvent::TurnEnded {
+        usage: Some(usage), ..
+    } = first.last().unwrap()
+    else {
+        panic!("the turn ends with its usage: {first:?}");
+    };
+    assert_eq!((usage.input_tokens, usage.output_tokens), (12, 3));
+    assert_eq!(first[..2], [text("Hel"), text("lo")]);
+    assert_eq!(first[2], AcpEvent::AssistantMessage {
+        text:  "Hello".into(),
+        usage: Some(*usage),
+    });
+    assert_eq!(first.len(), 4);
+
+    let second = turn(&mut session, "two").await;
+    assert_eq!(second, [
+        text("Second"),
+        AcpEvent::AssistantMessage {
+            text:  "Second".into(),
+            usage: None,
+        },
+        AcpEvent::TurnEnded {
+            stop_reason: StopReason::EndTurn,
+            usage:       None,
+        },
+    ]);
+    assert_eq!(agent.prompts(), ["one", "two"]);
+    // One process, one session: both prompts named it.
+    let prompts = agent.requests("session/prompt");
+    assert_eq!(prompts[0]["sessionId"], session.session_id());
+    assert_eq!(prompts[1]["sessionId"], session.session_id());
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn tool_calls_of_every_kind_plans_and_thoughts_become_events() {
+    let kinds = [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "switch_mode",
+        "other",
+    ];
+    let mut steps = vec![
+        Step::Thought("pondering".into()),
+        Step::Plan(json!([{ "content": "look", "status": "pending" }])),
+        Step::chunk("Before."),
+    ];
+    for kind in kinds {
+        steps.push(Step::tool(
+            &format!("call-{kind}"),
+            kind,
+            &format!("{kind} output"),
+        ));
+    }
+    steps.push(Step::Tool {
+        id:     "call-broken".into(),
+        title:  "Broken".into(),
+        kind:   "execute".into(),
+        input:  json!({ "command": "false" }),
+        output: "exit 1".into(),
+        status: "failed".into(),
+    });
+    steps.push(Step::chunk("After."));
+    let agent = ScriptedAcpAgent::new().turn(steps);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = start(&agent, workspace.path()).await;
+    let events = turn(&mut session, "go").await;
+
+    assert_eq!(events[0], AcpEvent::ThoughtDelta {
+        text: "pondering".into(),
+    });
+    assert!(matches!(&events[1], AcpEvent::Plan { entries } if entries[0]["content"] == "look"));
+    assert_eq!(events[2], text("Before."));
+    // The first tool call closes the message before it.
+    assert_eq!(events[3], AcpEvent::AssistantMessage {
+        text:  "Before.".into(),
+        usage: None,
+    });
+    for (index, kind) in kinds.iter().enumerate() {
+        let started = &events[4 + index * 2];
+        let finished = &events[5 + index * 2];
+        let expected: ToolKind = kind.parse().unwrap();
+        assert!(
+            matches!(started, AcpEvent::ToolCallStarted { id, kind, raw_input: Some(input), .. }
+                if *id == format!("call-{expected}") && *kind == expected && input["id"] == *id),
+            "{started:?}"
+        );
+        assert!(
+            matches!(finished, AcpEvent::ToolCallFinished { kind, status: ToolCallStatus::Completed, output, .. }
+                if *kind == expected && *output == format!("{expected} output")),
+            "{finished:?}"
+        );
+    }
+    let failed = events
+        .iter()
+        .find(|event| matches!(event, AcpEvent::ToolCallFinished { id, .. } if id == "call-broken"))
+        .unwrap();
+    assert!(matches!(failed, AcpEvent::ToolCallFinished {
+        status: ToolCallStatus::Failed,
+        ..
+    }));
+    let tail = &events[events.len() - 3..];
+    assert_eq!(tail[0], text("After."));
+    assert_eq!(tail[1], AcpEvent::AssistantMessage {
+        text:  "After.".into(),
+        usage: None,
+    });
+    session.shutdown().await;
+}
+
+/// Answers `allow_always` for everything.
+struct AlwaysAllow;
+
+#[async_trait]
+impl PermissionPolicy for AlwaysAllow {
+    async fn decide(&self, _request: &PermissionRequest) -> PermissionDecision {
+        PermissionDecision::AllowAlways
+    }
+}
+
+#[tokio::test]
+async fn each_permission_answer_reaches_the_agent() {
+    let agent = ScriptedAcpAgent::new().turn(vec![
+        Step::ask("r", "read"),
+        Step::ask("e", "edit"),
+        Step::ask("x", "execute"),
+        Step::chunk("done"),
+    ]);
+    let workspace = tempfile::tempdir().unwrap();
+    let policy = AllowKinds::new([ToolKind::Read, ToolKind::Search, ToolKind::Think]);
+    let mut session = start_with(&agent, workspace.path(), config(Arc::new(policy))).await;
+    let events = turn(&mut session, "go").await;
+    let decisions: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AcpEvent::PermissionDecided {
+                kind,
+                decision,
+                cancelled,
+                ..
+            } => Some((*kind, *decision, *cancelled)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions, [
+        (ToolKind::Read, PermissionDecision::AllowOnce, false),
+        (ToolKind::Edit, PermissionDecision::Reject, false),
+        (ToolKind::Execute, PermissionDecision::Reject, false),
+    ]);
+    let answers: Vec<_> = agent
+        .permission_answers()
+        .into_iter()
+        .map(|answer| answer["outcome"]["optionId"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(answers, ["once", "reject", "reject"]);
+    session.shutdown().await;
+
+    let agent = ScriptedAcpAgent::new().turn(vec![Step::ask("e", "edit"), Step::chunk("ok")]);
+    let mut session = start_with(&agent, workspace.path(), config(Arc::new(AlwaysAllow))).await;
+    turn(&mut session, "go").await;
+    assert_eq!(
+        agent.permission_answer().unwrap()["outcome"]["optionId"],
+        "always"
+    );
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unknown_agent_request_is_method_not_found() {
+    let agent = ScriptedAcpAgent::new().turn(vec![
+        Step::Call("fs/read_text_file".into()),
+        Step::chunk("ok"),
+    ]);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = start(&agent, workspace.path()).await;
+    turn(&mut session, "go").await;
+    let answers = agent.call_answers();
+    assert_eq!(answers[0]["error"]["code"], -32601, "{answers:?}");
+    // The client advertised neither capability.
+    let initialize = &agent.requests("initialize")[0];
+    assert_eq!(
+        initialize["clientCapabilities"]["fs"]["readTextFile"],
+        false
+    );
+    assert_eq!(initialize["clientCapabilities"]["terminal"], false);
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_mid_turn_ends_it_cancelled_and_the_session_continues() {
+    let agent = ScriptedAcpAgent::new()
+        .turn(vec![Step::chunk("partial"), Step::WaitCancel])
+        .turn(vec![Step::chunk("after")]);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = start(&agent, workspace.path()).await;
+    let canceller = session.canceller();
+    let mut running = session.prompt("long").await.unwrap();
+    let first = running.next().await.unwrap().unwrap();
+    assert_eq!(first, text("partial"));
+    canceller.cancel().await.unwrap();
+    let mut rest = Vec::new();
+    while let Some(event) = time::timeout(Duration::from_secs(20), running.next())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        rest.push(event);
+    }
+    assert!(
+        matches!(
+            rest.last(),
+            Some(AcpEvent::TurnEnded {
+                stop_reason: StopReason::Cancelled,
+                ..
+            })
+        ),
+        "{rest:?}"
+    );
+    assert_eq!(agent.requests("session/cancel").len(), 1);
+    let next = turn(&mut session, "again").await;
+    assert_eq!(next[0], text("after"));
+    session.shutdown().await;
+}
+
+/// Never decides: a terminal nobody answers.
+struct Undecided;
+
+#[async_trait]
+impl PermissionPolicy for Undecided {
+    async fn decide(&self, _request: &PermissionRequest) -> PermissionDecision {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_answers_a_pending_permission_request_cancelled() {
+    let agent = ScriptedAcpAgent::new().turn(vec![Step::ask("e", "edit"), Step::chunk("never")]);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = start_with(&agent, workspace.path(), config(Arc::new(Undecided))).await;
+    let canceller = session.canceller();
+    let mut running = session.prompt("go").await.unwrap();
+    let pending = tokio::spawn(async move {
+        time::sleep(Duration::from_millis(300)).await;
+        canceller.cancel().await.unwrap();
+    });
+    let mut events = Vec::new();
+    while let Some(event) = time::timeout(Duration::from_secs(20), running.next())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        events.push(event);
+    }
+    pending.await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AcpEvent::PermissionDecided {
+                cancelled: true,
+                decision: PermissionDecision::Reject,
+                ..
+            }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(AcpEvent::TurnEnded {
+            stop_reason: StopReason::Cancelled,
+            ..
+        })
+    ));
+    assert_eq!(
+        agent.permission_answer().unwrap()["outcome"]["outcome"],
+        "cancelled"
+    );
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stored_session_is_loaded_when_the_agent_can_and_opened_new_when_not() {
+    let agent = ScriptedAcpAgent::new()
+        .load_session()
+        .turn(vec![Step::chunk("first answer")])
+        .turn(vec![Step::chunk("second answer")]);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut first = start(&agent, workspace.path()).await;
+    assert!(first.info().load_session);
+    turn(&mut first, "first").await;
+    let stored = first.session_id().to_string();
+    first.shutdown().await;
+
+    let mut resume = config(Arc::new(RejectAll));
+    resume.resume = Some(stored.clone());
+    let mut loaded = start_with(&agent, workspace.path(), resume).await;
+    assert_eq!(loaded.origin(), &SessionOrigin::Loaded);
+    assert_eq!(loaded.session_id(), stored);
+    assert_eq!(agent.requests("session/load")[0]["sessionId"], stored);
+    // The replayed history is not the next turn's news.
+    let events = turn(&mut loaded, "second").await;
+    assert_eq!(events[0], text("second answer"));
+    loaded.shutdown().await;
+
+    // An id the agent does not know is opened new, with the reason.
+    let mut unknown = config(Arc::new(RejectAll));
+    unknown.resume = Some("sess-unknown".into());
+    let fresh = start_with(&agent, workspace.path(), unknown).await;
+    assert!(
+        matches!(fresh.origin(), SessionOrigin::NotLoaded { reason } if reason.contains("not found"))
+    );
+    assert_ne!(fresh.session_id(), "sess-unknown");
+
+    // An agent that cannot load is never asked to.
+    let plain = ScriptedAcpAgent::new();
+    let mut resume = config(Arc::new(RejectAll));
+    resume.resume = Some(stored);
+    let session = start_with(&plain, workspace.path(), resume).await;
+    assert!(matches!(session.origin(), SessionOrigin::NotLoaded { .. }));
+    assert!(plain.requests("session/load").is_empty());
+    assert_eq!(plain.requests("session/new").len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_that_exits_mid_turn_fails_the_turn_with_its_exit_and_stderr() {
+    let agent = ScriptedAcpAgent::new().turn(vec![Step::chunk("about to"), Step::Crash(3)]);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = start(&agent, workspace.path()).await;
+    let mut running = session.prompt("go").await.unwrap();
+    let mut error = None;
+    loop {
+        match time::timeout(Duration::from_secs(20), running.next())
+            .await
+            .unwrap()
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(failure) => {
+                error = Some(failure);
+                break;
+            }
+        }
+    }
+    let error = error.expect("the turn fails");
+    let message = error.to_string();
+    assert!(matches!(error, AcpError::Exited { .. }), "{message}");
+    assert!(message.contains("exit code 3"), "{message}");
+    assert!(message.contains("crashed on purpose"), "{message}");
+    drop(running);
+    assert!(!session.is_alive());
+    let next = session.prompt("again").await.err().expect("nobody to ask");
+    assert!(matches!(next, AcpError::Exited { .. }), "{next}");
+}
+
+#[tokio::test]
+async fn an_agent_that_never_answers_initialize_times_out() {
+    let command = AcpCommand {
+        program: "sleep".into(),
+        args:    vec!["30".into()],
+        env:     BTreeMap::new(),
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let transport = HostTransport::new(workspace.path(), HostEnvironment::Inherit);
+    let mut config = SessionConfig::new(Arc::new(RejectAll));
+    config.handshake_timeout = Duration::from_millis(300);
+    let error = AcpSession::start(&transport, &command, config)
+        .await
+        .expect_err("no answer");
+    assert!(matches!(error, AcpError::Timeout(_)), "{error}");
+}
+
+#[tokio::test]
+async fn auth_required_authenticates_with_the_api_key_method_and_retries() {
+    let agent = ScriptedAcpAgent::new().auth_required("agent-api-key");
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = start(&agent, workspace.path()).await;
+    assert_eq!(
+        agent.requests("authenticate")[0]["methodId"],
+        "agent-api-key"
+    );
+    assert_eq!(agent.requests("session/new").len(), 2);
+    turn(&mut session, "hi").await;
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn modes_mcp_servers_and_capabilities_are_recorded_and_passed() {
+    let agent = ScriptedAcpAgent::new()
+        .modes(&["default", "plan"], "default")
+        .mcp_capabilities(true, false);
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = config(Arc::new(RejectAll));
+    config.mcp_servers = vec![McpServer::Stdio {
+        name:    "files".into(),
+        command: "mcp-files".into(),
+        args:    vec!["--ro".into()],
+        env:     vec![("TOKEN".into(), "abc".into())],
+    }];
+    let mut session = start_with(&agent, workspace.path(), config).await;
+    assert!(session.info().mcp_http);
+    assert!(!session.info().mcp_sse);
+    assert!(session.info().has_mode("plan"));
+    assert_eq!(session.info().current_mode.as_deref(), Some("default"));
+    session.set_mode("plan").await.unwrap();
+    assert_eq!(agent.requests("session/set_mode")[0]["modeId"], "plan");
+    let new = &agent.requests("session/new")[0];
+    assert_eq!(new["mcpServers"][0]["name"], "files");
+    assert_eq!(new["mcpServers"][0]["env"][0]["value"], "abc");
+    let cwd = canonicalize(workspace.path()).await.unwrap();
+    assert_eq!(
+        canonicalize(new["cwd"].as_str().unwrap()).await.unwrap(),
+        cwd
+    );
+    session.shutdown().await;
+}
+
+fn process_exists(pid: i32) -> bool {
+    kill(Pid::from_raw(pid), None).is_ok()
+}
+
+async fn wait_gone(pid: i32) -> bool {
+    for _ in 0..100 {
+        if !process_exists(pid) {
+            return true;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn dropping_a_session_stops_its_agent() {
+    let agent = ScriptedAcpAgent::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = start(&agent, workspace.path()).await;
+    turn(&mut session, "hi").await;
+    let pid = agent.pid().expect("the agent recorded its pid");
+    assert!(process_exists(pid));
+    drop(session);
+    assert!(wait_gone(pid).await, "the agent outlived its session");
+}
+
+#[tokio::test]
+async fn a_sandbox_agent_runs_in_the_sandbox_workspace_and_stops_with_the_session() {
+    let workspace = tempfile::tempdir().unwrap();
+    write(workspace.path().join("README.md"), "hello")
+        .await
+        .unwrap();
+    let spec = SandboxSpec::new(SandboxSource::HostDirectory)
+        .working_directory(workspace.path().display().to_string());
+    let sandbox = HostProvider::new()
+        .create(&spec, None)
+        .await
+        .expect("a host sandbox");
+    let transport = SandboxTransport::new(sandbox, workspace.path().display().to_string());
+    let agent = ScriptedAcpAgent::new()
+        .reply("from the sandbox")
+        .env("SCRIPTED_MARKER", "x");
+    let mut session = AcpSession::start(&transport, &agent.command(), config(Arc::new(RejectAll)))
+        .await
+        .expect("the sandbox agent starts");
+    let events = turn(&mut session, "hi").await;
+    assert!(events.contains(&AcpEvent::AssistantMessage {
+        text:  "from the sandbox".into(),
+        usage: None,
+    }));
+    assert_eq!(
+        canonicalize(agent.cwd().unwrap()).await.unwrap(),
+        canonicalize(workspace.path()).await.unwrap()
+    );
+    assert_eq!(agent.environment()["SCRIPTED_MARKER"], "x");
+    let pid = agent.pid().unwrap();
+    drop(session);
+    assert!(
+        wait_gone(pid).await,
+        "the sandbox agent outlived its session"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_sandbox_program_is_a_spawn_error() {
+    let workspace = tempfile::tempdir().unwrap();
+    let spec = SandboxSpec::new(SandboxSource::HostDirectory)
+        .working_directory(workspace.path().display().to_string());
+    let sandbox = HostProvider::new().create(&spec, None).await.unwrap();
+    let transport = SandboxTransport::new(sandbox, workspace.path().display().to_string());
+    let command = AcpCommand::from_line("fabro-no-such-acp-agent --acp").unwrap();
+    let error = AcpSession::start(&transport, &command, config(Arc::new(RejectAll)))
+        .await
+        .expect_err("no such program");
+    assert!(matches!(error, AcpError::Spawn { .. }), "{error}");
+}

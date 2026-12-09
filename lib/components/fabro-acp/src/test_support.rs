@@ -1,0 +1,397 @@
+//! A scripted ACP agent for tests of this crate and its callers: a small
+//! Python program (`python3` must be on `PATH`) that speaks the protocol over
+//! stdio, follows a script of turns, and records what it saw in files under
+//! its own temporary directory. No real agent binary is used.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use fabro_types::settings::run::{AcpAgentSettings, AcpStdioConfig};
+use serde_json::{Value, json};
+
+use crate::command::AcpCommand;
+
+const SCRIPTED_ACP_AGENT: &str = include_str!("scripted_agent.py");
+
+/// One step of a scripted turn.
+#[derive(Clone, Debug)]
+pub enum Step {
+    /// Stream a piece of the answer.
+    Chunk(String),
+    /// Stream a piece of reasoning.
+    Thought(String),
+    /// Send a plan.
+    Plan(Value),
+    /// Run a tool call of `kind` to `status` (`completed` or `failed`).
+    Tool {
+        id:     String,
+        title:  String,
+        kind:   String,
+        input:  Value,
+        output: String,
+        status: String,
+    },
+    /// Ask permission for a tool call of `kind` and record the answer.
+    Ask {
+        id:    String,
+        title: String,
+        kind:  String,
+    },
+    /// Send the client a request for `method` and record its answer.
+    Call(String),
+    /// Write a file, relative to the agent's working directory, without
+    /// asking.
+    Write(String),
+    /// Wait this many seconds.
+    Sleep(f64),
+    /// Wait for `session/cancel`, then end the turn `cancelled`.
+    WaitCancel,
+    /// Exit with this code mid-turn, writing a line to stderr first.
+    Crash(i32),
+    /// Never answer.
+    Hang,
+    /// End the turn with this stop reason.
+    Stop(String),
+    /// Report this usage on the prompt response.
+    Usage(Value),
+}
+
+impl Step {
+    #[must_use]
+    pub fn chunk(text: &str) -> Self {
+        Self::Chunk(text.to_string())
+    }
+
+    /// A completed tool call of `kind`.
+    #[must_use]
+    pub fn tool(id: &str, kind: &str, output: &str) -> Self {
+        Self::Tool {
+            id:     id.to_string(),
+            title:  format!("{kind} tool"),
+            kind:   kind.to_string(),
+            input:  json!({ "id": id }),
+            output: output.to_string(),
+            status: "completed".to_string(),
+        }
+    }
+
+    /// A permission request for a tool call of `kind`.
+    #[must_use]
+    pub fn ask(id: &str, kind: &str) -> Self {
+        Self::Ask {
+            id:    id.to_string(),
+            title: format!("{kind} something"),
+            kind:  kind.to_string(),
+        }
+    }
+
+    fn to_wire(&self) -> Value {
+        match self {
+            Self::Chunk(text) => json!({ "chunk": text }),
+            Self::Thought(text) => json!({ "thought": text }),
+            Self::Plan(entries) => json!({ "plan": entries }),
+            Self::Tool {
+                id,
+                title,
+                kind,
+                input,
+                output,
+                status,
+            } => json!({ "tool": {
+                "id": id, "title": title, "kind": kind, "input": input,
+                "output": output, "status": status,
+            } }),
+            Self::Ask { id, title, kind } => {
+                json!({ "ask": { "id": id, "title": title, "kind": kind } })
+            }
+            Self::Call(method) => json!({ "call": method }),
+            Self::Write(path) => json!({ "write": path }),
+            Self::Sleep(seconds) => json!({ "sleep": seconds }),
+            Self::WaitCancel => json!({ "wait_cancel": true }),
+            Self::Crash(code) => json!({ "crash": code }),
+            Self::Hang => json!({ "hang": true }),
+            Self::Stop(reason) => json!({ "stop": reason }),
+            Self::Usage(usage) => json!({ "usage": usage }),
+        }
+    }
+}
+
+/// A scripted ACP agent. Build it, then start it through
+/// [`ScriptedAcpAgent::command`] or [`ScriptedAcpAgent::settings`]; the
+/// script is written when either is called.
+pub struct ScriptedAcpAgent {
+    dir:           tempfile::TempDir,
+    turns:         Vec<Vec<Step>>,
+    reply:         Option<String>,
+    ask:           bool,
+    refuse:        Option<String>,
+    load_session:  bool,
+    auth_required: Option<String>,
+    modes:         Option<Value>,
+    mcp:           (bool, bool),
+    env:           BTreeMap<String, String>,
+}
+
+impl Default for ScriptedAcpAgent {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScriptedAcpAgent {
+    /// An agent that answers every prompt with `ok`.
+    #[must_use]
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a temp dir for the scripted agent");
+        Self {
+            dir,
+            turns: Vec::new(),
+            reply: None,
+            ask: false,
+            refuse: None,
+            load_session: false,
+            auth_required: None,
+            modes: None,
+            mcp: (false, false),
+            env: BTreeMap::new(),
+        }
+    }
+
+    /// Answer every prompt with `text`, streamed in two chunks.
+    #[must_use]
+    pub fn reply(mut self, text: &str) -> Self {
+        self.reply = Some(text.to_string());
+        self
+    }
+
+    /// Ask permission for an edit before answering, and record the answer.
+    #[must_use]
+    pub fn ask_permission(mut self) -> Self {
+        self.ask = true;
+        self
+    }
+
+    /// Never answer a prompt.
+    #[must_use]
+    pub fn hang(mut self) -> Self {
+        self.turns = vec![vec![Step::Hang]];
+        self
+    }
+
+    /// Refuse `session/new` and `session/load` with `message`.
+    #[must_use]
+    pub fn refuse_session(mut self, message: &str) -> Self {
+        self.refuse = Some(message.to_string());
+        self
+    }
+
+    /// Add a scripted turn. The N-th prompt the agent ever receives plays
+    /// turn N; prompts past the last turn replay the last.
+    #[must_use]
+    pub fn turn(mut self, steps: Vec<Step>) -> Self {
+        self.turns.push(steps);
+        self
+    }
+
+    /// Advertise `loadSession` and serve `session/load` of sessions any
+    /// earlier process of this agent opened.
+    #[must_use]
+    pub fn load_session(mut self) -> Self {
+        self.load_session = true;
+        self
+    }
+
+    /// Answer `session/new` with `auth_required` until the client
+    /// authenticates with `method`, which `initialize` advertises as an API
+    /// key method.
+    #[must_use]
+    pub fn auth_required(mut self, method: &str) -> Self {
+        self.auth_required = Some(method.to_string());
+        self
+    }
+
+    /// Offer these session modes, `current` selected.
+    #[must_use]
+    pub fn modes(mut self, ids: &[&str], current: &str) -> Self {
+        self.modes = Some(json!({
+            "currentModeId": current,
+            "availableModes": ids.iter().map(|id| json!({ "id": id, "name": id })).collect::<Vec<_>>(),
+        }));
+        self
+    }
+
+    /// Advertise MCP over HTTP and SSE.
+    #[must_use]
+    pub fn mcp_capabilities(mut self, http: bool, sse: bool) -> Self {
+        self.mcp = (http, sse);
+        self
+    }
+
+    /// Start the agent with this variable in its config's `env`.
+    #[must_use]
+    pub fn env(mut self, key: &str, value: &str) -> Self {
+        self.env.insert(key.to_string(), value.to_string());
+        self
+    }
+
+    fn script(&self) -> Value {
+        let mut turns = self.turns.clone();
+        if turns.is_empty() {
+            let reply = self.reply.clone().unwrap_or_else(|| "ok".to_string());
+            let (first, second) = reply.split_at(reply.len() / 2);
+            let mut steps = Vec::new();
+            if self.ask {
+                steps.push(Step::ask("call-1", "edit"));
+            }
+            steps.push(Step::chunk(first));
+            steps.push(Step::chunk(second));
+            turns.push(steps);
+        }
+        let turns: Vec<Vec<Value>> = turns
+            .iter()
+            .map(|steps| steps.iter().map(Step::to_wire).collect())
+            .collect();
+        let auth_methods = self.auth_required.as_ref().map_or_else(Vec::new, |method| {
+            vec![json!({ "id": method, "name": "API key", "_meta": { "api-key": {} } })]
+        });
+        json!({
+            "turns": turns,
+            "refuse_session": self.refuse,
+            "load_session": self.load_session,
+            "auth_required": self.auth_required.is_some(),
+            "auth_methods": auth_methods,
+            "modes": self.modes,
+            "mcp": { "http": self.mcp.0, "sse": self.mcp.1 },
+        })
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test setup writes the scripted agent before any runtime runs it"
+    )]
+    fn write_files(&self) {
+        std::fs::write(self.dir.path().join("agent.py"), SCRIPTED_ACP_AGENT)
+            .expect("the scripted agent is writable");
+        std::fs::write(
+            self.dir.path().join("script.json"),
+            serde_json::to_vec(&self.script()).expect("a script"),
+        )
+        .expect("the script is writable");
+    }
+
+    /// The directory the agent records into.
+    #[must_use]
+    pub fn record_dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The settings that start this agent: its script in a `config`.
+    #[must_use]
+    pub fn settings(&self) -> AcpAgentSettings {
+        self.write_files();
+        AcpAgentSettings {
+            config: Some(AcpStdioConfig {
+                command: "python3".into(),
+                args:    vec![
+                    self.dir.path().join("agent.py").display().to_string(),
+                    self.dir.path().display().to_string(),
+                ],
+                env:     self.env.clone(),
+            }),
+            ..AcpAgentSettings::default()
+        }
+    }
+
+    /// [`Self::settings`] as the command the client starts.
+    #[must_use]
+    pub fn command(&self) -> AcpCommand {
+        AcpCommand::from_settings(&self.settings()).expect("a valid scripted agent")
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test assertions read the scripted agent's small log files"
+    )]
+    fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir.path().join(name)).ok()
+    }
+
+    fn lines(&self, name: &str) -> Vec<Value> {
+        self.read(name)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a recorded line"))
+            .collect()
+    }
+
+    /// Every prompt the agent received, in order, across its processes.
+    #[must_use]
+    pub fn prompts(&self) -> Vec<String> {
+        self.lines("prompts.jsonl")
+            .into_iter()
+            .map(|value| value.as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// The client's answers to the agent's permission requests, in order.
+    #[must_use]
+    pub fn permission_answers(&self) -> Vec<Value> {
+        self.lines("permissions.jsonl")
+    }
+
+    /// The client's answer to the agent's last permission request.
+    #[must_use]
+    pub fn permission_answer(&self) -> Option<Value> {
+        self.permission_answers().pop()
+    }
+
+    /// The client's answers to the agent's own requests ([`Step::Call`]).
+    #[must_use]
+    pub fn call_answers(&self) -> Vec<Value> {
+        self.lines("calls.jsonl")
+    }
+
+    /// The params of every client message with `method`, in order.
+    #[must_use]
+    pub fn requests(&self, method: &str) -> Vec<Value> {
+        self.lines("messages.jsonl")
+            .into_iter()
+            .filter(|message| message["method"] == method)
+            .map(|message| message["params"].clone())
+            .collect()
+    }
+
+    /// The environment the agent's last process started with.
+    #[must_use]
+    pub fn environment(&self) -> BTreeMap<String, String> {
+        self.read("env.json")
+            .map(|text| serde_json::from_str(&text).expect("a recorded environment"))
+            .unwrap_or_default()
+    }
+
+    /// The working directory the agent's last process started in.
+    #[must_use]
+    pub fn cwd(&self) -> Option<PathBuf> {
+        let text = self.read("cwd.json")?;
+        let cwd: Value = serde_json::from_str(&text).expect("a recorded directory");
+        cwd["cwd"].as_str().map(PathBuf::from)
+    }
+
+    /// The pid of the agent's last process.
+    #[must_use]
+    pub fn pid(&self) -> Option<i32> {
+        self.read("pid")?.trim().parse().ok()
+    }
+
+    /// Whether the agent's working directory was empty when it started, and
+    /// not the agent's own directory.
+    #[must_use]
+    pub fn ran_in_an_empty_directory(&self) -> bool {
+        let Some(text) = self.read("cwd.json") else {
+            return false;
+        };
+        let cwd: Value = serde_json::from_str(&text).expect("a recorded directory");
+        cwd["entries"].as_array().is_some_and(Vec::is_empty)
+            && cwd["cwd"].as_str() != self.dir.path().to_str()
+    }
+}

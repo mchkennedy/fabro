@@ -1,0 +1,1446 @@
+//! A multi-turn session with an ACP agent.
+//!
+//! [`AcpSession::start`] spawns the agent through a [`Transport`], runs
+//! `initialize` (recording what the agent can do), then `session/load` with
+//! a stored session id when one is given and the agent can load sessions,
+//! else `session/new`. An agent that answers either with `auth_required` is
+//! authenticated with the API-key method it advertised, as Petri's ACP
+//! client does, and asked again. Each [`AcpSession::prompt`] is one
+//! `session/prompt` turn whose progress arrives as [`AcpEvent`]s from
+//! [`Turn::next`]; [`AcpCanceller`] sends `session/cancel` from another task
+//! while a turn runs.
+//!
+//! The client advertises no file system and no terminal capability, so the
+//! agent uses its own tools. Every `session/request_permission` the agent
+//! sends is put to the caller's [`PermissionPolicy`] with the tool call's
+//! kind, title and options; any other request from the agent is answered
+//! with "method not found". The agent decides which of its tool calls ask:
+//! a policy only answers what it is asked.
+//!
+//! One reader task owns the agent's stdout. It answers responses to their
+//! requests, queues `session/update` notifications for the turn, and serves
+//! permission requests on their own tasks so a slow policy (a terminal
+//! prompt) does not stall the stream. When stdout ends, every outstanding
+//! request fails with how the process exited and the tail of its stderr.
+//! Dropping the session stops the agent process.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::runtime::Handle;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time;
+
+use crate::command::AcpCommand;
+use crate::error::AcpError;
+use crate::transport::{ProcessControl, Transport};
+
+/// The protocol version this client speaks.
+pub const PROTOCOL_VERSION: u64 = 1;
+
+/// The JSON-RPC error code ACP reserves for `auth_required`.
+const AUTH_REQUIRED: i64 = -32000;
+
+/// How long the reader waits for an exited agent's status.
+const EXIT_STATUS_WAIT: Duration = Duration::from_secs(2);
+
+// ---------------------------------------------------------------------------
+// Vocabulary
+// ---------------------------------------------------------------------------
+
+/// What a tool call does, as ACP classifies it.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    Edit,
+    Delete,
+    Move,
+    Search,
+    Execute,
+    Think,
+    Fetch,
+    SwitchMode,
+    Other,
+}
+
+impl ToolKind {
+    /// The kind an agent named, `other` when it named none or one this
+    /// client does not know.
+    #[must_use]
+    pub fn from_wire(kind: Option<&str>) -> Self {
+        kind.and_then(|kind| kind.parse().ok())
+            .unwrap_or(Self::Other)
+    }
+}
+
+/// One option an agent offers on a permission request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PermissionOption {
+    pub id:   String,
+    pub name: String,
+    /// `allow_once`, `allow_always`, `reject_once` or `reject_always`.
+    pub kind: String,
+}
+
+/// A `session/request_permission` as a policy sees it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PermissionRequest {
+    pub tool_call_id: Option<String>,
+    pub title:        Option<String>,
+    pub kind:         ToolKind,
+    pub raw_input:    Option<Value>,
+    pub options:      Vec<PermissionOption>,
+}
+
+impl PermissionRequest {
+    fn from_params(params: &Value) -> Self {
+        let call = params.get("toolCall").cloned().unwrap_or(Value::Null);
+        let options = params
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|option| {
+                Some(PermissionOption {
+                    id:   option.get("optionId").and_then(Value::as_str)?.to_string(),
+                    name: option
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    kind: option
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                })
+            })
+            .collect();
+        Self {
+            tool_call_id: string_at(&call, "toolCallId"),
+            title: string_at(&call, "title"),
+            kind: ToolKind::from_wire(call.get("kind").and_then(Value::as_str)),
+            raw_input: call.get("rawInput").cloned(),
+            options,
+        }
+    }
+
+    /// The option `decision` selects, `None` when the agent offered none
+    /// that fits (answered as `cancelled`, which the agent treats as a
+    /// rejection).
+    fn option_for(&self, decision: PermissionDecision) -> Option<&PermissionOption> {
+        let pick = |kind: &str| self.options.iter().find(|option| option.kind == kind);
+        match decision {
+            PermissionDecision::AllowOnce => pick("allow_once").or_else(|| pick("allow_always")),
+            PermissionDecision::AllowAlways => pick("allow_always").or_else(|| pick("allow_once")),
+            PermissionDecision::Reject => pick("reject_once").or_else(|| pick("reject_always")),
+        }
+    }
+}
+
+/// A policy's answer to a permission request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum PermissionDecision {
+    AllowOnce,
+    AllowAlways,
+    Reject,
+}
+
+impl PermissionDecision {
+    #[must_use]
+    pub fn allows(self) -> bool {
+        !matches!(self, Self::Reject)
+    }
+}
+
+/// Answers the agent's permission requests. Asked once per request; may
+/// take as long as it likes (a terminal prompt), unless the turn is
+/// cancelled, which answers the request `cancelled`.
+#[async_trait]
+pub trait PermissionPolicy: Send + Sync {
+    async fn decide(&self, request: &PermissionRequest) -> PermissionDecision;
+}
+
+/// Rejects every request: a tool-free session.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RejectAll;
+
+#[async_trait]
+impl PermissionPolicy for RejectAll {
+    async fn decide(&self, _request: &PermissionRequest) -> PermissionDecision {
+        PermissionDecision::Reject
+    }
+}
+
+/// Allows, once, the tool kinds it names and rejects the rest.
+#[derive(Clone, Debug)]
+pub struct AllowKinds {
+    allowed: Vec<ToolKind>,
+}
+
+impl AllowKinds {
+    #[must_use]
+    pub fn new(allowed: impl IntoIterator<Item = ToolKind>) -> Self {
+        Self {
+            allowed: allowed.into_iter().collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn allows(&self, kind: ToolKind) -> bool {
+        self.allowed.contains(&kind)
+    }
+}
+
+#[async_trait]
+impl PermissionPolicy for AllowKinds {
+    async fn decide(&self, request: &PermissionRequest) -> PermissionDecision {
+        if self.allows(request.kind) {
+            PermissionDecision::AllowOnce
+        } else {
+            PermissionDecision::Reject
+        }
+    }
+}
+
+/// Why a turn ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    EndTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Cancelled,
+    /// A reason this client does not know, as the agent named it.
+    Other(String),
+}
+
+impl StopReason {
+    fn from_wire(reason: Option<&str>) -> Self {
+        match reason.unwrap_or("end_turn") {
+            "end_turn" => Self::EndTurn,
+            "max_tokens" => Self::MaxTokens,
+            "max_turn_requests" => Self::MaxTurnRequests,
+            "refusal" => Self::Refusal,
+            "cancelled" => Self::Cancelled,
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::EndTurn => "end_turn",
+            Self::MaxTokens => "max_tokens",
+            Self::MaxTurnRequests => "max_turn_requests",
+            Self::Refusal => "refusal",
+            Self::Cancelled => "cancelled",
+            Self::Other(other) => other,
+        }
+    }
+}
+
+impl fmt::Display for StopReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for StopReason {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// The tokens a turn used, from the session usage extension (the `usage` a
+/// `session/prompt` response carries). An agent that does not report usage
+/// reports none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct AcpUsage {
+    pub input_tokens:        u64,
+    pub output_tokens:       u64,
+    pub thought_tokens:      u64,
+    pub cached_read_tokens:  u64,
+    pub cached_write_tokens: u64,
+    pub total_tokens:        u64,
+}
+
+impl AcpUsage {
+    fn from_wire(result: &Value) -> Option<Self> {
+        let usage = result.get("usage").filter(|usage| usage.is_object())?;
+        let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let mut parsed = Self {
+            input_tokens:        count("inputTokens"),
+            output_tokens:       count("outputTokens"),
+            thought_tokens:      count("thoughtTokens"),
+            cached_read_tokens:  count("cachedReadTokens"),
+            cached_write_tokens: count("cachedWriteTokens"),
+            total_tokens:        count("totalTokens"),
+        };
+        if parsed.total_tokens == 0 {
+            parsed.total_tokens =
+                parsed.input_tokens + parsed.output_tokens + parsed.thought_tokens;
+        }
+        Some(parsed)
+    }
+}
+
+/// How a tool call finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum ToolCallStatus {
+    Completed,
+    Failed,
+}
+
+/// What a turn reports while it runs.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AcpEvent {
+    /// A piece of the agent's answer as it streams.
+    TextDelta { text: String },
+    /// A piece of the agent's reasoning, when it shares it.
+    ThoughtDelta { text: String },
+    /// The agent's text since the turn began or since its last tool call,
+    /// once a tool call or the end of the turn closes it. The turn's last
+    /// message carries the turn's usage when the agent reports it.
+    AssistantMessage {
+        text:  String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<AcpUsage>,
+    },
+    /// The agent started a tool call (it runs its own tools).
+    ToolCallStarted {
+        id:        String,
+        title:     String,
+        kind:      ToolKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        raw_input: Option<Value>,
+    },
+    /// A tool call finished.
+    ToolCallFinished {
+        id:     String,
+        title:  String,
+        kind:   ToolKind,
+        status: ToolCallStatus,
+        output: String,
+    },
+    /// The agent's plan, as it sent it.
+    Plan { entries: Value },
+    /// The client answered a permission request.
+    PermissionDecided {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title:        Option<String>,
+        kind:         ToolKind,
+        decision:     PermissionDecision,
+        /// Whether the turn's cancellation answered it, not the policy.
+        cancelled:    bool,
+    },
+    /// The turn ended. Always the turn's last event.
+    TurnEnded {
+        stop_reason: StopReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage:       Option<AcpUsage>,
+    },
+}
+
+/// An MCP server the agent should connect to, in ACP's `mcpServers` shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpServer {
+    Stdio {
+        name:    String,
+        command: String,
+        args:    Vec<String>,
+        env:     Vec<(String, String)>,
+    },
+    Http {
+        name:    String,
+        url:     String,
+        headers: Vec<(String, String)>,
+    },
+    Sse {
+        name:    String,
+        url:     String,
+        headers: Vec<(String, String)>,
+    },
+}
+
+impl McpServer {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Stdio { name, .. } | Self::Http { name, .. } | Self::Sse { name, .. } => name,
+        }
+    }
+
+    fn to_wire(&self) -> Value {
+        let pairs = |pairs: &[(String, String)]| {
+            pairs
+                .iter()
+                .map(|(name, value)| json!({ "name": name, "value": value }))
+                .collect::<Vec<_>>()
+        };
+        match self {
+            Self::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => json!({ "name": name, "command": command, "args": args, "env": pairs(env) }),
+            Self::Http { name, url, headers } => {
+                json!({ "type": "http", "name": name, "url": url, "headers": pairs(headers) })
+            }
+            Self::Sse { name, url, headers } => {
+                json!({ "type": "sse", "name": name, "url": url, "headers": pairs(headers) })
+            }
+        }
+    }
+}
+
+/// A session mode an agent offers (`session/set_mode`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SessionMode {
+    pub id:   String,
+    pub name: String,
+}
+
+/// What the agent said it can do at `initialize`, and the modes its
+/// session offers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentInfo {
+    pub load_session:            bool,
+    pub mcp_http:                bool,
+    pub mcp_sse:                 bool,
+    pub prompt_image:            bool,
+    pub prompt_audio:            bool,
+    pub prompt_embedded_context: bool,
+    pub auth_methods:            Vec<Value>,
+    pub modes:                   Vec<SessionMode>,
+    pub current_mode:            Option<String>,
+}
+
+impl AgentInfo {
+    fn from_initialize(result: &Value) -> Self {
+        let caps = result.get("agentCapabilities").unwrap_or(&Value::Null);
+        let flag = |pointer: &str| caps.pointer(pointer).and_then(Value::as_bool) == Some(true);
+        Self {
+            load_session:            flag("/loadSession"),
+            mcp_http:                flag("/mcpCapabilities/http"),
+            mcp_sse:                 flag("/mcpCapabilities/sse"),
+            prompt_image:            flag("/promptCapabilities/image"),
+            prompt_audio:            flag("/promptCapabilities/audio"),
+            prompt_embedded_context: flag("/promptCapabilities/embeddedContext"),
+            auth_methods:            result
+                .get("authMethods")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            modes:                   Vec::new(),
+            current_mode:            None,
+        }
+    }
+
+    fn read_modes(&mut self, session: &Value) {
+        let Some(modes) = session.get("modes") else {
+            return;
+        };
+        self.current_mode = string_at(modes, "currentModeId");
+        self.modes = modes
+            .get("availableModes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|mode| {
+                Some(SessionMode {
+                    id:   string_at(mode, "id")?,
+                    name: string_at(mode, "name").unwrap_or_default(),
+                })
+            })
+            .collect();
+    }
+
+    /// Whether the session offers the mode `id`.
+    #[must_use]
+    pub fn has_mode(&self, id: &str) -> bool {
+        self.modes.iter().any(|mode| mode.id == id)
+    }
+}
+
+/// How a started session came to be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionOrigin {
+    /// `session/new`: the agent remembers nothing.
+    New,
+    /// `session/load` of the stored id: the agent has the conversation.
+    Loaded,
+    /// A stored id was given but could not be loaded (the agent cannot load
+    /// sessions, or refused this one), so the session is new.
+    NotLoaded { reason: String },
+}
+
+/// What [`AcpSession::start`] needs besides the agent.
+pub struct SessionConfig {
+    pub mcp_servers:       Vec<McpServer>,
+    pub permissions:       Arc<dyn PermissionPolicy>,
+    /// A session id from an earlier process to `session/load`.
+    pub resume:            Option<String>,
+    /// The limit on starting the agent and opening its session.
+    pub handshake_timeout: Duration,
+}
+
+impl SessionConfig {
+    #[must_use]
+    pub fn new(permissions: Arc<dyn PermissionPolicy>) -> Self {
+        Self {
+            mcp_servers: Vec::new(),
+            permissions,
+            resume: None,
+            handshake_timeout: Duration::from_mins(1),
+        }
+    }
+}
+
+impl fmt::Debug for SessionConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionConfig")
+            .field("mcp_servers", &self.mcp_servers.len())
+            .field("resume", &self.resume)
+            .field("handshake_timeout", &self.handshake_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Connection
+// ---------------------------------------------------------------------------
+
+type RpcReply = Result<Value, RpcError>;
+
+struct RpcError {
+    code:    Option<i64>,
+    message: String,
+}
+
+impl RpcError {
+    fn from_wire(error: &Value) -> Self {
+        Self {
+            code:    error.get("code").and_then(Value::as_i64),
+            message: error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("no message")
+                .to_string(),
+        }
+    }
+
+    fn into_refusal(self, method: &str) -> AcpError {
+        AcpError::Refused {
+            method:  method.to_string(),
+            message: self.message,
+            code:    self.code,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ConnState {
+    pending: HashMap<u64, oneshot::Sender<RpcReply>>,
+    /// Set once the agent's stdout ended: how the process ended.
+    closed:  Option<String>,
+}
+
+/// The writing half of the agent's stdio, the requests awaiting answers,
+/// and the turn's cancellation generation.
+struct Connection {
+    writer: AsyncMutex<Pin<Box<dyn AsyncWrite + Send>>>,
+    state:  Mutex<ConnState>,
+    next:   AtomicU64,
+    /// Bumped by every cancel, so permission requests in flight are
+    /// answered `cancelled`.
+    cancel: watch::Sender<u64>,
+}
+
+impl Connection {
+    fn state(&self) -> std::sync::MutexGuard<'_, ConnState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn write(&self, message: &Value) -> Result<(), AcpError> {
+        let mut bytes = serde_json::to_vec(message)?;
+        bytes.push(b'\n');
+        let mut writer = self.writer.lock().await;
+        writer.write_all(&bytes).await?;
+        writer.flush().await?;
+        Ok(())
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<(), AcpError> {
+        self.write(&json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+            .await
+    }
+
+    /// Send a request; the receiver resolves with its answer.
+    async fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<oneshot::Receiver<RpcReply>, AcpError> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (sender, receiver) = oneshot::channel();
+        {
+            let mut state = self.state();
+            if let Some(detail) = &state.closed {
+                return Err(AcpError::Exited {
+                    during: method.to_string(),
+                    detail: detail.clone(),
+                });
+            }
+            state.pending.insert(id, sender);
+        }
+        let sent = self
+            .write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await;
+        if let Err(error) = sent {
+            self.state().pending.remove(&id);
+            return Err(self.exited_or(method, error));
+        }
+        Ok(receiver)
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value, AcpError> {
+        let receiver = self.send_request(method, params).await?;
+        self.reply(method, receiver).await
+    }
+
+    async fn reply(
+        &self,
+        method: &str,
+        receiver: oneshot::Receiver<RpcReply>,
+    ) -> Result<Value, AcpError> {
+        match receiver.await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => Err(error.into_refusal(method)),
+            Err(_) => Err(self.exited(method)),
+        }
+    }
+
+    fn exited(&self, during: &str) -> AcpError {
+        AcpError::Exited {
+            during: during.to_string(),
+            detail: self.state().closed.clone().unwrap_or_default(),
+        }
+    }
+
+    /// A write failure is the process going away when stdout has closed
+    /// too; otherwise it is the I/O error itself.
+    fn exited_or(&self, during: &str, error: AcpError) -> AcpError {
+        if self.state().closed.is_some() {
+            self.exited(during)
+        } else {
+            error
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state().closed.is_some()
+    }
+}
+
+/// What the reader hands the session.
+enum Inbound {
+    Update(Value),
+    Event(AcpEvent),
+    Closed,
+}
+
+/// The reader task: one line per message from the agent's stdout.
+async fn read_loop(
+    stdout: Pin<Box<dyn AsyncRead + Send>>,
+    connection: Arc<Connection>,
+    inbound: mpsc::UnboundedSender<Inbound>,
+    policy: Arc<dyn PermissionPolicy>,
+    control: Arc<dyn ProcessControl>,
+) {
+    let mut lines = BufReader::new(stdout).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            tracing::debug!(line, "ACP agent wrote a line that is not JSON-RPC");
+            continue;
+        };
+        let method = message.get("method").and_then(Value::as_str);
+        let id = message.get("id").cloned();
+        match (method, id) {
+            (None, Some(id)) => {
+                let Some(id) = id.as_u64() else {
+                    continue;
+                };
+                let reply = match message.get("error") {
+                    Some(error) => Err(RpcError::from_wire(error)),
+                    None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                let sender = connection.state().pending.remove(&id);
+                if let Some(sender) = sender {
+                    let _ = sender.send(reply);
+                }
+            }
+            (Some("session/update"), None) => {
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                let _ = inbound.send(Inbound::Update(params));
+            }
+            (Some("session/request_permission"), Some(id)) => {
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                tokio::spawn(answer_permission(
+                    Arc::clone(&connection),
+                    inbound.clone(),
+                    Arc::clone(&policy),
+                    id,
+                    params,
+                ));
+            }
+            (Some(other), Some(id)) => {
+                let _ = connection
+                    .write(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": format!("method not found: {other}") },
+                    }))
+                    .await;
+            }
+            (Some(_) | None, None) => {}
+        }
+    }
+    // Stdout ended: the agent is gone or going.
+    let exit = time::timeout(EXIT_STATUS_WAIT, control.wait()).await;
+    let mut detail = match exit {
+        Ok(exit) => format!(": {exit}"),
+        Err(_) => ": its output closed before the process exited".to_string(),
+    };
+    let stderr = control.stderr_tail();
+    let stderr = stderr.trim();
+    if !stderr.is_empty() {
+        detail.push_str("; stderr: ");
+        detail.push_str(stderr);
+    }
+    let pending = {
+        let mut state = connection.state();
+        state.closed = Some(detail);
+        std::mem::take(&mut state.pending)
+    };
+    // Dropping the senders fails every request still waiting.
+    drop(pending);
+    let _ = inbound.send(Inbound::Closed);
+}
+
+/// Put one permission request to the policy and answer the agent. A cancel
+/// of the turn while the policy decides answers `cancelled`.
+async fn answer_permission(
+    connection: Arc<Connection>,
+    inbound: mpsc::UnboundedSender<Inbound>,
+    policy: Arc<dyn PermissionPolicy>,
+    id: Value,
+    params: Value,
+) {
+    let request = PermissionRequest::from_params(&params);
+    let mut cancel = connection.cancel.subscribe();
+    let generation = *cancel.borrow_and_update();
+    let decision = tokio::select! {
+        decision = policy.decide(&request) => Some(decision),
+        _ = cancel.wait_for(|current| *current != generation) => None,
+    };
+    let (outcome, decision, cancelled) = match decision {
+        None => (
+            json!({ "outcome": "cancelled" }),
+            PermissionDecision::Reject,
+            true,
+        ),
+        Some(decision) => match request.option_for(decision) {
+            Some(option) => (
+                json!({ "outcome": "selected", "optionId": option.id }),
+                decision,
+                false,
+            ),
+            // No option fits: `cancelled`, which the agent reads as no.
+            None => (
+                json!({ "outcome": "cancelled" }),
+                PermissionDecision::Reject,
+                false,
+            ),
+        },
+    };
+    // Queued before the agent hears the answer, so it precedes whatever the
+    // agent does next.
+    let _ = inbound.send(Inbound::Event(AcpEvent::PermissionDecided {
+        tool_call_id: request.tool_call_id.clone(),
+        title: request.title.clone(),
+        kind: request.kind,
+        decision,
+        cancelled,
+    }));
+    let _ = connection
+        .write(&json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }))
+        .await;
+}
+
+// ---------------------------------------------------------------------------
+// Session
+// ---------------------------------------------------------------------------
+
+/// One live session with an ACP agent process.
+pub struct AcpSession {
+    connection: Arc<Connection>,
+    inbound:    mpsc::UnboundedReceiver<Inbound>,
+    /// Whether the reader said the agent is gone.
+    gone:       bool,
+    control:    Arc<dyn ProcessControl>,
+    reader:     JoinHandle<()>,
+    session_id: String,
+    info:       AgentInfo,
+    origin:     SessionOrigin,
+    stopped:    bool,
+}
+
+impl fmt::Debug for AcpSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcpSession")
+            .field("session_id", &self.session_id)
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AcpSession {
+    /// Start `command` through `transport` and open a session in the
+    /// transport's directory.
+    pub async fn start(
+        transport: &dyn Transport,
+        command: &AcpCommand,
+        config: SessionConfig,
+    ) -> Result<Self, AcpError> {
+        let process = transport.spawn(command).await?;
+        let (cancel, _) = watch::channel(0);
+        let connection = Arc::new(Connection {
+            writer: AsyncMutex::new(process.stdin),
+            state: Mutex::new(ConnState::default()),
+            next: AtomicU64::new(0),
+            cancel,
+        });
+        let (inbound_tx, inbound) = mpsc::unbounded_channel();
+        let reader = tokio::spawn(read_loop(
+            process.stdout,
+            Arc::clone(&connection),
+            inbound_tx,
+            Arc::clone(&config.permissions),
+            Arc::clone(&process.control),
+        ));
+        let mut session = Self {
+            connection,
+            inbound,
+            gone: false,
+            control: process.control,
+            reader,
+            session_id: String::new(),
+            info: AgentInfo::default(),
+            origin: SessionOrigin::New,
+            stopped: false,
+        };
+        let cwd = transport.cwd();
+        let timeout = config.handshake_timeout;
+        match time::timeout(timeout, session.open(&cwd, &config)).await {
+            Ok(Ok(())) => Ok(session),
+            // An agent that ends before it says anything did not start: a
+            // sandbox runs the program under a shell, so a missing program
+            // is an exit (127) rather than a spawn failure.
+            Ok(Err(error @ AcpError::Exited { .. })) if error_during(&error, "initialize") => {
+                session.shutdown().await;
+                Err(AcpError::Spawn {
+                    program: command.program.clone(),
+                    source:  Box::new(error),
+                })
+            }
+            Ok(Err(error)) => {
+                session.shutdown().await;
+                Err(error)
+            }
+            Err(_) => {
+                session.shutdown().await;
+                Err(AcpError::Timeout(timeout))
+            }
+        }
+    }
+
+    async fn open(&mut self, cwd: &str, config: &SessionConfig) -> Result<(), AcpError> {
+        let initialized = self
+            .connection
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "clientCapabilities": {
+                        "fs": { "readTextFile": false, "writeTextFile": false },
+                        "terminal": false,
+                    },
+                }),
+            )
+            .await?;
+        self.info = AgentInfo::from_initialize(&initialized);
+        let mcp_servers: Vec<Value> = config.mcp_servers.iter().map(McpServer::to_wire).collect();
+        if let Some(stored) = &config.resume {
+            if self.info.load_session {
+                let params = json!({ "sessionId": stored, "cwd": cwd, "mcpServers": mcp_servers });
+                match self.authenticated("session/load", params).await {
+                    Ok(result) => {
+                        self.session_id.clone_from(stored);
+                        self.info.read_modes(&result);
+                        self.origin = SessionOrigin::Loaded;
+                        // A load replays the conversation as updates; they
+                        // are history, not this session's news.
+                        self.drain_inbound();
+                        return Ok(());
+                    }
+                    Err(AcpError::Refused { message, .. }) => {
+                        self.drain_inbound();
+                        self.origin = SessionOrigin::NotLoaded { reason: message };
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                self.origin = SessionOrigin::NotLoaded {
+                    reason: "the agent cannot load sessions".to_string(),
+                };
+            }
+        }
+        let result = self
+            .authenticated(
+                "session/new",
+                json!({ "cwd": cwd, "mcpServers": mcp_servers }),
+            )
+            .await?;
+        self.session_id = string_at(&result, "sessionId").ok_or_else(|| AcpError::Refused {
+            method:  "session/new".to_string(),
+            message: "the answer names no sessionId".to_string(),
+            code:    None,
+        })?;
+        self.info.read_modes(&result);
+        Ok(())
+    }
+
+    /// `method`, retried once after `authenticate` when the agent answers
+    /// `auth_required` and advertised an API-key method.
+    async fn authenticated(&mut self, method: &str, params: Value) -> Result<Value, AcpError> {
+        match self.connection.request(method, params.clone()).await {
+            Err(AcpError::Refused {
+                code: Some(AUTH_REQUIRED),
+                message,
+                ..
+            }) => {
+                let Some(auth) = api_key_method(&self.info.auth_methods) else {
+                    return Err(AcpError::Refused {
+                        method:  method.to_string(),
+                        message: format!(
+                            "{message} (the agent requires authentication and advertises no \
+                             API-key method)"
+                        ),
+                        code:    Some(AUTH_REQUIRED),
+                    });
+                };
+                tracing::info!(method = %auth, "authenticating with the ACP agent");
+                self.connection
+                    .request("authenticate", json!({ "methodId": auth }))
+                    .await?;
+                self.connection.request(method, params).await
+            }
+            other => other,
+        }
+    }
+
+    /// The agent's session id, to store and `session/load` later.
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// What the agent said it can do.
+    #[must_use]
+    pub fn info(&self) -> &AgentInfo {
+        &self.info
+    }
+
+    /// How this session was opened.
+    #[must_use]
+    pub fn origin(&self) -> &SessionOrigin {
+        &self.origin
+    }
+
+    /// Whether the agent process is still there to talk to.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        !self.stopped && !self.connection.is_closed()
+    }
+
+    /// Switch the session to mode `id` (`session/set_mode`).
+    pub async fn set_mode(&mut self, id: &str) -> Result<(), AcpError> {
+        self.connection
+            .request(
+                "session/set_mode",
+                json!({ "sessionId": self.session_id, "modeId": id }),
+            )
+            .await?;
+        self.info.current_mode = Some(id.to_string());
+        Ok(())
+    }
+
+    /// A handle that cancels this session's running turn from elsewhere.
+    #[must_use]
+    pub fn canceller(&self) -> AcpCanceller {
+        AcpCanceller {
+            connection: Arc::clone(&self.connection),
+            session_id: self.session_id.clone(),
+        }
+    }
+
+    /// Send `text` as one turn.
+    pub async fn prompt(&mut self, text: &str) -> Result<Turn<'_>, AcpError> {
+        // Whatever arrived since the last turn ended (a late update) is not
+        // this turn's.
+        self.drain_inbound();
+        let reply = self
+            .connection
+            .send_request(
+                "session/prompt",
+                json!({
+                    "sessionId": self.session_id,
+                    "prompt": [{ "type": "text", "text": text }],
+                }),
+            )
+            .await?;
+        Ok(Turn {
+            session: self,
+            reply:   Some(reply),
+            queue:   VecDeque::new(),
+            text:    String::new(),
+            tools:   HashMap::new(),
+            done:    false,
+        })
+    }
+
+    fn drain_inbound(&mut self) {
+        while let Ok(message) = self.inbound.try_recv() {
+            if matches!(message, Inbound::Closed) {
+                self.gone = true;
+            }
+        }
+    }
+
+    /// Stop the agent process. Idempotent.
+    pub async fn shutdown(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        self.control.terminate().await;
+        self.reader.abort();
+    }
+}
+
+impl Drop for AcpSession {
+    fn drop(&mut self) {
+        self.reader.abort();
+        if self.stopped {
+            return;
+        }
+        let control = Arc::clone(&self.control);
+        if let Ok(runtime) = Handle::try_current() {
+            runtime.spawn(async move { control.terminate().await });
+        }
+    }
+}
+
+/// Cancels the running turn of a session (`session/cancel`). The turn ends
+/// with stop reason `cancelled` once the agent winds it down; permission
+/// requests still waiting are answered `cancelled`.
+#[derive(Clone)]
+pub struct AcpCanceller {
+    connection: Arc<Connection>,
+    session_id: String,
+}
+
+impl fmt::Debug for AcpCanceller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcpCanceller")
+            .field("session_id", &self.session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AcpCanceller {
+    pub async fn cancel(&self) -> Result<(), AcpError> {
+        self.connection
+            .cancel
+            .send_modify(|generation| *generation += 1);
+        self.connection
+            .notify("session/cancel", json!({ "sessionId": self.session_id }))
+            .await
+    }
+}
+
+/// A tool call as the turn has seen it so far.
+#[derive(Default)]
+struct ToolState {
+    title:     String,
+    kind:      Option<ToolKind>,
+    raw_input: Option<Value>,
+    started:   bool,
+    finished:  bool,
+}
+
+/// One running turn. Read its events with [`Turn::next`] until it returns
+/// `None`; the last event is [`AcpEvent::TurnEnded`].
+pub struct Turn<'a> {
+    session: &'a mut AcpSession,
+    reply:   Option<oneshot::Receiver<RpcReply>>,
+    queue:   VecDeque<AcpEvent>,
+    text:    String,
+    tools:   HashMap<String, ToolState>,
+    done:    bool,
+}
+
+impl Turn<'_> {
+    /// The turn's next event; `None` once it has ended. An error means the
+    /// turn could not finish: the agent refused the prompt or exited.
+    pub async fn next(&mut self) -> Result<Option<AcpEvent>, AcpError> {
+        loop {
+            if let Some(event) = self.queue.pop_front() {
+                return Ok(Some(event));
+            }
+            if self.done {
+                return Ok(None);
+            }
+            let Some(reply) = self.reply.as_mut() else {
+                return Ok(None);
+            };
+            let gone = self.session.gone;
+            tokio::select! {
+                biased;
+                message = self.session.inbound.recv(), if !gone => match message {
+                    Some(Inbound::Update(params)) => self.on_update(&params),
+                    Some(Inbound::Event(event)) => self.queue.push_back(event),
+                    Some(Inbound::Closed) | None => self.session.gone = true,
+                },
+                reply = reply => {
+                    self.reply = None;
+                    // Everything the agent sent before its answer is queued.
+                    while let Ok(message) = self.session.inbound.try_recv() {
+                        match message {
+                            Inbound::Update(params) => self.on_update(&params),
+                            Inbound::Event(event) => self.queue.push_back(event),
+                            Inbound::Closed => self.session.gone = true,
+                        }
+                    }
+                    let result = match reply {
+                        Ok(Ok(value)) => value,
+                        Ok(Err(error)) => {
+                            self.done = true;
+                            return Err(error.into_refusal("session/prompt"));
+                        }
+                        Err(_) => {
+                            self.done = true;
+                            return Err(self.session.connection.exited("session/prompt"));
+                        }
+                    };
+                    self.finish(&result);
+                }
+            }
+        }
+    }
+
+    /// Ask the agent to stop this turn (`session/cancel`). Keep reading:
+    /// the turn ends with [`StopReason::Cancelled`].
+    pub async fn cancel(&self) -> Result<(), AcpError> {
+        self.session.canceller().cancel().await
+    }
+
+    fn finish(&mut self, result: &Value) {
+        let usage = AcpUsage::from_wire(result);
+        self.flush_message(usage);
+        self.queue.push_back(AcpEvent::TurnEnded {
+            stop_reason: StopReason::from_wire(result.get("stopReason").and_then(Value::as_str)),
+            usage,
+        });
+        self.done = true;
+    }
+
+    fn flush_message(&mut self, usage: Option<AcpUsage>) {
+        if self.text.is_empty() {
+            return;
+        }
+        self.queue.push_back(AcpEvent::AssistantMessage {
+            text: std::mem::take(&mut self.text),
+            usage,
+        });
+    }
+
+    fn on_update(&mut self, params: &Value) {
+        let update = params.get("update").unwrap_or(&Value::Null);
+        match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk") => {
+                if let Some(text) = text_content(update) {
+                    self.text.push_str(&text);
+                    self.queue.push_back(AcpEvent::TextDelta { text });
+                }
+            }
+            Some("agent_thought_chunk") => {
+                if let Some(text) = text_content(update) {
+                    self.queue.push_back(AcpEvent::ThoughtDelta { text });
+                }
+            }
+            Some("plan") => self.queue.push_back(AcpEvent::Plan {
+                entries: update.get("entries").cloned().unwrap_or(Value::Null),
+            }),
+            Some("tool_call" | "tool_call_update") => self.on_tool_call(update),
+            _ => {}
+        }
+    }
+
+    fn on_tool_call(&mut self, update: &Value) {
+        let Some(id) = string_at(update, "toolCallId") else {
+            return;
+        };
+        let state = self.tools.entry(id.clone()).or_default();
+        if let Some(title) = string_at(update, "title") {
+            state.title = title;
+        }
+        if let Some(kind) = update.get("kind").and_then(Value::as_str) {
+            state.kind = Some(ToolKind::from_wire(Some(kind)));
+        }
+        if let Some(input) = update.get("rawInput") {
+            state.raw_input = Some(input.clone());
+        }
+        let status = update.get("status").and_then(Value::as_str);
+        let mut events = Vec::new();
+        if !state.started {
+            state.started = true;
+            events.push(AcpEvent::ToolCallStarted {
+                id:        id.clone(),
+                title:     state.title.clone(),
+                kind:      state.kind.unwrap_or(ToolKind::Other),
+                raw_input: state.raw_input.clone(),
+            });
+        }
+        let finished = match status {
+            Some("completed") => Some(ToolCallStatus::Completed),
+            Some("failed") => Some(ToolCallStatus::Failed),
+            _ => None,
+        };
+        if let Some(status) = finished.filter(|_| !state.finished) {
+            state.finished = true;
+            events.push(AcpEvent::ToolCallFinished {
+                id,
+                title: state.title.clone(),
+                kind: state.kind.unwrap_or(ToolKind::Other),
+                status,
+                output: tool_output(update),
+            });
+        }
+        if matches!(events.first(), Some(AcpEvent::ToolCallStarted { .. })) {
+            // A tool call closes the message before it.
+            self.flush_message(None);
+        }
+        self.queue.extend(events);
+    }
+}
+
+/// The text of a chunk update's `content`, when it is text.
+fn text_content(update: &Value) -> Option<String> {
+    let content = update.get("content")?;
+    if content.get("type").and_then(Value::as_str) != Some("text") {
+        return None;
+    }
+    string_at(content, "text")
+}
+
+/// A finished tool call's output as text: its text content, a note per diff
+/// or terminal, else its raw output.
+fn tool_output(update: &Value) -> String {
+    let mut parts = Vec::new();
+    for item in update
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        match item.get("type").and_then(Value::as_str) {
+            Some("content") => {
+                if let Some(text) = item.pointer("/content/text").and_then(Value::as_str) {
+                    parts.push(text.to_string());
+                }
+            }
+            Some("diff") => parts.push(format!(
+                "(diff of {})",
+                item.get("path").and_then(Value::as_str).unwrap_or("a file")
+            )),
+            Some("terminal") => parts.push("(terminal output)".to_string()),
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        if let Some(raw) = update.get("rawOutput") {
+            return match raw {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+        }
+    }
+    parts.join("\n")
+}
+
+fn error_during(error: &AcpError, method: &str) -> bool {
+    matches!(error, AcpError::Exited { during, .. } if during == method)
+}
+
+fn string_at(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// The API-key authentication method among those the agent advertised: the
+/// first marked `_meta.api-key` (Gemini CLI marks `gemini-api-key` so), else
+/// the first whose id says so.
+fn api_key_method(methods: &[Value]) -> Option<String> {
+    let id_of = |method: &Value| string_at(method, "id");
+    methods
+        .iter()
+        .find(|method| method.pointer("/_meta/api-key").is_some())
+        .and_then(id_of)
+        .or_else(|| {
+            methods.iter().find_map(|method| {
+                let id = id_of(method)?;
+                let lower = id.to_ascii_lowercase();
+                (lower.contains("api-key") || lower.contains("api_key") || lower.contains("apikey"))
+                    .then_some(id)
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_api_key_method_is_the_marked_one_else_the_named_one() {
+        let gemini = json!([
+            { "id": "oauth-personal" },
+            { "id": "gemini-api-key", "_meta": { "api-key": { "provider": "google" } } },
+        ]);
+        assert_eq!(
+            api_key_method(gemini.as_array().unwrap()).as_deref(),
+            Some("gemini-api-key")
+        );
+        let named = json!([{ "id": "login" }, { "id": "my_api_key" }]);
+        assert_eq!(
+            api_key_method(named.as_array().unwrap()).as_deref(),
+            Some("my_api_key")
+        );
+        assert_eq!(api_key_method(&[json!({ "id": "claude-login" })]), None);
+    }
+
+    #[test]
+    fn tool_kinds_parse_from_the_wire_and_default_to_other() {
+        assert_eq!(ToolKind::from_wire(Some("read")), ToolKind::Read);
+        assert_eq!(
+            ToolKind::from_wire(Some("switch_mode")),
+            ToolKind::SwitchMode
+        );
+        assert_eq!(ToolKind::from_wire(Some("teleport")), ToolKind::Other);
+        assert_eq!(ToolKind::from_wire(None), ToolKind::Other);
+    }
+
+    #[test]
+    fn a_decision_picks_the_matching_option_or_none() {
+        let request = PermissionRequest::from_params(&json!({
+            "toolCall": { "toolCallId": "c", "title": "Edit", "kind": "edit" },
+            "options": [
+                { "optionId": "always", "name": "Always", "kind": "allow_always" },
+                { "optionId": "no", "name": "No", "kind": "reject_once" },
+            ],
+        }));
+        assert_eq!(request.kind, ToolKind::Edit);
+        let id = |decision| {
+            request
+                .option_for(decision)
+                .map(|option| option.id.as_str())
+        };
+        assert_eq!(id(PermissionDecision::AllowOnce), Some("always"));
+        assert_eq!(id(PermissionDecision::AllowAlways), Some("always"));
+        assert_eq!(id(PermissionDecision::Reject), Some("no"));
+        let allow_only = PermissionRequest::from_params(&json!({
+            "options": [{ "optionId": "yes", "kind": "allow_once" }],
+        }));
+        assert_eq!(allow_only.option_for(PermissionDecision::Reject), None);
+    }
+
+    #[test]
+    fn mcp_servers_take_acps_wire_shape() {
+        let stdio = McpServer::Stdio {
+            name:    "fs".into(),
+            command: "mcp-fs".into(),
+            args:    vec!["--root".into()],
+            env:     vec![("TOKEN".into(), "t".into())],
+        };
+        assert_eq!(
+            stdio.to_wire(),
+            json!({ "name": "fs", "command": "mcp-fs", "args": ["--root"], "env": [{ "name": "TOKEN", "value": "t" }] })
+        );
+        let http = McpServer::Http {
+            name:    "api".into(),
+            url:     "http://x".into(),
+            headers: vec![],
+        };
+        assert_eq!(http.to_wire()["type"], "http");
+    }
+
+    #[test]
+    fn usage_folds_from_the_prompt_response() {
+        let usage = AcpUsage::from_wire(&json!({
+            "stopReason": "end_turn",
+            "usage": { "inputTokens": 10, "outputTokens": 5, "thoughtTokens": 2, "cachedReadTokens": 3 },
+        }))
+        .unwrap();
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.cached_read_tokens, 3);
+        assert_eq!(usage.total_tokens, 17);
+        assert_eq!(
+            AcpUsage::from_wire(&json!({ "stopReason": "end_turn" })),
+            None
+        );
+    }
+}

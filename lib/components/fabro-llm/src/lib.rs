@@ -13,14 +13,13 @@
 //! - model and provider probes ([`probe`]), and the API views of the catalog
 //!   ([`api`]);
 //! - the `fabro exec` gateway adapter that speaks to a Fabro server
-//!   ([`gateway`]);
-//! - a one-shot text client for an ACP agent, for Fabro's own one-shot calls
-//!   when the run's backend is ACP ([`acp`]).
+//!   ([`gateway`]).
+//!
+//! The ACP client for Fabro's own calls on `backend = "acp"` is `fabro-acp`.
 //!
 //! Local-file inlining, structured output, readable-reasoning normalization,
 //! and the retry, auth, and failover predicates are lithos-llm's own.
 
-pub mod acp;
 pub mod api;
 pub mod catalog;
 pub mod client;

@@ -1,0 +1,269 @@
+"""A scripted ACP agent for Fabro's tests.
+
+Usage: python3 scripted_agent.py <record_dir>
+
+Reads <record_dir>/script.json and speaks the Agent Client Protocol over
+stdio. Records what it saw under <record_dir>: every client message
+(messages.jsonl), each prompt's text (prompts.jsonl), each permission answer
+(permissions.jsonl), its environment (env.json), its working directory
+(cwd.json) and its pid (pid). Sessions persist in sessions.json so a new
+process can `session/load` an earlier one. Prompts are numbered across
+processes: turn N of the script answers the N-th prompt ever received.
+"""
+
+import json
+import os
+import sys
+import time
+
+record_dir = sys.argv[1]
+with open(os.path.join(record_dir, "script.json"), encoding="utf-8") as file:
+    script = json.load(file)
+
+
+def path(name):
+    return os.path.join(record_dir, name)
+
+
+def append(name, value):
+    with open(path(name), "a", encoding="utf-8") as file:
+        file.write(value)
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+def respond(message, result):
+    send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+
+def error(message, code, text):
+    send({"jsonrpc": "2.0", "id": message["id"], "error": {"code": code, "message": text}})
+
+
+def update(session, body):
+    send({"jsonrpc": "2.0", "method": "session/update",
+          "params": {"sessionId": session, "update": body}})
+
+
+def load_sessions():
+    try:
+        with open(path("sessions.json"), encoding="utf-8") as file:
+            return json.load(file)
+    except FileNotFoundError:
+        return {}
+
+
+def save_sessions(sessions):
+    # Atomically: the client may stop this process right after an answer.
+    with open(path("sessions.json.tmp"), "w", encoding="utf-8") as file:
+        json.dump(sessions, file)
+    os.replace(path("sessions.json.tmp"), path("sessions.json"))
+
+
+with open(path("env.json"), "w", encoding="utf-8") as file:
+    json.dump(dict(os.environ), file)
+with open(path("cwd.json"), "w", encoding="utf-8") as file:
+    json.dump({"cwd": os.getcwd(), "entries": sorted(os.listdir("."))}, file)
+with open(path("pid"), "w", encoding="utf-8") as file:
+    file.write(str(os.getpid()))
+
+deferred = []
+cancelled = {"flag": False}
+authenticated = {"flag": not script.get("auth_required")}
+next_request = {"id": 0}
+
+
+def read_message():
+    if deferred:
+        return deferred.pop(0)
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    message = json.loads(line)
+    append("messages.jsonl", json.dumps(message) + "\n")
+    if message.get("method") == "session/cancel":
+        cancelled["flag"] = True
+    return message
+
+
+def await_response(request_id):
+    """Read until the client answers `request_id`; defer everything else."""
+    held = []
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            sys.exit(0)
+        message = json.loads(line)
+        append("messages.jsonl", json.dumps(message) + "\n")
+        if message.get("method") == "session/cancel":
+            cancelled["flag"] = True
+            continue
+        if message.get("id") == request_id and "method" not in message:
+            deferred.extend(held)
+            return message
+        held.append(message)
+
+
+def wait_for_cancel():
+    held = []
+    while not cancelled["flag"]:
+        line = sys.stdin.readline()
+        if not line:
+            sys.exit(0)
+        message = json.loads(line)
+        append("messages.jsonl", json.dumps(message) + "\n")
+        if message.get("method") == "session/cancel":
+            cancelled["flag"] = True
+        else:
+            held.append(message)
+    deferred.extend(held)
+
+
+def prompt_count():
+    try:
+        with open(path("prompts.jsonl"), encoding="utf-8") as file:
+            return sum(1 for _ in file)
+    except FileNotFoundError:
+        return 0
+
+
+def run_turn(message, session, history):
+    cancelled["flag"] = False
+    blocks = message.get("params", {}).get("prompt", [])
+    text = "".join(block.get("text", "") for block in blocks)
+    index = prompt_count()
+    append("prompts.jsonl", json.dumps(text) + "\n")
+    history.append({"role": "user", "text": text})
+    turns = script.get("turns") or [[{"chunk": "ok"}]]
+    steps = turns[min(index, len(turns) - 1)]
+    stop = "end_turn"
+    usage = None
+    answer = ""
+    for step in steps:
+        if "chunk" in step:
+            answer += step["chunk"]
+            update(session, {"sessionUpdate": "agent_message_chunk",
+                             "content": {"type": "text", "text": step["chunk"]}})
+        elif "thought" in step:
+            update(session, {"sessionUpdate": "agent_thought_chunk",
+                             "content": {"type": "text", "text": step["thought"]}})
+        elif "plan" in step:
+            update(session, {"sessionUpdate": "plan", "entries": step["plan"]})
+        elif "tool" in step:
+            tool = step["tool"]
+            update(session, {"sessionUpdate": "tool_call", "toolCallId": tool["id"],
+                             "title": tool.get("title", tool["id"]),
+                             "kind": tool.get("kind", "other"), "status": "pending",
+                             "rawInput": tool.get("input", {})})
+            update(session, {"sessionUpdate": "tool_call_update", "toolCallId": tool["id"],
+                             "status": tool.get("status", "completed"),
+                             "content": [{"type": "content",
+                                          "content": {"type": "text",
+                                                      "text": tool.get("output", "")}}]})
+        elif "ask" in step:
+            ask = step["ask"]
+            next_request["id"] += 1
+            request_id = "permission-%d" % next_request["id"]
+            send({"jsonrpc": "2.0", "id": request_id, "method": "session/request_permission",
+                  "params": {"sessionId": session,
+                             "toolCall": {"toolCallId": ask.get("id", request_id),
+                                          "title": ask.get("title", "A tool"),
+                                          "kind": ask.get("kind", "edit")},
+                             "options": [
+                                 {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                                 {"optionId": "always", "name": "Always", "kind": "allow_always"},
+                                 {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}})
+            answer_message = await_response(request_id)
+            result = answer_message.get("result", {})
+            append("permissions.jsonl", json.dumps(result) + "\n")
+        elif "call" in step:
+            next_request["id"] += 1
+            request_id = "call-%d" % next_request["id"]
+            send({"jsonrpc": "2.0", "id": request_id, "method": step["call"],
+                  "params": {"sessionId": session}})
+            append("calls.jsonl", json.dumps(await_response(request_id)) + "\n")
+        elif "write" in step:
+            with open(step["write"], "w", encoding="utf-8") as file:
+                file.write("written by the scripted agent\n")
+        elif "sleep" in step:
+            time.sleep(step["sleep"])
+        elif "wait_cancel" in step:
+            wait_for_cancel()
+            stop = "cancelled"
+            break
+        elif "crash" in step:
+            sys.stderr.write("scripted agent crashed on purpose\n")
+            sys.stderr.flush()
+            os._exit(step["crash"])
+        elif "hang" in step:
+            while True:
+                read_message()
+        elif "stop" in step:
+            stop = step["stop"]
+        elif "usage" in step:
+            usage = step["usage"]
+        if cancelled["flag"] and stop != "cancelled":
+            stop = "cancelled"
+            break
+    history.append({"role": "agent", "text": answer})
+    save_sessions(sessions)
+    result = {"stopReason": stop}
+    if usage is not None:
+        result["usage"] = usage
+    respond(message, result)
+
+
+sessions = load_sessions()
+caps = {"loadSession": bool(script.get("load_session")),
+        "mcpCapabilities": script.get("mcp", {"http": False, "sse": False}),
+        "promptCapabilities": {"image": False, "audio": False, "embeddedContext": False}}
+
+while True:
+    message = read_message()
+    method = message.get("method")
+    if method == "initialize":
+        respond(message, {"protocolVersion": 1, "agentCapabilities": caps,
+                          "authMethods": script.get("auth_methods", [])})
+    elif method == "authenticate":
+        authenticated["flag"] = True
+        respond(message, {})
+    elif method in ("session/new", "session/load"):
+        if script.get("refuse_session"):
+            error(message, -32000 if script.get("refuse_code_auth") else -32603,
+                  script["refuse_session"])
+            continue
+        if not authenticated["flag"]:
+            error(message, -32000, "authentication required")
+            continue
+        result = {}
+        if script.get("modes"):
+            result["modes"] = script["modes"]
+        if method == "session/new":
+            session = "sess-%d" % (len(sessions) + 1)
+            sessions[session] = []
+            save_sessions(sessions)
+            result["sessionId"] = session
+            respond(message, result)
+        else:
+            session = message.get("params", {}).get("sessionId")
+            if not script.get("load_session") or session not in sessions:
+                error(message, -32002, "session not found")
+                continue
+            for entry in sessions[session]:
+                kind = "user_message_chunk" if entry["role"] == "user" else "agent_message_chunk"
+                update(session, {"sessionUpdate": kind,
+                                 "content": {"type": "text", "text": entry["text"]}})
+            respond(message, result)
+    elif method == "session/set_mode":
+        respond(message, {})
+    elif method == "session/prompt":
+        session = message.get("params", {}).get("sessionId")
+        history = sessions.setdefault(session, [])
+        run_turn(message, session, history)
+    elif method == "session/cancel":
+        continue
+    elif "id" in message and "method" in message:
+        error(message, -32601, "method not found")

@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use fabro_acp::{self as acp, AcpCommand};
 use fabro_github::{self as github_app, ssh_url_to_https};
-use fabro_llm::acp::{self, AcpCommand};
 use fabro_llm::credentials::CredentialProvider;
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_llm::{Client, ClientOptions, Request, client as llm_client, selection};
@@ -735,11 +735,11 @@ mod tests {
     use std::sync::Arc;
 
     use chrono::Utc;
+    use fabro_acp::test_support::ScriptedAcpAgent;
     use fabro_auth::VaultCredentialSource;
     use fabro_llm::adapter::{ProviderAdapter, ResolvedCall};
     use fabro_llm::credentials::CredentialProvider;
     use fabro_llm::lithos_catalog::AdapterId;
-    use fabro_llm::test_support::ScriptedAcpAgent;
     use fabro_llm::{Response, ResponseStream};
     use fabro_types::{
         PetriAdmission, RunGraph, RunGraphEdge, RunGraphNode, RunProjection, RunSpec, StageHandler,

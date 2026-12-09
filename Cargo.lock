@@ -1991,6 +1991,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabro-acp"
+version = "0.442.0-nightly.0"
+dependencies = [
+ "async-trait",
+ "fabro-acp",
+ "fabro-types",
+ "nix 0.30.1",
+ "sandbox-driver",
+ "sandbox-driver-host",
+ "serde",
+ "serde_json",
+ "shlex",
+ "strum 0.28.0",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "fabro-api"
 version = "0.442.0-nightly.0"
 dependencies = [
@@ -2092,6 +2112,7 @@ dependencies = [
  "core-foundation 0.9.4",
  "dialoguer",
  "dirs",
+ "fabro-acp",
  "fabro-api",
  "fabro-auth",
  "fabro-build-support",
@@ -2402,9 +2423,7 @@ dependencies = [
  "lithos-llm",
  "serde",
  "serde_json",
- "shlex",
  "strum 0.28.0",
- "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "toml 0.8.23",
@@ -2618,6 +2637,7 @@ dependencies = [
  "clap",
  "cookie",
  "croner",
+ "fabro-acp",
  "fabro-api",
  "fabro-auth",
  "fabro-automation",
@@ -2956,6 +2976,7 @@ dependencies = [
  "bytes",
  "chrono",
  "dirs",
+ "fabro-acp",
  "fabro-auth",
  "fabro-client",
  "fabro-config",
