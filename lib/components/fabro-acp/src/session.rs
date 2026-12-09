@@ -529,6 +529,8 @@ pub struct SessionMode {
 /// session offers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentInfo {
+    /// The protocol version the agent answered `initialize` with.
+    pub protocol_version:        Option<u64>,
     pub load_session:            bool,
     pub mcp_http:                bool,
     pub mcp_sse:                 bool,
@@ -545,6 +547,7 @@ impl AgentInfo {
         let caps = result.get("agentCapabilities").unwrap_or(&Value::Null);
         let flag = |pointer: &str| caps.pointer(pointer).and_then(Value::as_bool) == Some(true);
         Self {
+            protocol_version:        result.get("protocolVersion").and_then(Value::as_u64),
             load_session:            flag("/loadSession"),
             mcp_http:                flag("/mcpCapabilities/http"),
             mcp_sse:                 flag("/mcpCapabilities/sse"),

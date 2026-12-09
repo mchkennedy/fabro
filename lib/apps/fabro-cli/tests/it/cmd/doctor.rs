@@ -162,3 +162,56 @@ base_url = "{}"
         "expected doctor output to include version parity check, got: {stdout}"
     );
 }
+
+/// A run on an ACP agent that is not installed: the ACP section says what
+/// to change, before the server is reached.
+#[test]
+fn acp_agent_missing_on_path_is_reported() {
+    let context = test_context!();
+    context.write_home(
+        ".fabro/settings.toml",
+        r#"_version = 1
+
+[run.agent]
+backend = "acp"
+fabro_tools = true
+
+[run.agent.acp]
+command = "no-such-acp-agent"
+fabro_mcp = "stdio"
+
+[run.model]
+name = "gpt-5"
+"#,
+    );
+    let mut cmd = context.doctor();
+    cmd.args(["--server", "http://127.0.0.1:9"]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    Fabro Doctor
+
+      Local
+      [✓] Configuration (~/.fabro/settings.toml)
+
+      ACP agent
+      [✗] Agent command (`no-such-acp-agent` not found on PATH)
+      [!] Fabro run tools (stdio)
+      [!] API-only settings (1 setting ignored on ACP)
+
+      Server
+      [✗] Fabro server (health check failed)
+
+    Found issues in 4 categories.
+
+    Errors:
+      • Agent command — Install no-such-acp-agent, or set [run.agent.acp] command to its full path.
+      • Fabro server — Check that the server is reachable and responding to /health.
+
+    Warnings:
+      • Fabro run tools — Install fabro in the sandbox image, or use an agent that takes HTTP MCP.
+      • API-only settings — Configure the model in the agent itself, and give it MCP servers over stdio or HTTP; or remove these settings.
+    ----- stderr -----
+    ");
+}

@@ -12,6 +12,8 @@ use fabro_util::printer::Printer;
 use fabro_util::terminal::Styles;
 use fabro_util::version::FABRO_VERSION;
 
+mod acp;
+
 use crate::args::DoctorArgs;
 use crate::command_context::CommandContext;
 use crate::shared::{cyan_spinner, print_json_pretty};
@@ -140,6 +142,19 @@ fn wildcard_public_url_details(path: &Path) -> Vec<CheckDetail> {
     details
 }
 
+/// `server.api.url` from the settings file, when it sets one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Doctor synchronously reads one small local settings file while assembling a CLI report."
+)]
+fn settings_api_url(path: &Path) -> Option<String> {
+    let doc = std::fs::read_to_string(path)
+        .ok()?
+        .parse::<toml::Value>()
+        .ok()?;
+    toml_string_at(&doc, &["server", "api", "url"]).map(str::to_string)
+}
+
 fn toml_string_at<'a>(doc: &'a toml::Value, path: &[&str]) -> Option<&'a str> {
     path.iter()
         .try_fold(doc, |value, key| value.get(*key))
@@ -257,7 +272,7 @@ pub(crate) async fn run_doctor(
     let local_checks = vec![check_config(
         settings_config_path
             .exists()
-            .then_some(settings_config_path),
+            .then(|| settings_config_path.clone()),
     )];
 
     let mut report = CheckReport {
@@ -267,6 +282,12 @@ pub(crate) async fn run_doctor(
             checks: local_checks,
         }],
     };
+    if let Ok(run) = base_ctx.run_settings() {
+        let api_url = settings_api_url(&settings_config_path);
+        if let Some(section) = acp::section(run, api_url.as_deref(), crate::process_env_var).await {
+            report.sections.push(section);
+        }
+    }
 
     let ctx = match base_ctx.with_target(&args.target) {
         Ok(ctx) => ctx,
