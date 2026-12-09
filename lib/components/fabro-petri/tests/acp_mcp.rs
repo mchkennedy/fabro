@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fabro_acp::test_support::{ScriptedAcpAgent, Step};
-use fabro_petri::run_mcp::{LocalServer, RunMcp, ServerAddress};
+use fabro_petri::run_mcp::RunMcp;
 use fabro_petri::runtime::RuntimeSpec;
+use fabro_tool::mcp_route::{LocalServer, ServerAddress};
 use fabro_types::RunId;
 use fabro_types::settings::run::FabroMcpMode;
 use httpmock::{Method, MockServer};
@@ -283,8 +284,12 @@ async fn a_forced_transport_the_agent_cannot_take_is_withheld_and_off_is_silent(
     assert_eq!(payloads[0]["offered"], json!([]));
     assert_eq!(payloads[0]["dropped"][0]["name"], "fabro");
     assert_eq!(
+        payloads[0]["dropped"][0]["transport"], "http",
+        "the drop names the transport `fabro_mcp` asked for"
+    );
+    assert_eq!(
         payloads[0]["dropped"][0]["reason"],
-        "fabro_mcp = \"http\": the agent does not advertise http MCP support"
+        "`fabro_mcp = \"http\"`, but the agent does not advertise HTTP MCP support"
     );
 
     let agent = ScriptedAcpAgent::new().turn(vec![Step::chunk("Ok.")]);

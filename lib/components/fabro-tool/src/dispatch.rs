@@ -16,10 +16,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::common::{
-    FABRO_RUN_CREATE_TOOL_NAME, FABRO_RUN_EVENTS_TOOL_NAME, FABRO_RUN_GATHER_TOOL_NAME,
+    self, FABRO_RUN_CREATE_TOOL_NAME, FABRO_RUN_EVENTS_TOOL_NAME, FABRO_RUN_GATHER_TOOL_NAME,
     FABRO_RUN_GET_TOOL_NAME, FABRO_RUN_INTERACT_TOOL_NAME, FABRO_RUN_PAIR_TOOL_NAME,
     FABRO_RUN_SEARCH_TOOL_NAME, FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME, FabroToolBackend,
-    ToolDefinition, ToolError, ToolResult, tool_definitions,
+    ToolDefinition, ToolError, ToolResult,
 };
 use crate::{
     CreateRunOptions, FabroRunCreateParams, FabroRunEventsParams, FabroRunGatherParams,
@@ -55,7 +55,9 @@ impl ToolSet {
     /// Whether `name` is one of this set's tools.
     #[must_use]
     pub fn contains(self, name: &str) -> bool {
-        tool_definitions().iter().any(|tool| tool.name == name)
+        common::tool_definitions()
+            .iter()
+            .any(|tool| tool.name == name)
             && match self {
                 Self::All => true,
                 Self::ReadOnly => READ_ONLY_TOOL_NAMES.contains(&name),
@@ -64,7 +66,7 @@ impl ToolSet {
 
     /// This set's tools, in catalog order.
     pub fn definitions(self) -> impl Iterator<Item = &'static ToolDefinition> {
-        tool_definitions()
+        common::tool_definitions()
             .iter()
             .filter(move |tool| self.contains(tool.name))
     }
@@ -302,7 +304,10 @@ mod tests {
             FABRO_RUN_GET_TOOL_NAME,
             FABRO_RUN_EVENTS_TOOL_NAME
         ]);
-        assert_eq!(ToolSet::All.definitions().count(), tool_definitions().len());
+        assert_eq!(
+            ToolSet::All.definitions().count(),
+            common::tool_definitions().len()
+        );
         assert!(!ToolSet::ReadOnly.contains(FABRO_RUN_INTERACT_TOOL_NAME));
         assert!(!ToolSet::All.contains("not_a_tool"));
     }

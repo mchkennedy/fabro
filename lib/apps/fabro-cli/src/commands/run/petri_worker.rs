@@ -90,7 +90,7 @@ use fabro_petri::interview::{Approval, FabroInterviewer};
 use fabro_petri::petri::OwnerId;
 use fabro_petri::platform_records::{HttpPlatformRecords, PlatformRecords};
 use fabro_petri::providers::{DaytonaCredentials, SandboxProviderConfig};
-use fabro_petri::run_mcp::{LocalServer, RunMcp, ServerAddress};
+use fabro_petri::run_mcp::RunMcp;
 use fabro_petri::runtime::{self, RuntimeSpec};
 use fabro_petri::secrets::VaultSecrets;
 use fabro_petri::source::RunSource;
@@ -101,6 +101,7 @@ use fabro_store::RunProjection;
 use fabro_store::platform_records::{
     PlatformRecord, RunLifecycleKind, RunLifecycleRecord, RunNoticeRecord,
 };
+use fabro_tool::mcp_route::{LocalServer, Place, ServerAddress};
 use fabro_types::settings::run::{ApprovalMode, RunMode};
 use fabro_types::{FailureReason, Principal, RunId, RunNoticeLevel, RunStatus, SuccessReason};
 use fabro_util::exit::{ErrorExt as _, ExitClass};
@@ -689,11 +690,29 @@ fn run_mcp(worker: &PetriWorker<'_>) -> Option<RunMcp> {
         public_url = public_url.is_some(),
         "Fabro's run tools are offered to this run's ACP agents over MCP"
     );
+    let address = ServerAddress { local, public_url };
+    let provider = worker
+        .run_state
+        .spec
+        .settings
+        .run
+        .environment
+        .provider
+        .as_str();
+    if let Some(caution) =
+        address.loopback_caution(&Place::of_provider(provider, crate::process_env_var))
+    {
+        warn!(
+            run_id = %worker.run_id,
+            caution = %caution,
+            "Fabro's run tools may not reach this run's sandbox"
+        );
+    }
     Some(RunMcp {
         run_id: worker.run_id,
         token: token.to_owned(),
         mode,
-        address: ServerAddress { local, public_url },
+        address,
         fabro: std::env::current_exe().ok(),
     })
 }

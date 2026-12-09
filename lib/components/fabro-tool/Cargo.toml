@@ -18,6 +18,7 @@ async-trait.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 fabro-api = { path = "../../foundation/fabro-api" }
 fabro-client = { path = "../../foundation/fabro-client" }
+fabro-static = { path = "../../foundation/fabro-static" }
 fabro-types = { path = "../../foundation/fabro-types" }
 fabro-util = { path = "../../foundation/fabro-util" }
 fabro-workflow-version = { path = "../fabro-workflow-version" }

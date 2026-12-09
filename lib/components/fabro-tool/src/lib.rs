@@ -13,6 +13,7 @@ mod gather;
 mod get;
 mod interact;
 mod manifest;
+pub mod mcp_route;
 mod pair;
 mod search;
 mod workflow_version;

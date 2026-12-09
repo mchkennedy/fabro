@@ -2855,6 +2855,7 @@ dependencies = [
  "chrono",
  "fabro-api",
  "fabro-client",
+ "fabro-static",
  "fabro-types",
  "fabro-util",
  "fabro-workflow-version",
