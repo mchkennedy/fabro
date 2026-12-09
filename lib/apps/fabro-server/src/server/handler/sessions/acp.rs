@@ -17,6 +17,20 @@
 //! - The analyst contract on the first turn tells the agent not to change
 //!   anything.
 //!
+//! Fabro's two read-only run tools (`fabro_run_get`, `fabro_run_events`) are
+//! offered as the MCP server `fabro`, as `[run.agent.acp] fabro_mcp` says
+//! (`auto` by default): the run's MCP endpoint over HTTP with an
+//! `mcp:run_inspect` token, which lists and runs those two tools for this
+//! run and nothing else, when the agent takes HTTP MCP and its sandbox
+//! reaches the server; else `fabro mcp start --run` over stdio when a `fabro`
+//! binary is where the agent runs; else none, with a notice. The permission
+//! policy allows a request it can tie to one of those two tools by the
+//! qualified name `mcp__fabro__<tool>` the request carries (its title, or a
+//! `toolName` in its `_meta`) and a kind that is not a change; an agent that
+//! names the call some other way is decided by kind, as before. Safety does
+//! not rest on that recognition: the token reaches nothing but the two
+//! read-only tools.
+//!
 //! None of that stops an agent that runs a tool without asking, or that
 //! labels a write as a read: the agent's tools run in the sandbox with the
 //! sandbox's permissions. So after every turn Fabro compares the
@@ -34,15 +48,18 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use fabro_acp::{
-    AcpCommand, AcpError, AcpEvent, AcpSession, AllowKinds, PermissionDecision, SandboxTransport,
-    SessionConfig, SessionOrigin, StopReason, ToolCallStatus, ToolKind,
+    AcpCommand, AcpError, AcpEvent, AcpSession, AllowKinds, McpServer, PermissionDecision,
+    SandboxTransport, SessionConfig, SessionOrigin, StopReason, ToolCallStatus, ToolKind,
 };
+use fabro_petri::run_mcp::{LocalServer, Place, ServerAddress};
+use fabro_static::EnvVars;
 use fabro_types::session_event::{
     SessionAssistantDeltaProps, SessionAssistantMessageProps, SessionCreatedProps,
     SessionNoticeCode, SessionNoticeLevel, SessionNoticeProps, SessionToolCallCompletedProps,
     SessionToolCallStartedProps, SessionTurnFailedCode, SessionTurnInterruptedProps,
     SessionTurnSucceededProps,
 };
+use fabro_types::settings::run::FabroMcpMode;
 use fabro_types::{AgentBackend, RunId, SessionEventBody, SessionId, TurnId};
 use pebble_coding_agent::sandbox_driver::SandboxExec;
 use sandbox_driver::Sandbox;
@@ -61,9 +78,30 @@ use super::{
 };
 use crate::error::ApiError;
 use crate::sandbox_access;
+use crate::worker_token::{McpGrant, issue_mcp_token};
 
-/// The analyst contract the agent gets on its first turn.
+/// The analyst contract the agent gets on its first turn. `{run_tools}`
+/// and `{permissions}` take the text for whether Fabro's run tools are
+/// attached.
 const ASK_FABRO_ACP_CONTRACT: &str = include_str!("../prompts/ask_fabro_acp.md");
+
+/// The contract's run tools paragraph when the tools are attached.
+const RUN_TOOLS_ATTACHED: &str = "Fabro's read-only run tools are attached as the MCP server \
+`fabro`: `fabro_run_get` (the run's current status and summary) and `fabro_run_events` (the \
+run's event history). Use them for exact or current details about the run; they cannot change \
+it. The run snapshot each question carries is orientation and may be stale. Use file read and \
+search tools only when the question asks about files, code, artifacts, or implementation \
+details.";
+
+/// The contract's run tools paragraph when they are not.
+const RUN_TOOLS_ABSENT: &str = "Fabro offers no run tools in this session, so you cannot read \
+the run's event history. The run snapshot each question carries is your view of the run. Treat \
+it as possibly stale, and say so when a question needs exact or current details that the \
+snapshot does not hold. Use file read and search tools only when the question asks about files, \
+code, artifacts, or implementation details.";
+
+/// How long the probe for a `fabro` binary in the sandbox may take.
+const FABRO_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The tool kinds Fabro allows when the agent asks permission.
 const ALLOWED_TOOL_KINDS: [ToolKind; 3] = [ToolKind::Read, ToolKind::Search, ToolKind::Think];
@@ -372,7 +410,31 @@ async fn start_agent(
         .get_acp_session(session_id)
         .await
         .map_err(|err| AcpStartError::Internal(err.to_string()))?;
-    let mut config = SessionConfig::new(Arc::new(AllowKinds::new(ALLOWED_TOOL_KINDS)));
+    let fabro_mcp = projection
+        .spec()
+        .settings
+        .run
+        .agent
+        .acp
+        .as_ref()
+        .and_then(|acp| acp.fabro_mcp)
+        .unwrap_or_default();
+    let run_tools = run_tools_servers(
+        state,
+        run_id,
+        instance.provider.as_str(),
+        sandbox.as_ref(),
+        fabro_mcp,
+    )
+    .await;
+    let mut config = SessionConfig::new(Arc::new(
+        AllowKinds::new(ALLOWED_TOOL_KINDS).with_mcp_tools(
+            fabro_tool::MCP_SERVER_NAME,
+            fabro_tool::READ_ONLY_TOOL_NAMES.iter().copied(),
+        ),
+    ));
+    config.mcp_servers.clone_from(&run_tools.servers);
+    config.mcp_fallbacks.clone_from(&run_tools.fallbacks);
     config.resume.clone_from(&stored);
     let transport = SandboxTransport::new(Arc::clone(&sandbox), working_directory.clone())
         .with_env(BTreeMap::new());
@@ -397,6 +459,7 @@ async fn start_agent(
     }
 
     let mut pending_notices = Vec::new();
+    let attached = run_tools.notice(&session, &mut pending_notices);
     if let Some(mode) = read_only_mode {
         if session.info().has_mode(&mode) {
             if let Err(err) = session.set_mode(&mode).await {
@@ -445,9 +508,205 @@ async fn start_agent(
         working_directory,
         agent_name: command.display_name(),
         briefed,
+        run_tools: attached,
         pending_notices,
         replay,
     })
+}
+
+/// Fabro's read-only run tools for an Ask Fabro agent: the servers to
+/// offer, a stdio fallback for an HTTP server the agent cannot take, and
+/// why nothing (or no fallback) could be offered.
+#[derive(Default)]
+struct RunToolsServers {
+    servers:   Vec<McpServer>,
+    fallbacks: Vec<McpServer>,
+    /// Why the tools are not offered at all (`None` when `fabro_mcp` is
+    /// off, which is silent).
+    withheld:  Option<String>,
+    /// Why there is no stdio fallback, for the notice when the agent drops
+    /// the HTTP server.
+    no_stdio:  Option<String>,
+}
+
+impl RunToolsServers {
+    fn withheld(reason: impl Into<String>) -> Self {
+        Self {
+            withheld: Some(reason.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Queue the notice that says whether the tools were attached; whether
+    /// they were.
+    fn notice(&self, session: &AcpSession, notices: &mut Vec<(SessionNoticeCode, String)>) -> bool {
+        let name = fabro_tool::MCP_SERVER_NAME;
+        if let Some((_, transport)) = session
+            .offered_mcp_servers()
+            .iter()
+            .find(|(offered, _)| offered == name)
+        {
+            notices.push((
+                SessionNoticeCode::RunToolsAttached,
+                format!(
+                    "Fabro's read-only run tools (fabro_run_get, fabro_run_events) are attached \
+                     to the agent as the MCP server `{name}` over {transport}."
+                ),
+            ));
+            return true;
+        }
+        let reason = if session
+            .dropped_mcp_servers()
+            .iter()
+            .any(|dropped| dropped == name)
+        {
+            Some(format!(
+                "the agent does not take HTTP MCP servers{}",
+                self.no_stdio
+                    .as_ref()
+                    .map(|reason| format!(", and there is no stdio bridge ({reason})"))
+                    .unwrap_or_default()
+            ))
+        } else {
+            self.withheld.clone()
+        };
+        if let Some(reason) = reason {
+            notices.push((
+                SessionNoticeCode::RunToolsUnavailable,
+                format!(
+                    "Fabro's run tools are not attached to the agent: {reason}. It answers from \
+                     the run snapshot and the workspace."
+                ),
+            ));
+        }
+        false
+    }
+}
+
+/// The run tools' servers for an Ask Fabro agent running in `sandbox` (of
+/// the provider `provider`), as `mode` says: the run's MCP endpoint over
+/// HTTP with a read-only token for the run, and `fabro mcp start --run` over
+/// stdio where a `fabro` binary is (the server's own on a host sandbox; one
+/// on the sandbox's `PATH` otherwise).
+async fn run_tools_servers(
+    state: &AppState,
+    run_id: RunId,
+    provider: &str,
+    sandbox: &dyn Sandbox,
+    mode: FabroMcpMode,
+) -> RunToolsServers {
+    if mode == FabroMcpMode::Off {
+        return RunToolsServers::default();
+    }
+    let Ok(token) = issue_mcp_token(state.worker_token_keys(), &run_id, McpGrant::Inspect) else {
+        return RunToolsServers::withheld("the session's MCP token could not be signed");
+    };
+    let local = match state.self_server_target() {
+        Ok(target) => match (target.as_http_url(), target.as_unix_socket_path()) {
+            (Some(url), _) => LocalServer::Http(url.to_owned()),
+            (None, Some(path)) => LocalServer::UnixSocket(path.to_path_buf()),
+            (None, None) => return RunToolsServers::withheld("the server's address is unknown"),
+        },
+        Err(err) => {
+            warn!(error = %err, run_id = %run_id, "Ask Fabro cannot read the server's own address");
+            return RunToolsServers::withheld("the server's address is unknown");
+        }
+    };
+    let address = ServerAddress {
+        local,
+        public_url: state.server_settings().server.api.url.clone(),
+    };
+    let place = Place::of_provider(provider, |name| (state.env_lookup)(name));
+    let origin = address.origin(&place);
+    let name = fabro_tool::MCP_SERVER_NAME.to_string();
+    let http = origin.as_ref().map(|origin| McpServer::Http {
+        name:    name.clone(),
+        url:     format!("{origin}{}", fabro_tool::run_mcp_path(&run_id.to_string())),
+        headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+    });
+    let stdio = match &place {
+        Place::Host => {
+            let fabro = (state.env_lookup)(EnvVars::CARGO_BIN_EXE_FABRO)
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_exe().ok());
+            let server = match &address.local {
+                LocalServer::Http(origin) => origin.clone(),
+                LocalServer::UnixSocket(path) => path.display().to_string(),
+            };
+            fabro
+                .map(|fabro| (fabro.display().to_string(), server))
+                .ok_or_else(|| "the server's own executable is unknown".to_string())
+        }
+        Place::Sandbox { .. } => match &origin {
+            Err(reason) => Err(reason.clone()),
+            Ok(origin) => {
+                if fabro_on_path(sandbox).await {
+                    Ok(("fabro".to_string(), origin.clone()))
+                } else {
+                    Err("no `fabro` binary on the sandbox's PATH".to_string())
+                }
+            }
+        },
+    }
+    .map(|(command, server)| McpServer::Stdio {
+        name: name.clone(),
+        command,
+        args: vec![
+            "mcp".into(),
+            "start".into(),
+            "--run".into(),
+            run_id.to_string(),
+            "--server".into(),
+            server,
+        ],
+        env: vec![(EnvVars::FABRO_MCP_TOKEN.to_string(), token.clone())],
+    });
+    match (mode, http, stdio) {
+        (FabroMcpMode::Http, Ok(http), _) => RunToolsServers {
+            servers: vec![http],
+            no_stdio: Some("`fabro_mcp` is \"http\"".into()),
+            ..RunToolsServers::default()
+        },
+        (FabroMcpMode::Http, Err(reason), _) => {
+            RunToolsServers::withheld(format!("`fabro_mcp = \"http\"`, but {reason}"))
+        }
+        (FabroMcpMode::Stdio, _, Ok(stdio)) | (_, Err(_), Ok(stdio)) => RunToolsServers {
+            servers: vec![stdio],
+            ..RunToolsServers::default()
+        },
+        (FabroMcpMode::Stdio, _, Err(reason)) => {
+            RunToolsServers::withheld(format!("`fabro_mcp = \"stdio\"`, but {reason}"))
+        }
+        (_, Ok(http), stdio) => {
+            let (fallbacks, no_stdio) = match stdio {
+                Ok(stdio) => (vec![stdio], None),
+                Err(reason) => (Vec::new(), Some(reason)),
+            };
+            RunToolsServers {
+                servers: vec![http],
+                fallbacks,
+                withheld: None,
+                no_stdio,
+            }
+        }
+        (_, Err(http), Err(stdio)) => {
+            RunToolsServers::withheld(format!("no HTTP ({http}) and no stdio bridge ({stdio})"))
+        }
+    }
+}
+
+/// Whether the sandbox has a `fabro` binary on its `PATH`.
+async fn fabro_on_path(sandbox: &dyn Sandbox) -> bool {
+    SandboxExec::new(sandbox.exec())
+        .run(
+            "command -v fabro",
+            Some(FABRO_PROBE_TIMEOUT),
+            None,
+            None,
+            None,
+        )
+        .await
+        .is_ok_and(|result| result.success())
 }
 
 /// Stop the session's agent when the server shuts down.
@@ -480,7 +739,22 @@ User question:
     if runtime.briefed {
         return question;
     }
-    let mut prompt = String::from(ASK_FABRO_ACP_CONTRACT.trim_end());
+    let (run_tools, permissions) = if runtime.run_tools {
+        (
+            RUN_TOOLS_ATTACHED,
+            "it allows reading and searching files and Fabro's two run tools, and rejects \
+             everything else",
+        )
+    } else {
+        (
+            RUN_TOOLS_ABSENT,
+            "it allows reading and searching files and rejects everything else",
+        )
+    };
+    let mut prompt = ASK_FABRO_ACP_CONTRACT
+        .trim_end()
+        .replace("{permissions}", permissions)
+        .replace("{run_tools}", run_tools);
     prompt.push_str("\n\n<environment>\n");
     let _ = writeln!(
         prompt,
@@ -1067,6 +1341,7 @@ mod server_tests {
         assert_eq!(names(&events), vec![
             "run.session.turn.started",
             "run.session.user_message",
+            "run.session.notice",
             "run.session.tool_call.started",
             "run.session.tool_call.completed",
             "run.session.assistant_delta",
@@ -1074,16 +1349,27 @@ mod server_tests {
             "run.session.assistant_message",
             "run.session.turn.succeeded",
         ]);
-        let completed = &events[3]["properties"];
+        // This server has no address of its own on record (it serves no
+        // socket), so the run tools cannot be attached, and the turn says so.
+        assert_eq!(events[2]["properties"]["code"], "run_tools_unavailable");
+        assert!(
+            events[2]["properties"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("the server's address is unknown"),
+            "{}",
+            events[2]
+        );
+        let completed = &events[4]["properties"];
         assert_eq!(completed["tool_name"], "read tool");
         assert_eq!(completed["output"], "fn main() {}");
         assert_eq!(completed["is_error"], false);
-        let message = &events[6]["properties"];
+        let message = &events[7]["properties"];
         assert_eq!(message["text"], "The run succeeded.");
         assert_eq!(message["model"], agent.command().display_name());
         assert_eq!(message["usage"]["input_tokens"], 12);
         assert_eq!(
-            events[7]["properties"]["output"], "The run succeeded.",
+            events[8]["properties"]["output"], "The run succeeded.",
             "{events:#?}"
         );
 
@@ -1131,6 +1417,184 @@ mod server_tests {
         )
         .await;
         assert_eq!(listed["data"][0]["backend"], "acp");
+    }
+
+    /// A fixture whose server is served on a loopback port and recorded as
+    /// this server's address, in storage of its own, so Ask Fabro can attach
+    /// the run's MCP endpoint and the agent can reach it.
+    struct ServedFixture {
+        fixture:  Fixture,
+        _storage: tempfile::TempDir,
+    }
+
+    async fn served_fixture(acp: AcpAgentSettings) -> ServedFixture {
+        use fabro_config::bind::Bind;
+        use fabro_config::daemon::ServerDaemon;
+        use fabro_config::storage::Storage;
+
+        let storage = tempfile::tempdir().unwrap();
+        let settings = fabro_config::ServerSettingsBuilder::from_toml(&format!(
+            "_version = 1\n\n[server.storage]\nroot = \"{}\"\n\n[server.auth]\nmethods = [\"dev-token\"]\n",
+            storage.path().display()
+        ))
+        .unwrap();
+        let state = TestAppStateBuilder::new()
+            .runtime_settings(settings, RunLayer {
+                environment: Some(RunEnvironmentLayer {
+                    id: Some("local".to_string()),
+                    ..RunEnvironmentLayer::default()
+                }),
+                agent: Some(RunAgentLayer {
+                    backend: Some(AgentBackend::Acp),
+                    acp: Some(acp),
+                    ..RunAgentLayer::default()
+                }),
+                ..RunLayer::default()
+            })
+            .max_concurrent_runs(2)
+            .in_process_execution()
+            .build();
+        spawn_scheduler(Arc::clone(&state));
+        let app = build_test_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = app.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, serving).await;
+        });
+        let runtime_directory = Storage::new(state.server_storage_dir()).runtime_directory();
+        std::fs::create_dir_all(runtime_directory.record_path().parent().unwrap()).unwrap();
+        ServerDaemon::new(
+            std::process::id(),
+            Bind::Tcp(addr),
+            storage.path().join("server.log"),
+        )
+        .write(&runtime_directory)
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let run_id = completed_run(&app, workspace.path()).await;
+        ServedFixture {
+            fixture:  Fixture {
+                state,
+                app,
+                run_id,
+                _workspace: workspace,
+            },
+            _storage: storage,
+        }
+    }
+
+    /// An agent that takes HTTP MCP is given the run's endpoint with a
+    /// read-only token: it lists exactly the two read-only tools, its
+    /// permission request for one is allowed by name, the call reads this
+    /// run, and the same token cannot read another run. The turn says the
+    /// tools are attached, the contract names them, and the token is in no
+    /// session event.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_that_takes_http_mcp_reads_the_run_through_its_read_only_tools() {
+        let agent = ScriptedAcpAgent::new().mcp_capabilities(true, false);
+        let served = served_fixture(agent.settings()).await;
+        let fixture = &served.fixture;
+        let other_run = {
+            let workspace = tempfile::tempdir().unwrap();
+            completed_run(&fixture.app, workspace.path()).await
+        };
+        let run_id = fixture.run_id.to_string();
+        let agent = agent.turn(vec![
+            Step::mcp_list("fabro"),
+            Step::mcp_call("fabro", "fabro_run_get", &json!({ "run_id": run_id })),
+            Step::mcp_call(
+                "fabro",
+                "fabro_run_get",
+                &json!({ "run_id": other_run.to_string() }),
+            ),
+            Step::mcp_call("fabro", "fabro_run_create", &json!({})),
+            Step::chunk("Read it."),
+        ]);
+        // The agent reads its script at each turn: write the one with the turn.
+        let _rewritten = agent.settings();
+        let (session_id, _) = fixture.create_session().await;
+        let events = fixture.turn(session_id, "What is the run doing?").await;
+        assert!(
+            names(&events).contains(&"run.session.turn.succeeded"),
+            "{events:#?}"
+        );
+
+        let attached = notices(&events, "run_tools_attached");
+        assert_eq!(attached.len(), 1, "{events:#?}");
+        assert!(
+            attached[0]["properties"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("over http"),
+            "{}",
+            attached[0]
+        );
+        let new = agent.requests("session/new");
+        let offered = &new[0]["mcpServers"];
+        assert_eq!(offered.as_array().unwrap().len(), 1, "{offered}");
+        assert_eq!(offered[0]["type"], "http");
+        assert_eq!(offered[0]["name"], "fabro");
+        assert!(
+            offered[0]["url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/api/v1/runs/{run_id}/mcp")),
+            "{offered}"
+        );
+        let bearer = offered[0]["headers"][0]["value"].as_str().unwrap();
+        let token = bearer.strip_prefix("Bearer ").unwrap();
+        assert!(
+            !serde_json::to_string(&events).unwrap().contains(token),
+            "the token is in no session event"
+        );
+
+        let results = agent.mcp_results();
+        assert_eq!(results.len(), 4, "{results:#?}");
+        let mut listed: Vec<&str> = results[0]["response"]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        listed.sort_unstable();
+        assert_eq!(listed, ["fabro_run_events", "fabro_run_get"]);
+        let read = &results[1]["response"]["result"];
+        assert_eq!(read["isError"], false, "{read}");
+        assert_eq!(read["structuredContent"]["run_id"], run_id, "{read}");
+        let foreign = &results[2]["response"];
+        assert_eq!(
+            foreign["result"]["isError"], true,
+            "the token reads its own run only: {foreign}"
+        );
+        // A tool outside the set: allowed by kind it is not, so the
+        // permission is rejected and the agent never reaches the server.
+        assert_eq!(results[3]["rejected"], true, "{}", results[3]);
+        let answers = agent.permission_answers();
+        let selected: Vec<&str> = answers
+            .iter()
+            .map(|answer| answer["outcome"]["optionId"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(selected, ["once", "once", "reject"], "{answers:#?}");
+
+        let prompt = &agent.prompts()[0];
+        assert!(prompt.contains("`fabro_run_events`"), "{prompt}");
+        assert!(!prompt.contains("offers no run tools"), "{prompt}");
+    }
+
+    /// `fabro_mcp = "off"` offers the agent nothing and says nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fabro_mcp_off_attaches_nothing_silently() {
+        let agent = ScriptedAcpAgent::new().mcp_capabilities(true, false);
+        let mut settings = agent.settings();
+        settings.fabro_mcp = Some(fabro_types::settings::run::FabroMcpMode::Off);
+        let served = served_fixture(settings).await;
+        let (session_id, _) = served.fixture.create_session().await;
+        let events = served.fixture.turn(session_id, "Hi").await;
+        assert!(notices(&events, "run_tools_attached").is_empty());
+        assert!(notices(&events, "run_tools_unavailable").is_empty());
+        assert_eq!(agent.requests("session/new")[0]["mcpServers"], json!([]));
+        assert!(agent.prompts()[0].contains("offers no run tools"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

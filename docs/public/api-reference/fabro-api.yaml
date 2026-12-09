@@ -16351,6 +16351,16 @@ components:
             agent offers it, such as `plan`: the agent's own read-only mode,
             beside the permission answers Fabro gives. Only
             `[run.agent.acp]` takes it.
+        fabro_mcp:
+          type: string
+          enum: [auto, http, stdio, "off"]
+          description: >-
+            How Fabro offers its run tools to the run's ACP agents over MCP
+            when `[run.agent] fabro_tools` is on: `auto` (the default) picks
+            HTTP when the agent advertises it and its environment reaches
+            the server, else stdio through `fabro mcp start`; `http` and
+            `stdio` force one; `off` offers none. Only `[run.agent.acp]`
+            takes it.
 
     AcpStdioConfig:
       type: object

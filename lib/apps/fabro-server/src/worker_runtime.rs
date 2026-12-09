@@ -48,6 +48,9 @@ pub(crate) struct WorkerLaunchSpec {
     /// The run's MCP token (`mcp:run_tools`) for its ACP agents, when the
     /// run has Fabro's run tools.
     pub(crate) mcp_token:              Option<String>,
+    /// `server.api.url`, beside an MCP token: where a sandboxed agent
+    /// reaches the run's MCP endpoint.
+    pub(crate) mcp_server_url:         Option<String>,
     pub(crate) log_destination:        LogDestination,
     pub(crate) fabro_log:              Option<String>,
     pub(crate) active_config_path:     PathBuf,
@@ -127,6 +130,10 @@ impl LocalWorkerRuntime {
         cmd.env_remove(EnvVars::FABRO_MCP_TOKEN);
         if let Some(token) = spec.mcp_token.as_deref() {
             cmd.env(EnvVars::FABRO_MCP_TOKEN, token);
+        }
+        cmd.env_remove(EnvVars::FABRO_MCP_SERVER_URL);
+        if let Some(url) = &spec.mcp_server_url {
+            cmd.env(EnvVars::FABRO_MCP_SERVER_URL, url);
         }
         if let Some(pem) = spec.github_app_private_key.as_deref() {
             cmd.env(EnvVars::GITHUB_APP_PRIVATE_KEY, pem);

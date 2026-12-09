@@ -102,6 +102,14 @@ fn resolve_exec(exec: Option<&CliExecLayer>, errors: &mut Vec<ResolveError>) -> 
                             .to_string(),
                     });
                 }
+                if acp.fabro_mcp.is_some() {
+                    errors.push(ResolveError::Invalid {
+                        path:   "cli.exec.agent.acp.fabro_mcp".to_string(),
+                        reason: "only `[run.agent.acp]` may set `fabro_mcp`; `fabro exec` has \
+                                 no run tools"
+                            .to_string(),
+                    });
+                }
                 Some(acp.clone())
             }),
         },

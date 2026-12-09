@@ -377,3 +377,84 @@ async fn only_an_mcp_token_for_the_run_reaches_the_endpoint() {
         String::from_utf8_lossy(&bytes)
     );
 }
+
+/// `fabro mcp start --run`'s bridge forwards stdio JSON-RPC to the endpoint
+/// with the run's token: an initialize, then the token's tools and a call,
+/// answered line by line; a notification gets no answer; a token the
+/// endpoint refuses comes back as a JSON-RPC error naming the status.
+#[tokio::test]
+async fn the_stdio_bridge_forwards_to_the_endpoint_with_the_runs_token() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let (state, storage_dir) = isolated_jwt_state();
+    let app = served(&state, &storage_dir).await;
+    let run_id = create_run_with_bearer(&app, &issue_test_user_jwt()).await;
+    let server = state
+        .self_server_target()
+        .expect("the server's own address");
+
+    let exchange = |token: String, messages: Vec<serde_json::Value>| {
+        let server = server.clone();
+        async move {
+            let (mut client, bridge_input) = tokio::io::duplex(64 * 1024);
+            let (bridge_output, from_bridge) = tokio::io::duplex(64 * 1024);
+            let bridge = tokio::spawn(fabro_mcp_server::bridge_io(
+                fabro_mcp_server::BridgeSettings {
+                    server,
+                    run_id: run_id.to_string(),
+                    token,
+                },
+                bridge_input,
+                bridge_output,
+            ));
+            let expected = messages.iter().filter(|m| m.get("id").is_some()).count();
+            for message in &messages {
+                client
+                    .write_all(format!("{message}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut lines = BufReader::new(from_bridge).lines();
+            let mut answers = Vec::new();
+            while answers.len() < expected {
+                let line = lines.next_line().await.unwrap().expect("an answer");
+                answers.push(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+            }
+            drop(client);
+            bridge.await.unwrap().unwrap();
+            answers.sort_by_key(|answer| answer["id"].as_i64());
+            answers
+        }
+    };
+
+    let answers = exchange(mcp_token(&state, &run_id, McpGrant::Inspect), vec![
+        json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" } } }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "fabro_run_get", "arguments": { "run_id": run_id.to_string() } } }),
+    ])
+    .await;
+    assert_eq!(answers.len(), 3, "{answers:#?}");
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "fabro");
+    assert_eq!(tool_names(&answers[1]), vec![
+        "fabro_run_events".to_string(),
+        "fabro_run_get".to_string()
+    ]);
+    assert_eq!(answers[2]["result"]["isError"], false, "{}", answers[2]);
+    assert_eq!(
+        answers[2]["result"]["structuredContent"]["run_id"],
+        run_id.to_string()
+    );
+
+    let refused = exchange("not-a-token".to_string(), vec![json!({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}
+    })])
+    .await;
+    assert_eq!(refused[0]["id"], 7);
+    let message = refused[0]["error"]["message"].as_str().unwrap();
+    assert!(message.contains("401"), "{message}");
+    assert!(!message.contains("not-a-token"), "{message}");
+}

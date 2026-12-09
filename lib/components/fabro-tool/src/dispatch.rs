@@ -28,6 +28,17 @@ use crate::{
     ValidatedRunEvents, ValidatedRunGet, ValidatedSearchRuns, ValidatedWorkflowVersionCreate,
 };
 
+/// The name Fabro's MCP server goes by, wherever an agent is offered it:
+/// the `<server>` an agent puts in the run tools' qualified names
+/// (`mcp__fabro__fabro_run_get`).
+pub const MCP_SERVER_NAME: &str = "fabro";
+
+/// The path of a run's MCP endpoint on the Fabro server.
+#[must_use]
+pub fn run_mcp_path(run_id: &str) -> String {
+    format!("/api/v1/runs/{run_id}/mcp")
+}
+
 /// The read-only run tools: what an Ask Fabro session may call.
 pub const READ_ONLY_TOOL_NAMES: &[&str] = &[FABRO_RUN_EVENTS_TOOL_NAME, FABRO_RUN_GET_TOOL_NAME];
 

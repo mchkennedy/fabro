@@ -101,6 +101,7 @@ fn start_help() {
           --debug                      Enable DEBUG-level logging (default is INFO) [env: FABRO_DEBUG=]
           --server <SERVER>            Fabro server target: http(s) URL or absolute Unix socket path [env: FABRO_SERVER=]
           --no-upgrade-check           Disable automatic upgrade check [env: FABRO_NO_UPGRADE_CHECK=true]
+          --run <RUN_ID>               Bridge to this run's MCP endpoint instead of serving every run tool as the signed-in user: the run's tools, as the run's token in FABRO_MCP_TOKEN allows (how a run offers its tools to an ACP agent over stdio)
           --quiet                      Suppress non-essential output [env: FABRO_QUIET=]
           --verbose                    Enable verbose output [env: FABRO_VERBOSE=]
       -h, --help                       Print help

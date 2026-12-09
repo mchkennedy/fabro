@@ -2475,6 +2475,7 @@ version = "0.442.0-nightly.0"
 dependencies = [
  "anyhow",
  "fabro-client",
+ "fabro-http",
  "fabro-manifest",
  "fabro-tool",
  "fabro-types",
@@ -2545,6 +2546,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "fabro-acp",
  "fabro-api",
  "fabro-auth",
  "fabro-checkpoint",

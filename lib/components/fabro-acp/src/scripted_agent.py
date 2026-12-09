@@ -5,16 +5,19 @@ Usage: python3 scripted_agent.py <record_dir>
 Reads <record_dir>/script.json and speaks the Agent Client Protocol over
 stdio. Records what it saw under <record_dir>: every client message
 (messages.jsonl), each prompt's text (prompts.jsonl), each permission answer
-(permissions.jsonl), its environment (env.json), its working directory
-(cwd.json) and its pid (pid). Sessions persist in sessions.json so a new
+(permissions.jsonl), what each MCP step got back (mcp.jsonl), its
+environment (env.json), its working directory (cwd.json) and its pid (pid). Sessions persist in sessions.json so a new
 process can `session/load` an earlier one. Prompts are numbered across
 processes: turn N of the script answers the N-th prompt ever received.
 """
 
 import json
 import os
+import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 record_dir = sys.argv[1]
 with open(os.path.join(record_dir, "script.json"), encoding="utf-8") as file:
@@ -130,6 +133,79 @@ def prompt_count():
         return 0
 
 
+offered_servers = {}
+
+
+def ask_permission(session, title, kind, call_id):
+    next_request["id"] += 1
+    request_id = "permission-%d" % next_request["id"]
+    send({"jsonrpc": "2.0", "id": request_id, "method": "session/request_permission",
+          "params": {"sessionId": session,
+                     "toolCall": {"toolCallId": call_id, "title": title, "kind": kind},
+                     "options": [
+                         {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                         {"optionId": "always", "name": "Always", "kind": "allow_always"},
+                         {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}})
+    result = await_response(request_id).get("result", {})
+    append("permissions.jsonl", json.dumps(result) + "\n")
+    outcome = result.get("outcome", {})
+    return outcome.get("outcome") == "selected" and outcome.get("optionId") in ("once", "always")
+
+
+def mcp_exchange(session, call):
+    name = call["server"]
+    server = next((s for s in offered_servers.get(session, []) if s.get("name") == name), None)
+    if server is None:
+        return {"server": name, "error": "not offered"}
+    if call.get("ask"):
+        tool = call.get("params", {}).get("name", call["method"])
+        title = "mcp__%s__%s" % (name, tool)
+        if not ask_permission(session, title, call["ask"], "mcp-" + tool):
+            return {"server": name, "rejected": True}
+    request = {"jsonrpc": "2.0", "id": 1, "method": call["method"],
+               "params": call.get("params", {})}
+    transport = server.get("type", "stdio")
+    if transport in ("http", "sse"):
+        headers = {h["name"]: h["value"] for h in server.get("headers", [])}
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json, text/event-stream"
+        http_request = urllib.request.Request(
+            server["url"], data=json.dumps(request).encode(), headers=headers, method="POST")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(http_request, timeout=60) as response:
+                return {"server": name, "transport": transport,
+                        "response": json.loads(response.read().decode() or "null")}
+        except urllib.error.HTTPError as failure:
+            return {"server": name, "transport": transport, "status": failure.code}
+    env = dict(os.environ)
+    env.update({pair["name"]: pair["value"] for pair in server.get("env", [])})
+    process = subprocess.Popen([server["command"]] + server.get("args", []), env=env,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+
+    def exchange(message):
+        process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+        if "id" not in message:
+            return None
+        line = process.stdout.readline()
+        return json.loads(line) if line else None
+
+    exchange({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+              "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                         "clientInfo": {"name": "scripted-agent", "version": "1"}}})
+    exchange({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    response = exchange(request)
+    process.stdin.close()
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+    return {"server": name, "transport": "stdio", "response": response,
+            "stderr": process.stderr.read() if response is None else ""}
+
+
 def run_turn(message, session, history):
     cancelled["flag"] = False
     blocks = message.get("params", {}).get("prompt", [])
@@ -205,6 +281,8 @@ def run_turn(message, session, history):
             stop = step["stop"]
         elif "usage" in step:
             usage = step["usage"]
+        elif "mcp" in step:
+            append("mcp.jsonl", json.dumps(mcp_exchange(session, step["mcp"])) + "\n")
         if cancelled["flag"] and stop != "cancelled":
             stop = "cancelled"
             break
@@ -244,11 +322,13 @@ while True:
         if method == "session/new":
             session = "sess-%d" % (len(sessions) + 1)
             sessions[session] = []
+            offered_servers[session] = message.get("params", {}).get("mcpServers", [])
             save_sessions(sessions)
             result["sessionId"] = session
             respond(message, result)
         else:
             session = message.get("params", {}).get("sessionId")
+            offered_servers[session] = message.get("params", {}).get("mcpServers", [])
             if not script.get("load_session") or session not in sessions:
                 error(message, -32002, "session not found")
                 continue

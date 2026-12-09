@@ -319,6 +319,14 @@ pub(super) async fn run(
             ))
         );
     }
+    for (name, transport) in session.offered_mcp_servers() {
+        eprintln!(
+            "{}",
+            styles.dim.apply_to(format!(
+                "[mcp] {name}: offered to the agent over {transport}"
+            ))
+        );
+    }
     if json_output {
         println!(
             "{}",
@@ -662,6 +670,7 @@ mod tests {
             kind,
             raw_input: None,
             options: Vec::new(),
+            meta: None,
         };
         assert_eq!(
             policy.decide(&request(ToolKind::Read)).await,

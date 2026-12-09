@@ -64,7 +64,12 @@
 //! settings enable them (`[run.agent] fabro_tools`) and the worker token
 //! carries the `agent:run_tools` scope the server issues for such a run,
 //! the same gate the legacy worker applies; they bind to the worker's
-//! client and the run id, as the legacy worker binds them.
+//! client and the run id, as the legacy worker binds them. Under the same
+//! gate, with the run's MCP token, the run's ACP agents are offered the
+//! tools over MCP (`fabro_petri::run_mcp`): the run's endpoint on the
+//! worker's own server target, or on `server.api.url` (handed over in
+//! `FABRO_MCP_SERVER_URL`) for a sandbox, as `[run.agent.acp] fabro_mcp`
+//! says.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -85,6 +90,7 @@ use fabro_petri::interview::{Approval, FabroInterviewer};
 use fabro_petri::petri::OwnerId;
 use fabro_petri::platform_records::{HttpPlatformRecords, PlatformRecords};
 use fabro_petri::providers::{DaytonaCredentials, SandboxProviderConfig};
+use fabro_petri::run_mcp::{LocalServer, RunMcp, ServerAddress};
 use fabro_petri::runtime::{self, RuntimeSpec};
 use fabro_petri::secrets::VaultSecrets;
 use fabro_petri::source::RunSource;
@@ -180,6 +186,7 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
     let vault = runner::load_worker_vault(worker.storage_dir).await?;
     let secrets = VaultSecrets::from_vault(&*vault.read().await);
     let run_tools = run_tool_services(&worker);
+    let run_mcp = run_tools.as_ref().and_then(|_| run_mcp(&worker));
     let catalog =
         command_context::load_cli_catalog().context("failed to build worker LLM catalog")?;
     let mut runtime = runtime_spec(
@@ -188,6 +195,7 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
         &worker.run_state,
         worker.fabro_home.clone(),
         run_tools,
+        run_mcp,
     )
     .await?;
     let client = worker.client.clone_for_reuse();
@@ -653,6 +661,43 @@ fn run_tool_services(worker: &PetriWorker<'_>) -> Option<FabroRunToolServices> {
     services
 }
 
+/// Fabro's run tools for the run's ACP agents, over MCP: offered when the
+/// run tools are (the caller checks) and the server gave the worker the
+/// run's MCP token.
+fn run_mcp(worker: &PetriWorker<'_>) -> Option<RunMcp> {
+    let token = worker.mcp_token?;
+    let local = if let Some(url) = worker.target.as_http_url() {
+        LocalServer::Http(url.to_owned())
+    } else {
+        LocalServer::UnixSocket(worker.target.as_unix_socket_path()?.to_path_buf())
+    };
+    let mode = worker
+        .run_state
+        .spec
+        .settings
+        .run
+        .agent
+        .acp
+        .as_ref()
+        .and_then(|acp| acp.fabro_mcp)
+        .unwrap_or_default();
+    let public_url =
+        crate::process_env_var(EnvVars::FABRO_MCP_SERVER_URL).filter(|url| !url.is_empty());
+    info!(
+        run_id = %worker.run_id,
+        mode = %mode,
+        public_url = public_url.is_some(),
+        "Fabro's run tools are offered to this run's ACP agents over MCP"
+    );
+    Some(RunMcp {
+        run_id: worker.run_id,
+        token: token.to_owned(),
+        mode,
+        address: ServerAddress { local, public_url },
+        fabro: std::env::current_exe().ok(),
+    })
+}
+
 /// The runtime the worker hands Petri: no settings layer (nothing lowers
 /// at execution), the model client over the worker's catalog and vault for
 /// the providers whose credentials resolve, the run's mode, the Fabro
@@ -663,6 +708,7 @@ async fn runtime_spec(
     run_state: &RunProjection,
     fabro_home: Option<PathBuf>,
     run_tools: Option<FabroRunToolServices>,
+    run_mcp: Option<RunMcp>,
 ) -> Result<RuntimeSpec> {
     let credentials: Arc<dyn CredentialProvider> =
         Arc::new(VaultCredentialSource::new(Arc::clone(vault)));
@@ -692,5 +738,6 @@ async fn runtime_spec(
         dry_run: run_state.spec.settings.run.execution.mode == RunMode::DryRun,
         fabro_home,
         run_tools,
+        run_mcp,
     })
 }

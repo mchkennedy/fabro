@@ -1,18 +1,21 @@
 use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result};
+use fabro_static::EnvVars;
 
 use crate::args::{
-    McpAgent, McpCommand, McpConfigArgs, McpInitArgs, McpNamespace, ServerConnectionArgs,
+    McpAgent, McpCommand, McpConfigArgs, McpInitArgs, McpNamespace, McpStartArgs,
+    ServerConnectionArgs,
 };
 use crate::command_context::CommandContext;
 use crate::server_client;
 
 pub(crate) async fn dispatch(ns: McpNamespace, base_ctx: &CommandContext) -> Result<()> {
     match ns.command {
-        McpCommand::Start(args) => {
-            fabro_mcp_server::start(server_settings(base_ctx, &args.connection)?).await
-        }
+        McpCommand::Start(args) => match &args.run {
+            Some(run_id) => fabro_mcp_server::bridge(bridge_settings(&args, run_id)?).await,
+            None => fabro_mcp_server::start(server_settings(base_ctx, &args.connection)?).await,
+        },
         McpCommand::Config(args) => {
             let json = fabro_mcp_server::config_json(&config_settings(&args))?;
             let _ = write!(base_ctx.printer().stdout_important(), "{json}");
@@ -51,6 +54,26 @@ fn server_settings(
         future
     });
     Ok(fabro_mcp_server::FabroMcpServerSettings { client_factory })
+}
+
+/// The run bridge: the server `--server` names and the run's MCP token from
+/// `FABRO_MCP_TOKEN`; the user's own settings and credentials play no part.
+fn bridge_settings(args: &McpStartArgs, run_id: &str) -> Result<fabro_mcp_server::BridgeSettings> {
+    let token = crate::process_env_var(EnvVars::FABRO_MCP_TOKEN)
+        .filter(|token| !token.is_empty())
+        .context("`fabro mcp start --run` needs the run's MCP token in FABRO_MCP_TOKEN")?;
+    let server = args
+        .connection
+        .target
+        .server
+        .as_deref()
+        .context("`fabro mcp start --run` needs `--server`")?
+        .parse()?;
+    Ok(fabro_mcp_server::BridgeSettings {
+        server,
+        run_id: run_id.to_owned(),
+        token,
+    })
 }
 
 fn init_settings(args: &McpInitArgs) -> Result<fabro_mcp_server::McpInitSettings> {

@@ -54,6 +54,18 @@ pub enum Step {
     Stop(String),
     /// Report this usage on the prompt response.
     Usage(Value),
+    /// Act as an MCP client of the server named `server` that `session/new`
+    /// offered: send `method` with `params` to it (over HTTP, or by starting
+    /// a stdio one and initializing it first) and record the answer
+    /// ([`ScriptedAcpAgent::mcp_results`]). With `ask`, first ask
+    /// permission for the call as `mcp__<server>__<tool>` with that kind, and
+    /// record `rejected` instead when the client says no.
+    Mcp {
+        server: String,
+        method: String,
+        params: Value,
+        ask:    Option<String>,
+    },
 }
 
 impl Step {
@@ -85,6 +97,29 @@ impl Step {
         }
     }
 
+    /// List the tools of the offered MCP server `server`.
+    #[must_use]
+    pub fn mcp_list(server: &str) -> Self {
+        Self::Mcp {
+            server: server.to_string(),
+            method: "tools/list".to_string(),
+            params: json!({}),
+            ask:    None,
+        }
+    }
+
+    /// Call `tool` on the offered MCP server `server`, asking permission
+    /// first with the kind `other`, as an agent asks about an MCP tool.
+    #[must_use]
+    pub fn mcp_call(server: &str, tool: &str, arguments: &Value) -> Self {
+        Self::Mcp {
+            server: server.to_string(),
+            method: "tools/call".to_string(),
+            params: json!({ "name": tool, "arguments": arguments }),
+            ask:    Some("other".to_string()),
+        }
+    }
+
     fn to_wire(&self) -> Value {
         match self {
             Self::Chunk(text) => json!({ "chunk": text }),
@@ -112,6 +147,14 @@ impl Step {
             Self::Hang => json!({ "hang": true }),
             Self::Stop(reason) => json!({ "stop": reason }),
             Self::Usage(usage) => json!({ "usage": usage }),
+            Self::Mcp {
+                server,
+                method,
+                params,
+                ask,
+            } => json!({ "mcp": {
+                "server": server, "method": method, "params": params, "ask": ask,
+            } }),
         }
     }
 }
@@ -349,6 +392,15 @@ impl ScriptedAcpAgent {
     #[must_use]
     pub fn call_answers(&self) -> Vec<Value> {
         self.lines("calls.jsonl")
+    }
+
+    /// What each [`Step::Mcp`] got back, in order: `{ server, transport,
+    /// response }` with the server's JSON-RPC answer (or `status` for an HTTP
+    /// failure), `{ server, rejected: true }`, or `{ server, error }` when
+    /// the server was not offered.
+    #[must_use]
+    pub fn mcp_results(&self) -> Vec<Value> {
+        self.lines("mcp.jsonl")
     }
 
     /// The params of every client message with `method`, in order.

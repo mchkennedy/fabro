@@ -28,7 +28,8 @@ pub use create::{
     create_runs, create_runs_text, create_runs_with_options,
 };
 pub use dispatch::{
-    CallError, CallPolicy, PreparedCall, READ_ONLY_TOOL_NAMES, ToolOutput, ToolSet, call_tool,
+    CallError, CallPolicy, MCP_SERVER_NAME, PreparedCall, READ_ONLY_TOOL_NAMES, ToolOutput,
+    ToolSet, call_tool, run_mcp_path,
 };
 pub use events::{
     FabroRunEventsParams, RunEventResult, RunEventsAction, RunEventsResult, ValidatedRunEvents,

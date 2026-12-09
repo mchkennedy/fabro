@@ -115,6 +115,9 @@ pub(crate) struct AcpSessionRuntime {
     /// the first turn of this process's session, unless the agent loaded
     /// a conversation that already holds it.
     pub(crate) briefed:           bool,
+    /// Whether Fabro's read-only run tools were attached to the agent, for
+    /// the contract's wording.
+    pub(crate) run_tools:         bool,
     /// Notices the next turn reports (how the session was opened).
     pub(crate) pending_notices:   Vec<(SessionNoticeCode, String)>,
     /// An earlier conversation the agent does not remember, given to it on

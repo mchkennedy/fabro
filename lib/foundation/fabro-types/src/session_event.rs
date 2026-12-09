@@ -361,4 +361,8 @@ pub enum SessionNoticeCode {
     /// The agent could not resume the session, so it was restarted with a
     /// transcript of the conversation so far.
     ConversationReplayed,
+    /// Fabro's run tools were attached to the agent as an MCP server.
+    RunToolsAttached,
+    /// Fabro's run tools could not be attached to the agent, and why.
+    RunToolsUnavailable,
 }

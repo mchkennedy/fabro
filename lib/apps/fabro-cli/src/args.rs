@@ -190,6 +190,12 @@ pub(crate) enum McpCommand {
 pub(crate) struct McpStartArgs {
     #[command(flatten)]
     pub(crate) connection: ServerConnectionArgs,
+    /// Bridge to this run's MCP endpoint instead of serving every run tool
+    /// as the signed-in user: the run's tools, as the run's token in
+    /// FABRO_MCP_TOKEN allows (how a run offers its tools to an ACP agent
+    /// over stdio)
+    #[arg(long, value_name = "RUN_ID")]
+    pub(crate) run:        Option<String>,
 }
 
 #[derive(Args, Debug, Clone)]

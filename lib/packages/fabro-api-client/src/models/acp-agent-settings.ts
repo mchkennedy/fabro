@@ -27,4 +27,17 @@ export interface AcpAgentSettings {
      * A session mode Ask Fabro selects (`session/set_mode`) when the agent offers it, such as `plan`: the agent\'s own read-only mode, beside the permission answers Fabro gives. Only `[run.agent.acp]` takes it.
      */
     'read_only_mode'?: string;
+    /**
+     * How Fabro offers its run tools to the run\'s ACP agents over MCP when `[run.agent] fabro_tools` is on: `auto` (the default) picks HTTP when the agent advertises it and its environment reaches the server, else stdio through `fabro mcp start`; `http` and `stdio` force one; `off` offers none. Only `[run.agent.acp]` takes it.
+     */
+    'fabro_mcp'?: AcpAgentSettingsFabroMcpEnum;
 }
+
+export const AcpAgentSettingsFabroMcpEnum = {
+    AUTO: 'auto',
+    HTTP: 'http',
+    STDIO: 'stdio',
+    OFF: 'off'
+} as const;
+
+export type AcpAgentSettingsFabroMcpEnum = typeof AcpAgentSettingsFabroMcpEnum[keyof typeof AcpAgentSettingsFabroMcpEnum];

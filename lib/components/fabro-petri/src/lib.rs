@@ -82,6 +82,7 @@ pub mod providers;
 pub mod prune;
 pub mod recovery;
 pub mod run_graph;
+pub mod run_mcp;
 pub mod run_store;
 pub mod runtime;
 pub mod secrets;

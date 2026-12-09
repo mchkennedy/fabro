@@ -9,7 +9,9 @@
 //! ones, or the simulated registry for a dry run), the model client as the
 //! `PebbleClient` capability so Petri's admission pass pins every LLM node's
 //! route, the Fabro home for the skills step, and, at execution, Fabro's run
-//! tools as the `HostTools` capability when the run enables them. Nothing
+//! tools as the `HostTools` capability when the run enables them (and as the
+//! `HostMcpServers` capability, for ACP agents, when the run has an MCP
+//! token). Nothing
 //! here knows about a run's record: the store and the run options are added
 //! by the caller.
 
@@ -30,9 +32,10 @@ use petri_runtime::steps::Capabilities;
 use petri_runtime::{AdmissionPass, AdmissionProblem, Runtime};
 use tracing::debug;
 
-use crate::host_tools;
 use crate::providers::{self, SandboxProviderConfig};
+use crate::run_mcp::RunMcp;
 use crate::stage_credentials::StageCredentials;
+use crate::{host_tools, run_mcp};
 
 /// What every Petri runtime Fabro builds is configured with.
 #[derive(Clone, Default)]
@@ -67,6 +70,11 @@ pub struct RuntimeSpec {
     /// token's `agent:run_tools` scope); `None` gives the sessions Pebble's
     /// tools alone. See [`crate::host_tools`].
     pub run_tools:         Option<FabroRunToolServices>,
+    /// Fabro's run tools for every ACP agent node of the run, offered over
+    /// MCP, under the same gate as [`Self::run_tools`] plus the run's MCP
+    /// token; `None` offers ACP agents the configured MCP servers alone. See
+    /// [`crate::run_mcp`].
+    pub run_mcp:           Option<RunMcp>,
 }
 
 impl RuntimeSpec {
@@ -93,6 +101,9 @@ impl RuntimeSpec {
         }
         if let Some(services) = &self.run_tools {
             runtime = runtime.capability(host_tools::capability(services.clone()));
+        }
+        if let Some(run) = &self.run_mcp {
+            runtime = runtime.capability(run_mcp::capability(run.clone()));
         }
         if self.dry_run {
             runtime = runtime.admission(LocalDryRun);

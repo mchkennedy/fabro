@@ -1345,6 +1345,42 @@ pub struct AcpAgentSettings {
     /// read-only mode, beside the permission answers Fabro gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only_mode: Option<String>,
+    /// How Fabro offers its run tools to the run's ACP agents over MCP,
+    /// when `[run.agent] fabro_tools` is on. Absent means `auto`. Only
+    /// `[run.agent.acp]` takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fabro_mcp:      Option<FabroMcpMode>,
+}
+
+/// How Fabro offers its run tools to an ACP agent (`[run.agent.acp]
+/// fabro_mcp`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum FabroMcpMode {
+    /// HTTP when the agent advertises HTTP MCP and the agent's environment
+    /// reaches the server; else stdio through `fabro mcp start` when a
+    /// `fabro` binary is there; else not offered, with a notice.
+    #[default]
+    Auto,
+    /// HTTP only.
+    Http,
+    /// Stdio through `fabro mcp start` only.
+    Stdio,
+    /// Never offered.
+    Off,
 }
 
 /// An ACP agent as a stdio server: the program, its arguments and its

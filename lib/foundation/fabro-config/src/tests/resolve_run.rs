@@ -1,6 +1,6 @@
 use fabro_types::settings::InterpString;
 use fabro_types::settings::run::{
-    ApprovalMode, EnvironmentNetworkMode, HookType, RunGoal, RunMode,
+    ApprovalMode, EnvironmentNetworkMode, FabroMcpMode, HookType, RunGoal, RunMode,
 };
 use fabro_types::{AgentBackend, SandboxProviderKind};
 
@@ -2120,6 +2120,46 @@ fn run_agent_acp_and_hook_backends_are_validated() {
             .parse::<SettingsLayer>()
             .is_err(),
         "an unknown backend does not parse"
+    );
+}
+
+#[test]
+fn run_agent_acp_fabro_mcp_resolves_only_on_the_run_agent() {
+    for (value, mode) in [
+        ("auto", FabroMcpMode::Auto),
+        ("http", FabroMcpMode::Http),
+        ("stdio", FabroMcpMode::Stdio),
+        ("off", FabroMcpMode::Off),
+    ] {
+        let settings = workflow_settings_from_toml(&format!(
+            "_version = 1\n[run.agent]\nbackend = \"acp\"\nfabro_tools = true\n[run.agent.acp]\ncommand = \"agent\"\nfabro_mcp = \"{value}\"\n"
+        ))
+        .expect("fabro_mcp on [run.agent.acp] should resolve")
+        .run;
+        assert_eq!(
+            settings.agent.acp.as_ref().and_then(|acp| acp.fabro_mcp),
+            Some(mode)
+        );
+    }
+    assert!(
+        "_version = 1\n[run.agent.acp]\ncommand = \"a\"\nfabro_mcp = \"always\"\n"
+            .parse::<SettingsLayer>()
+            .is_err(),
+        "an unknown mode does not parse"
+    );
+    let error = workflow_settings_from_toml(
+        "_version = 1\n[[run.hooks]]\nevent = \"stage_start\"\nprompt = \"ok?\"\nacp = { command = \"a\", fabro_mcp = \"http\" }\n",
+    )
+    .expect_err("fabro_mcp on a hook should not resolve");
+    let crate::Error::Resolve { errors, .. } = error else {
+        panic!("expected resolve errors");
+    };
+    assert!(
+        errors.iter().any(|error| matches!(
+            error,
+            crate::ResolveError::Invalid { path, .. } if path == "run.hooks[0].acp.fabro_mcp"
+        )),
+        "{errors:?}"
     );
 }
 

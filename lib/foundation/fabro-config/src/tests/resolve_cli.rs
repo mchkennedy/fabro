@@ -208,6 +208,7 @@ fn cli_exec_agent_backend_and_acp_resolve_and_are_validated() {
     for source in [
         "[cli.exec.agent.acp]\ncommand = \"'unbalanced\"\n",
         "[cli.exec.agent.acp]\ncommand = \"a\"\nread_only_mode = \"plan\"\n",
+        "[cli.exec.agent.acp]\ncommand = \"a\"\nfabro_mcp = \"http\"\n",
     ] {
         assert!(
             UserSettingsBuilder::from_toml(&format!("_version = 1\n{source}")).is_err(),

@@ -112,6 +112,9 @@ pub struct PermissionRequest {
     pub kind:         ToolKind,
     pub raw_input:    Option<Value>,
     pub options:      Vec<PermissionOption>,
+    /// The tool call's `_meta`, where an agent may name the tool it is
+    /// about to call (Claude Code's adapter puts `toolName` there).
+    pub meta:         Option<Value>,
 }
 
 impl PermissionRequest {
@@ -144,7 +147,32 @@ impl PermissionRequest {
             kind: ToolKind::from_wire(call.get("kind").and_then(Value::as_str)),
             raw_input: call.get("rawInput").cloned(),
             options,
+            meta: call.get("_meta").cloned(),
         }
+    }
+
+    /// The MCP tool the request is for, as the qualified name
+    /// `mcp__<server>__<tool>` the agent gave it: the call's title when it is
+    /// one, else a `toolName` that is one anywhere in its `_meta`. `None` when
+    /// the request names no MCP tool that way (an agent that titles its MCP
+    /// calls some other way).
+    #[must_use]
+    pub fn mcp_tool_name(&self) -> Option<&str> {
+        fn in_meta(value: &Value) -> Option<&str> {
+            match value {
+                Value::Object(map) => map
+                    .get("toolName")
+                    .and_then(Value::as_str)
+                    .filter(|name| name.starts_with(MCP_TOOL_PREFIX))
+                    .or_else(|| map.values().find_map(in_meta)),
+                Value::Array(items) => items.iter().find_map(in_meta),
+                _ => None,
+            }
+        }
+        self.title
+            .as_deref()
+            .filter(|title| title.starts_with(MCP_TOOL_PREFIX))
+            .or_else(|| self.meta.as_ref().and_then(in_meta))
     }
 
     /// The option `decision` selects, `None` when the agent offered none
@@ -199,27 +227,72 @@ impl PermissionPolicy for RejectAll {
 /// Allows, once, the tool kinds it names and rejects the rest.
 #[derive(Clone, Debug)]
 pub struct AllowKinds {
-    allowed: Vec<ToolKind>,
+    allowed:   Vec<ToolKind>,
+    /// MCP tools allowed by name, as `mcp__<server>__<tool>`.
+    mcp_tools: Vec<String>,
 }
+
+/// The prefix of an MCP tool's qualified name.
+const MCP_TOOL_PREFIX: &str = "mcp__";
+
+/// The kinds an allowed MCP tool may not carry: a request that names one of
+/// them is about a change, whatever tool it names.
+const CHANGING_KINDS: [ToolKind; 4] = [
+    ToolKind::Edit,
+    ToolKind::Delete,
+    ToolKind::Move,
+    ToolKind::Execute,
+];
 
 impl AllowKinds {
     #[must_use]
     pub fn new(allowed: impl IntoIterator<Item = ToolKind>) -> Self {
         Self {
-            allowed: allowed.into_iter().collect(),
+            allowed:   allowed.into_iter().collect(),
+            mcp_tools: Vec::new(),
         }
+    }
+
+    /// Also allow `tools` of the MCP server named `server`, recognised by
+    /// the qualified name `mcp__<server>__<tool>` the request carries
+    /// ([`PermissionRequest::mcp_tool_name`]) and a kind that is not a
+    /// change. Best effort: an agent that names its MCP calls some other way
+    /// is not recognised, and its request is decided by kind alone.
+    #[must_use]
+    pub fn with_mcp_tools<'a>(
+        mut self,
+        server: &str,
+        tools: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        self.mcp_tools.extend(
+            tools
+                .into_iter()
+                .map(|tool| format!("{MCP_TOOL_PREFIX}{server}__{tool}")),
+        );
+        self
     }
 
     #[must_use]
     pub fn allows(&self, kind: ToolKind) -> bool {
         self.allowed.contains(&kind)
     }
+
+    /// Whether `request` is allowed: by its kind, or as one of the allowed
+    /// MCP tools.
+    #[must_use]
+    pub fn allows_request(&self, request: &PermissionRequest) -> bool {
+        self.allows(request.kind)
+            || (!CHANGING_KINDS.contains(&request.kind)
+                && request
+                    .mcp_tool_name()
+                    .is_some_and(|name| self.mcp_tools.iter().any(|tool| tool == name)))
+    }
 }
 
 #[async_trait]
 impl PermissionPolicy for AllowKinds {
     async fn decide(&self, request: &PermissionRequest) -> PermissionDecision {
-        if self.allows(request.kind) {
+        if self.allows_request(request) {
             PermissionDecision::AllowOnce
         } else {
             PermissionDecision::Reject
@@ -372,7 +445,9 @@ pub enum AcpEvent {
 }
 
 /// An MCP server the agent should connect to, in ACP's `mcpServers` shape.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Its `Debug` names it and its transport only: `env` and `headers` may
+/// carry tokens.
+#[derive(Clone, PartialEq, Eq)]
 pub enum McpServer {
     Stdio {
         name:    String,
@@ -400,6 +475,16 @@ impl McpServer {
         }
     }
 
+    /// The transport's name: `stdio`, `http` or `sse`.
+    #[must_use]
+    pub fn transport(&self) -> &'static str {
+        match self {
+            Self::Stdio { .. } => "stdio",
+            Self::Http { .. } => "http",
+            Self::Sse { .. } => "sse",
+        }
+    }
+
     fn to_wire(&self) -> Value {
         let pairs = |pairs: &[(String, String)]| {
             pairs
@@ -421,6 +506,15 @@ impl McpServer {
                 json!({ "type": "sse", "name": name, "url": url, "headers": pairs(headers) })
             }
         }
+    }
+}
+
+impl fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpServer")
+            .field("name", &self.name())
+            .field("transport", &self.transport())
+            .finish_non_exhaustive()
     }
 }
 
@@ -508,6 +602,9 @@ pub enum SessionOrigin {
 /// What [`AcpSession::start`] needs besides the agent.
 pub struct SessionConfig {
     pub mcp_servers:       Vec<McpServer>,
+    /// Stdio servers offered in place of the HTTP or SSE server of the same
+    /// name when the agent does not take that transport.
+    pub mcp_fallbacks:     Vec<McpServer>,
     pub permissions:       Arc<dyn PermissionPolicy>,
     /// A session id from an earlier process to `session/load`.
     pub resume:            Option<String>,
@@ -520,6 +617,7 @@ impl SessionConfig {
     pub fn new(permissions: Arc<dyn PermissionPolicy>) -> Self {
         Self {
             mcp_servers: Vec::new(),
+            mcp_fallbacks: Vec::new(),
             permissions,
             resume: None,
             handshake_timeout: Duration::from_mins(1),
@@ -531,6 +629,7 @@ impl fmt::Debug for SessionConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionConfig")
             .field("mcp_servers", &self.mcp_servers.len())
+            .field("mcp_fallbacks", &self.mcp_fallbacks.len())
             .field("resume", &self.resume)
             .field("handshake_timeout", &self.handshake_timeout)
             .finish_non_exhaustive()
@@ -831,6 +930,7 @@ pub struct AcpSession {
     /// The MCP servers the agent was not given: HTTP or SSE servers it does
     /// not say it takes.
     dropped_mcp_servers: Vec<String>,
+    offered_mcp_servers: Vec<(String, &'static str)>,
 }
 
 impl fmt::Debug for AcpSession {
@@ -877,6 +977,7 @@ impl AcpSession {
             origin: SessionOrigin::New,
             stopped: false,
             dropped_mcp_servers: Vec::new(),
+            offered_mcp_servers: Vec::new(),
         };
         let cwd = transport.cwd();
         let timeout = config.handshake_timeout;
@@ -919,16 +1020,30 @@ impl AcpSession {
             .await?;
         self.info = AgentInfo::from_initialize(&initialized);
         // Stdio servers every agent takes; HTTP and SSE only an agent that
-        // says it does.
-        let (offered, dropped): (Vec<&McpServer>, Vec<&McpServer>) =
-            config.mcp_servers.iter().partition(|server| match server {
+        // says it does, else the stdio fallback of the same name.
+        let mut offered = Vec::new();
+        for server in &config.mcp_servers {
+            let takes = match server {
                 McpServer::Stdio { .. } => true,
                 McpServer::Http { .. } => self.info.mcp_http,
                 McpServer::Sse { .. } => self.info.mcp_sse,
-            });
-        self.dropped_mcp_servers = dropped
+            };
+            let fallback = || {
+                config.mcp_fallbacks.iter().find(|fallback| {
+                    fallback.name() == server.name() && matches!(fallback, McpServer::Stdio { .. })
+                })
+            };
+            if takes {
+                offered.push(server);
+            } else if let Some(fallback) = fallback() {
+                offered.push(fallback);
+            } else {
+                self.dropped_mcp_servers.push(server.name().to_string());
+            }
+        }
+        self.offered_mcp_servers = offered
             .iter()
-            .map(|server| server.name().to_string())
+            .map(|server| (server.name().to_string(), server.transport()))
             .collect();
         let mcp_servers: Vec<Value> = offered.into_iter().map(McpServer::to_wire).collect();
         if let Some(stored) = &config.resume {
@@ -1023,6 +1138,13 @@ impl AcpSession {
     #[must_use]
     pub fn dropped_mcp_servers(&self) -> &[String] {
         &self.dropped_mcp_servers
+    }
+
+    /// The MCP servers the agent was given, by name and transport (`stdio`,
+    /// `http`, `sse`): a fallback in place of the server it replaced.
+    #[must_use]
+    pub fn offered_mcp_servers(&self) -> &[(String, &'static str)] {
+        &self.offered_mcp_servers
     }
 
     /// Whether the agent process is still there to talk to.

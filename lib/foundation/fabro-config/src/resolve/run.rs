@@ -646,6 +646,13 @@ fn resolve_hook(hook: &HookEntry, index: usize, errors: &mut Vec<ResolveError>) 
                     .to_string(),
             });
         }
+        if acp.fabro_mcp.is_some() {
+            errors.push(ResolveError::Invalid {
+                path:   format!("run.hooks[{index}].acp.fabro_mcp"),
+                reason: "only `[run.agent.acp]` may set `fabro_mcp`; hooks get no run tools"
+                    .to_string(),
+            });
+        }
     }
 
     let hook_type = resolve_hook_type(hook);

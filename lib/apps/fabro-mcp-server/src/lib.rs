@@ -1,3 +1,4 @@
+mod bridge;
 mod config;
 mod executable_monitor;
 mod http;
@@ -9,6 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::Result;
+pub use bridge::{BridgeSettings, bridge, bridge_io};
 pub use config::{config_json, init_agent};
 use fabro_client::Client;
 use fabro_tool::{FabroToolBackend, ToolError};
@@ -17,7 +19,7 @@ pub use server::{FabroToolServer, start};
 
 /// The name this MCP server reports over the wire. It is also the default
 /// `mcpServers` key that `fabro mcp config` and `fabro mcp init` register.
-pub const SERVER_NAME: &str = "fabro";
+pub const SERVER_NAME: &str = fabro_tool::MCP_SERVER_NAME;
 
 pub type FabroClientFuture = Pin<Box<dyn Future<Output = Result<Client>> + Send>>;
 
