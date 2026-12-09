@@ -84,8 +84,27 @@ impl_combine_or_option!(
     WebhookStrategy,
     LogFilter,
     AgentBackend,
-    AcpAgentSettings,
 );
+
+/// `[run.agent.acp]` merges by field, except that the agent (`command` or
+/// `config`) is one unit: a layer that names an agent replaces the agent of
+/// the layers below it, and a layer that names none keeps theirs, so a
+/// project or workflow can set `read_only_mode` or `fabro_mcp` alone.
+impl Combine for AcpAgentSettings {
+    fn combine(self, other: Self) -> Self {
+        let (command, config) = if self.names_agent() {
+            (self.command, self.config)
+        } else {
+            (other.command, other.config)
+        };
+        Self {
+            command,
+            config,
+            read_only_mode: self.read_only_mode.or(other.read_only_mode),
+            fabro_mcp: self.fabro_mcp.or(other.fabro_mcp),
+        }
+    }
+}
 
 impl Combine for Option<Vec<String>> {
     fn combine(self, other: Self) -> Self {

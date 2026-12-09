@@ -376,7 +376,12 @@ fn resolve_agent(
     };
 
     if let Some(acp) = &agent.acp {
-        validate_acp_agent(acp, "run.agent.acp", errors);
+        // A table that names no agent only sets `read_only_mode` or
+        // `fabro_mcp`; the run then has no agent of its own, and each node
+        // on ACP names one.
+        if acp.names_agent() {
+            validate_acp_agent(acp, "run.agent.acp", errors);
+        }
         if acp
             .read_only_mode
             .as_deref()

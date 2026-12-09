@@ -1321,7 +1321,9 @@ impl RunAgentSettings {
     /// gives Ask Fabro no agent to start).
     #[must_use]
     pub fn ask_fabro_backend(&self) -> AgentBackend {
-        if self.backend == Some(AgentBackend::Acp) && self.acp.is_some() {
+        if self.backend == Some(AgentBackend::Acp)
+            && self.acp.as_ref().is_some_and(AcpAgentSettings::names_agent)
+        {
             AgentBackend::Acp
         } else {
             AgentBackend::Api
@@ -1329,8 +1331,10 @@ impl RunAgentSettings {
     }
 }
 
-/// An ACP agent: one command line, or a stdio server config. Exactly one of
-/// the two is set; the settings resolver refuses anything else.
+/// An ACP agent: one command line, or a stdio server config. At most one of
+/// the two is set, and the settings resolver refuses anything else; only
+/// `[run.agent.acp]` may set neither, to set `read_only_mode` or
+/// `fabro_mcp` alone (see [`Self::names_agent`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcpAgentSettings {
@@ -1345,11 +1349,23 @@ pub struct AcpAgentSettings {
     /// read-only mode, beside the permission answers Fabro gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only_mode: Option<String>,
-    /// How Fabro offers its run tools to the run's ACP agents over MCP,
-    /// when `[run.agent] fabro_tools` is on. Absent means `auto`. Only
-    /// `[run.agent.acp]` takes it.
+    /// How Fabro offers its tools to the run's ACP agents over MCP: the run
+    /// tools to a stage's agent when `[run.agent] fabro_tools` is on, and the
+    /// read-only run tools to Ask Fabro's agent whatever `fabro_tools` says
+    /// (`off` turns both off). Absent means `auto`. Only `[run.agent.acp]`
+    /// takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fabro_mcp:      Option<FabroMcpMode>,
+}
+
+impl AcpAgentSettings {
+    /// Whether the table names an agent (`command` or `config`), rather than
+    /// only setting `read_only_mode` or `fabro_mcp` for the agent another
+    /// layer names.
+    #[must_use]
+    pub fn names_agent(&self) -> bool {
+        self.command.is_some() || self.config.is_some()
+    }
 }
 
 /// How Fabro offers its run tools to an ACP agent (`[run.agent.acp]

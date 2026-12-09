@@ -18,7 +18,7 @@
 import type { AcpStdioConfig } from './acp-stdio-config';
 
 /**
- * An ACP agent: a shell-quoted command line, or a stdio server config. Exactly one of the two is set.
+ * An ACP agent: a shell-quoted command line, or a stdio server config. At most one of the two is set; `[run.agent.acp]` may set neither, to set `read_only_mode` or `fabro_mcp` alone, and the run then has no agent of its own.
  */
 export interface AcpAgentSettings {
     'command'?: string;
@@ -28,7 +28,7 @@ export interface AcpAgentSettings {
      */
     'read_only_mode'?: string;
     /**
-     * How Fabro offers its run tools to the run\'s ACP agents over MCP when `[run.agent] fabro_tools` is on: `auto` (the default) picks HTTP when the agent advertises it and its environment reaches the server, else stdio through `fabro mcp start`; `http` and `stdio` force one; `off` offers none. Only `[run.agent.acp]` takes it.
+     * How Fabro offers its tools to the run\'s ACP agents over MCP: the run tools to a stage\'s agent when `[run.agent] fabro_tools` is on, and the read-only run tools to Ask Fabro\'s agent whatever `fabro_tools` says. `auto` (the default) picks HTTP when the agent advertises it and its environment reaches the server, else stdio through `fabro mcp start`; `http` and `stdio` force one; `off` offers none to either. Only `[run.agent.acp]` takes it.
      */
     'fabro_mcp'?: AcpAgentSettingsFabroMcpEnum;
 }

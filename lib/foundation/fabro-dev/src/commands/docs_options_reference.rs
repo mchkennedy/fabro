@@ -71,6 +71,7 @@ fn render_options_reference() -> String {
         render_section(&mut output, &section);
     }
 
+    render_manual_acp(&mut output);
     render_manual_mcp(&mut output);
     output.trim_end().to_string()
 }
@@ -331,6 +332,32 @@ aliases. `api_model` is the string sent to the provider and defaults to the id.
 The same keys as the provider-level `metadata.agent` table, applied to one
 model. `profile` here is how a Kimi or GPT-5.6 model keeps its own harness on
 a gateway whose other models use the provider default.
+
+"#,
+    );
+}
+
+fn render_manual_acp(output: &mut String) {
+    output.push_str(
+        r#"## `[run.agent.acp]`
+
+The ACP agent a run's LLM uses on `backend = "acp"` start when the graph and the node name none, and the agent Ask Fabro starts on such a run. Name the agent with `command` or with a `config` table, not both. Layers (the server's defaults, the settings file, `.fabro/project.toml`, `workflow.toml` and run overrides) merge key by key, with the agent as one unit: a layer that names an agent replaces the agent of the layers below it, and a layer can set `read_only_mode` or `fabro_mcp` alone and keep the agent a lower layer names. A table that names no agent in any layer gives the run no agent of its own; each agent or prompt node then names its own `acp.command`, and Ask Fabro uses the API.
+
+```toml title="settings.toml"
+[run.agent.acp]
+command = "claude-code-acp"
+read_only_mode = "plan"
+fabro_mcp = "auto"
+```
+
+| Key | Type / values | Default | Description |
+|---|---|---|---|
+| `command` | string | None | A shell-quoted command line, such as `claude-code-acp --verbose`. |
+| `config` | table | None | The agent as a stdio server: `command` (string), `args` (`array<string>`) and `env` (table). |
+| `read_only_mode` | string | None | A session mode Ask Fabro selects before its first turn when the agent offers it, such as `plan`. Only `[run.agent.acp]` takes it. |
+| `fabro_mcp` | `"auto"` \| `"http"` \| `"stdio"` \| `"off"` | `"auto"` | How Fabro offers its tools over MCP: the run tools to a stage's agent when `[run.agent] fabro_tools = true`, and the read-only run tools to Ask Fabro's agent whatever `fabro_tools` says. `auto` picks HTTP when the agent takes it and its sandbox reaches the server, else stdio through `fabro mcp start`; `off` turns both off. Only `[run.agent.acp]` takes it. |
+
+See [ACP agents](/agents/acp) for how the run tools reach a sandboxed agent.
 
 "#,
     );

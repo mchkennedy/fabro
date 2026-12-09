@@ -2081,6 +2081,54 @@ acp = { config = { command = "agent", args = ["--acp"], env = { MODE = "hook" } 
     assert!(text.contains("command = \"agent\""), "{text}");
 }
 
+/// `[run.agent.acp]` merges by field across layers: a project or workflow
+/// can set `fabro_mcp` or `read_only_mode` alone and keep the agent a lower
+/// layer names, and a layer that names an agent replaces the agent below
+/// it whole (`command` and `config` together).
+#[test]
+fn run_agent_acp_layers_by_field_with_the_agent_as_one_unit() {
+    let merge = |higher: &str, lower: &str| {
+        let higher: SettingsLayer = format!("_version = 1\n{higher}").parse().expect("higher");
+        let lower: SettingsLayer = format!("_version = 1\n{lower}").parse().expect("lower");
+        workflow_settings_from_layer(Combine::combine(higher, lower))
+            .expect("merged layers resolve")
+            .run
+            .agent
+            .acp
+            .expect("an acp table")
+    };
+
+    let acp = merge(
+        "[run.agent.acp]\nfabro_mcp = \"stdio\"\n",
+        "[run.agent]\nbackend = \"acp\"\n[run.agent.acp]\ncommand = \"agent\"\nread_only_mode = \"plan\"\nfabro_mcp = \"http\"\n",
+    );
+    assert_eq!(acp.command.as_deref(), Some("agent"));
+    assert_eq!(acp.read_only_mode.as_deref(), Some("plan"));
+    assert_eq!(acp.fabro_mcp, Some(FabroMcpMode::Stdio));
+
+    let acp = merge(
+        "[run.agent.acp]\nconfig = { command = \"other\" }\n",
+        "[run.agent.acp]\ncommand = \"agent\"\nread_only_mode = \"plan\"\n",
+    );
+    assert_eq!(acp.command, None, "the higher agent replaces the lower one");
+    assert_eq!(
+        acp.config.map(|config| config.command).as_deref(),
+        Some("other")
+    );
+    assert_eq!(acp.read_only_mode.as_deref(), Some("plan"));
+
+    // A table that names no agent resolves: the run has no agent of its own,
+    // so Ask Fabro stays on the API.
+    let settings = workflow_settings_from_toml(
+        "_version = 1\n[run.agent]\nbackend = \"acp\"\n[run.agent.acp]\nfabro_mcp = \"off\"\n",
+    )
+    .expect("a table with only fabro_mcp resolves")
+    .run;
+    let acp = settings.agent.acp.as_ref().expect("acp");
+    assert!(!acp.names_agent());
+    assert_eq!(settings.agent.ask_fabro_backend(), AgentBackend::Api);
+}
+
 #[test]
 fn run_agent_acp_and_hook_backends_are_validated() {
     for (source, path) in [
@@ -2202,4 +2250,44 @@ fn run_agent_acp_read_only_mode_resolves_only_on_the_run_agent() {
             "{source}: {errors:?}"
         );
     }
+}
+
+/// `fabro doctor`'s run settings: the project's `.fabro/project.toml` sits
+/// above the settings file, field by field in `[run.agent.acp]`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test stages two small settings files with sync std::fs"
+)]
+#[test]
+fn run_settings_with_a_project_layer_the_project_above_the_settings_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(
+        &settings,
+        "_version = 1\n[run.agent]\nbackend = \"acp\"\n[run.agent.acp]\ncommand = \"agent\"\n",
+    )
+    .unwrap();
+    let project = dir.path().join("project.toml");
+    std::fs::write(
+        &project,
+        "_version = 1\n[run.agent.acp]\nfabro_mcp = \"off\"\n",
+    )
+    .unwrap();
+    let run = crate::RunSettingsBuilder::load_with_project(
+        Some(&settings),
+        Some(&project),
+        super::seeded_environment_catalog(),
+    )
+    .expect("the layers resolve");
+    let acp = run.agent.acp.expect("acp");
+    assert_eq!(acp.command.as_deref(), Some("agent"));
+    assert_eq!(acp.fabro_mcp, Some(FabroMcpMode::Off));
+
+    let run = crate::RunSettingsBuilder::load_with_project(
+        Some(&settings),
+        None,
+        super::seeded_environment_catalog(),
+    )
+    .expect("the settings file alone resolves");
+    assert_eq!(run.agent.acp.and_then(|acp| acp.fabro_mcp), None);
 }

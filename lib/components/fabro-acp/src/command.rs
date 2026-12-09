@@ -25,7 +25,12 @@ impl AcpCommand {
         if agent.backend != Some(AgentBackend::Acp) {
             return Ok(None);
         }
-        agent.acp.as_ref().map(Self::from_settings).transpose()
+        agent
+            .acp
+            .as_ref()
+            .filter(|acp| acp.names_agent())
+            .map(Self::from_settings)
+            .transpose()
     }
 
     /// The command an `[run.agent.acp]` table names: a shell-quoted

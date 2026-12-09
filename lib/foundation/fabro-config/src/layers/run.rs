@@ -404,9 +404,10 @@ pub struct InterviewProviderLayer {
 )]
 #[serde(deny_unknown_fields)]
 pub struct RunAgentLayer {
-    /// Allow workflow agents to use Fabro run-management tools. On ACP
-    /// they are offered to the agent as the `fabro` MCP server (see
-    /// `fabro_mcp`).
+    /// Allow workflow agents to use Fabro run-management tools, which reach
+    /// every run on the server, not only this one (actions that must be a
+    /// user's are refused). On ACP they are offered to the agent as the
+    /// `fabro` MCP server (see `fabro_mcp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[option(default = "false", value_type = "boolean")]
     pub fabro_tools: Option<bool>,
@@ -426,10 +427,14 @@ pub struct RunAgentLayer {
     /// The ACP agent LLM uses on `backend = "acp"` run when the graph and
     /// the node name none: `command = "..."`, or a `config` table with
     /// `command`, `args` and `env`. Also `read_only_mode` (a session mode
-    /// Ask Fabro selects) and `fabro_mcp`: how the run tools reach the
-    /// agent, `"auto"` (default: HTTP when the agent takes it and can reach
-    /// the server, else stdio through `fabro mcp start`), `"http"`,
-    /// `"stdio"` or `"off"`.
+    /// Ask Fabro selects) and `fabro_mcp`: how Fabro's tools reach the
+    /// agent (the run tools of a stage's agent when `fabro_tools` is on, and
+    /// Ask Fabro's read-only tools), `"auto"` (default: HTTP when the agent
+    /// takes it and can reach the server, else stdio through `fabro mcp
+    /// start`), `"http"`, `"stdio"` or `"off"`. Layers merge by field, with
+    /// the agent (`command` or `config`) as one unit, so a layer can set
+    /// `fabro_mcp` or `read_only_mode` alone; a table that names no agent
+    /// gives the run none of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[option(value_type = "table")]
     pub acp: Option<AcpAgentSettings>,
