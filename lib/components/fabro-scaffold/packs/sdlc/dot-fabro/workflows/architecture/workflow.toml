@@ -1,0 +1,25 @@
+_version = 1
+
+[workflow]
+graph = "workflow.fabro"
+description = "Audit the spec, then design and plan the change"
+<% if gates.architecture == "optional" %>
+# Human gates marked optional at init. Skip one for a run with -I <name>=off.
+[run.inputs]
+gate_architecture = "on"
+<% endif %>
+# Settings in .fabro/project.toml are not sent with a run, so each workflow
+# carries its own.
+[run.pull_request]
+enabled = <@ pr_enabled @>
+draft = true
+# auto_merge = true
+<% if exclude_globs %>
+[run.checkpoint]
+exclude_globs = [<% for glob in exclude_globs %>"<@ glob @>"<% if not loop.last %>, <% endif %><% endfor %>]
+<% endif %><% if private_registries %>
+# This repository reads from a private registry (<@ private_registries | join(", ") @>).
+# Store the credential with `fabro secret set` and pass it to the sandbox:
+# [run.environment.env]
+# NPM_TOKEN = "{{ secrets.NPM_TOKEN }}"
+<% endif %>

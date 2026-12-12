@@ -107,6 +107,7 @@ fabro [OPTIONS] [COMMAND]
 | `fabro events` | View the event log of a workflow run |
 | `fabro fork` | Fork a workflow run from an earlier checkpoint into a new run |
 | `fabro graph` | Render a workflow graph as SVG |
+| `fabro init` | Initialize a project with workflows (same as `repo init`) |
 | `fabro inspect` | Show detailed information about a workflow run |
 | `fabro install` | Set up the Fabro environment (LLMs, certs, GitHub) |
 | `fabro logs` | View the raw worker tracing log of a workflow run |
@@ -541,6 +542,32 @@ fabro graph [OPTIONS] <WORKFLOW>
 | `--format <format>` | Output format<br />Values: `svg`<br />Default: `svg` |
 | `-o, --output <output>` | Output file path (defaults to stdout) |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
+
+### `fabro init`
+
+Initialize a project with workflows (same as `repo init`)
+
+```bash
+fabro init [OPTIONS] [PATH]
+```
+
+#### Arguments
+
+| Name | Description |
+| --- | --- |
+| `PATH` | Directory to initialize; created, with a git repository, when missing. Defaults to the current repository |
+
+#### Options
+
+| Option | Description |
+| --- | --- |
+| `--dry-run` | Show what would be written without writing it |
+| `--force` | Overwrite files that already exist |
+| `--gates <gates>` | Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate |
+| `--pack <pack>` | Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests and review. Asked interactively when omitted in a terminal; otherwise `minimal` |
+| `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
+| `--stack <stack>` | Use this stack's usual commands instead of detecting them: rust, node, python, go or generic |
+| `-y, --yes` | Accept detected settings without asking |
 
 ### `fabro inspect`
 
@@ -1007,8 +1034,23 @@ fabro repo [OPTIONS] <COMMAND>
 
 | Command | Description |
 | --- | --- |
+| `fabro repo analyze` | Show the build tooling `repo init` detects, without writing anything |
 | `fabro repo deinit` | Remove .fabro/ project directory |
 | `fabro repo init` | Initialize a new project |
+
+#### `fabro repo analyze`
+
+Show the build tooling `repo init` detects, without writing anything
+
+```bash
+fabro repo analyze [OPTIONS] [PATH]
+```
+
+#### Arguments
+
+| Name | Description |
+| --- | --- |
+| `PATH` | Directory to analyze. Defaults to the current repository |
 
 #### `fabro repo deinit`
 
@@ -1023,14 +1065,26 @@ fabro repo deinit [OPTIONS]
 Initialize a new project
 
 ```bash
-fabro repo init [OPTIONS]
+fabro repo init [OPTIONS] [PATH]
 ```
+
+#### Arguments
+
+| Name | Description |
+| --- | --- |
+| `PATH` | Directory to initialize; created, with a git repository, when missing. Defaults to the current repository |
 
 #### Options
 
 | Option | Description |
 | --- | --- |
+| `--dry-run` | Show what would be written without writing it |
+| `--force` | Overwrite files that already exist |
+| `--gates <gates>` | Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate |
+| `--pack <pack>` | Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests and review. Asked interactively when omitted in a terminal; otherwise `minimal` |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
+| `--stack <stack>` | Use this stack's usual commands instead of detecting them: rust, node, python, go or generic |
+| `-y, --yes` | Accept detected settings without asking |
 
 ### `fabro resume`
 

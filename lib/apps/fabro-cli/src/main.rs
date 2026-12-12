@@ -245,6 +245,7 @@ async fn main_inner(worker_credentials: commands::run::WorkerCredentials) -> (St
         Commands::RunCmd(RunCommands::Run(_) | RunCommands::Create(_))
             | Commands::Exec(_)
             | Commands::Repo(_)
+            | Commands::Init(_)
             | Commands::Install { .. }
     ) {
         commands::upgrade::spawn_upgrade_check(base_ctx.user_settings().cli.updates.check, printer)
@@ -322,6 +323,9 @@ async fn main_inner(worker_credentials: commands::run::WorkerCredentials) -> (St
             }
             Commands::Repo(ns) => {
                 commands::repo::dispatch(ns, &base_ctx).await?;
+            }
+            Commands::Init(args) => {
+                commands::repo::init(&args, &base_ctx).await?;
             }
             Commands::Install { args, command } => {
                 Box::pin(commands::install::execute(&args, command, &base_ctx)).await?;

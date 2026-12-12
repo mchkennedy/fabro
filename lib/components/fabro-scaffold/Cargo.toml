@@ -1,0 +1,27 @@
+[package]
+name = "fabro-scaffold"
+edition.workspace = true
+version.workspace = true
+publish = false
+license.workspace = true
+description = "Project scaffolding for Fabro: workflow packs and build detection"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+minijinja = { workspace = true, features = ["custom_syntax"] }
+rust-embed = { workspace = true, features = ["debug-embed", "deterministic-timestamps"] }
+serde.workspace = true
+serde_json.workspace = true
+shlex = "1"
+strum.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+fabro-dot = { path = "../fabro-dot" }
+tempfile = "3"

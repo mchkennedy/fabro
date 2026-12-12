@@ -1,0 +1,120 @@
+// Audits the spec's technical requirements, then turns the spec into a
+// reviewed implementation plan at docs/plans/<slug>.md.
+//   fabro run architecture -I slug=<slug>
+digraph Architecture {
+    graph [goal="Review the architecture for docs/specs/{{ inputs.slug }}.md and write docs/plans/{{ inputs.slug }}.md", rankdir=LR, max_node_visits=12]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    inputs_ok [label="Check inputs", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="case {{ inputs.slug }} in ''|*[!a-z0-9-]*) echo 'slug must use only lowercase letters, digits and dashes' >&2; exit 1;; esac; test -s docs/specs/{{ inputs.slug }}.md || { echo 'no spec found for this slug under docs/specs/' >&2; exit 1; }"]
+
+    audit [label="Audit technical requirements", output_schema="routing", output_retries=2,
+        prompt="Audit docs/specs/{{ inputs.slug }}.md. Decide whether its technical requirements are clear enough to design and build from without guessing. Read the code the spec touches before judging.
+
+Check each area. An area that does not apply to this change is not a gap.
+1. Interfaces: every API, command, file format or screen that changes is named, with its inputs, outputs and errors.
+2. Data: what is stored or migrated, and what happens to existing data.
+3. Behavior at the edges: failure modes, limits, concurrency, empty and invalid input.
+4. Quality attributes: performance, scale, security, privacy and availability targets, with numbers where they matter.
+5. Compatibility: what must keep working, and for whom.
+6. Dependencies: other systems, teams or changes this relies on.
+7. Verification: each requirement has an acceptance criterion a test could check.
+8. Scope: non-goals are stated, and nothing contradicts anything else.
+
+A gap is a question whose answer would change the design or the tests. Do not report style or wording.
+
+If there are gaps, write docs/specs/{{ inputs.slug }}.gaps.md. For each gap give: the area, what is missing and why it matters, and a suggested requirement, worded so it can be pasted into the spec. Base each suggestion on the code and on the rest of the spec, and say what you assumed. Do not edit the spec itself.
+
+If there are no gaps, make sure docs/specs/{{ inputs.slug }}.gaps.md does not exist.
+
+End your reply with exactly one JSON object and nothing after it:
+{\"context_updates\": {\"spec_audit\": \"gaps\"}}
+or
+{\"context_updates\": {\"spec_audit\": \"clear\"}}"]
+
+    gaps_review [shape=hexagon, label="The spec is missing technical requirements. Suggested additions are in the gaps file beside the spec under docs/specs/. Accept them, proceed without them, stop, or type your own answers."]
+    apply_suggestions [label="Apply suggestions",
+        prompt="The reviewer accepted the suggestions in docs/specs/{{ inputs.slug }}.gaps.md. Add each suggested requirement to docs/specs/{{ inputs.slug }}.md in the section where it belongs, with an acceptance criterion for each. Then delete the gaps file. Change no other file."]
+    apply_answers [label="Apply reviewer answers", fidelity="summary:high",
+        prompt="The reviewer answered the gaps listed in docs/specs/{{ inputs.slug }}.gaps.md in their own words. Their answer is the latest human answer in the context (key human.gate.text). Update docs/specs/{{ inputs.slug }}.md to match: use the reviewer's answer where they gave one, and the suggestion from the gaps file for any gap they did not mention. Add an acceptance criterion for each new requirement. Then delete the gaps file. Change no other file."]
+    stopped [label="Stopped", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="echo 'stopped by the reviewer: the spec needs more work' >&2; exit 1"]
+
+    plan [label="Design and plan",
+        prompt="Design the change described in docs/specs/{{ inputs.slug }}.md and write the implementation plan at docs/plans/{{ inputs.slug }}.md, following docs/plans/TEMPLATE.md.
+
+Read AGENTS.md and CONTRIBUTING.md if they exist. Read the code you intend to change. Fit the design to the patterns the project already uses, and reuse what exists before adding anything.
+
+If docs/specs/{{ inputs.slug }}.gaps.md still exists, the reviewer chose to proceed without filling those gaps. List each one in the plan under Assumptions with the choice you made.
+
+The plan must contain:
+- The approach, and the alternatives you rejected with the reason for each.
+- Every file to add or change, and what changes in it.
+- Ordered steps small enough to implement and check one at a time.
+- The tests to write, mapped to the spec's acceptance criteria.
+- Risks, and how each is contained.
+
+Another engineer must be able to implement from the plan alone. Do not change any code."]
+
+    fork [label="Review design", shape=component]
+    review_feasibility [label="Feasibility",
+        prompt="Review docs/plans/{{ inputs.slug }}.md against the repository for feasibility. Check every claim the plan makes about existing code by reading that code. Look for steps that cannot work as written, missing steps, and simpler ways to reach the same result. Do not edit any file. Report findings as a list. Mark each one must-fix or optional and cite the file it concerns. Say so plainly if you find nothing."]
+    review_security [label="Security",
+        prompt="Review docs/plans/{{ inputs.slug }}.md for security and privacy. Look at input handling, authentication and authorization, secrets, data exposure, and new dependencies. Do not edit any file. Report findings as a list. Mark each one must-fix or optional. Say so plainly if you find nothing."]
+    review_compatibility [label="Compatibility",
+        prompt="Review docs/plans/{{ inputs.slug }}.md for compatibility. Look at public interfaces, stored data and migrations, configuration, and callers of the code being changed. Find those callers in the repository. Do not edit any file. Report findings as a list. Mark each one must-fix or optional. Say so plainly if you find nothing."]
+    review_testability [label="Testability",
+        prompt="Review docs/plans/{{ inputs.slug }}.md for testability. Check that every acceptance criterion in docs/specs/{{ inputs.slug }}.md maps to a planned test, that the tests would fail without the change, and that they fit how this project tests today. Do not edit any file. Report findings as a list. Mark each one must-fix or optional. Say so plainly if you find nothing."]
+    merge [label="Collect findings", shape=tripleoctagon,
+        prompt="Combine the reviewers' findings into one list. Remove duplicates. Keep the must-fix or optional mark on each finding, and drop any finding that the plan already handles."]
+    revise_plan [label="Revise plan",
+        prompt="Update docs/plans/{{ inputs.slug }}.md to resolve every must-fix finding from the review above. Apply an optional finding only where it clearly improves the plan. If you reject a finding, record why under Risks. If there are no must-fix findings, leave the plan as it is. Change no other file."]
+
+    check_plan [label="Plan written?", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="test -s docs/plans/{{ inputs.slug }}.md || { echo 'the plan file was not written' >&2; exit 1; }"]
+<% if gates.architecture == "optional" %>
+    gate_policy [label="Plan gate on?", shape=parallelogram, output_schema="routing", max_retries=0, on_failure="exit",
+        script="case {{ inputs.gate_architecture }} in on) v=on;; *) v=off;; esac; printf '{\"context_updates\":{\"gate_architecture\":\"%s\"}}' \"$v\""]
+<% endif %><% if gates.architecture != "off" %>
+    gate [shape=hexagon, label="Review the plan at docs/plans/. Approve it, reject it, or type what to change."]
+    revise [label="Revise plan from feedback", fidelity="summary:high", max_visits=5,
+        prompt="A reviewer asked for changes to docs/plans/{{ inputs.slug }}.md. Their feedback is the latest human answer in the context (key human.gate.text). Apply it to the plan. Change no other file."]
+    rejected [label="Rejected", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="echo 'the plan was rejected by the reviewer' >&2; exit 1"]
+<% endif %>
+    done [label="Plan ready", shape=diamond]
+
+    start -> inputs_ok
+    inputs_ok -> audit
+    audit -> gaps_review [condition="context.spec_audit=gaps"]
+    audit -> plan
+    gaps_review -> apply_suggestions [label="[A] Accept the suggestions"]
+    gaps_review -> plan              [label="[P] Proceed without them"]
+    gaps_review -> stopped           [label="[S] Stop"]
+    gaps_review -> apply_answers     [freeform=true]
+    apply_suggestions -> plan
+    apply_answers -> plan
+
+    plan -> fork
+    fork -> review_feasibility
+    fork -> review_security
+    fork -> review_compatibility
+    fork -> review_testability
+    review_feasibility -> merge
+    review_security -> merge
+    review_compatibility -> merge
+    review_testability -> merge
+    merge -> revise_plan -> check_plan
+<% if gates.architecture == "off" %>    check_plan -> done
+<% elif gates.architecture == "required" %>    check_plan -> gate
+<% else %>    check_plan -> gate_policy
+    gate_policy -> gate [condition="context.gate_architecture=on"]
+    gate_policy -> done
+<% endif %><% if gates.architecture != "off" %>    gate -> done     [label="[A] Approve"]
+    gate -> rejected [label="[X] Reject"]
+    gate -> revise   [freeform=true]
+    revise -> gate
+<% endif %>    done -> exit
+}

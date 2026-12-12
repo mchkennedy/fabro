@@ -1,0 +1,25 @@
+// The project's checks: format, build, lint and test. Imported by the
+// implement, test and review workflows. This is the one place to change the
+// commands that decide whether a change is acceptable.
+digraph Checks {
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    verify [label="Verify", shape=parallelogram, timeout="30m", max_retries=0, goal_gate=true, retry_target="fixup",
+        script="<@ verify_script | dotstr @>"]
+    fixup  [label="Fix failures", max_visits=3,
+        prompt="The project checks failed. Read the command output in the context and fix the cause.
+
+Rules:
+- Fix the code. Do not delete, skip or weaken a test to make it pass unless the test itself is wrong, and say so if it is.
+- Do not change the checks themselves to hide a failure.
+<% if generic %>- If the output says no checks are configured, create an executable .fabro/checks.sh that formats, builds, lints and tests this project, exiting non-zero on any failure. Create .fabro/setup.sh as well if tools or dependencies must be installed first.
+<% endif %>- Keep the change as small as the failure requires."]
+    passed [label="Checks passed", shape=diamond]
+
+    start -> verify
+    verify -> passed [condition="outcome=succeeded"]
+    verify -> fixup
+    fixup -> verify
+    passed -> exit
+}

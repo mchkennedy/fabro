@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fabro_config::{CliLayer, CliLoggingLayer, CliOutputLayer, CliUpdatesLayer};
+use fabro_scaffold::preset::Stack;
+use fabro_scaffold::{Gates, Pack};
 use fabro_server::serve::DEFAULT_TCP_PORT;
 use fabro_static::EnvVars;
 use fabro_types::settings::cli::{OutputFormat, OutputVerbosity};
@@ -1518,6 +1520,8 @@ pub(crate) enum Commands {
     Upgrade(UpgradeArgs),
     /// Repository commands
     Repo(RepoNamespace),
+    /// Initialize a project with workflows (same as `repo init`)
+    Init(RepoInitArgs),
     /// Provider operations
     Provider(ProviderNamespace),
     /// Sandbox operations (cp, ssh, preview)
@@ -1589,8 +1593,10 @@ impl Commands {
             },
             Self::Doctor(_) => "doctor",
             Self::Version(_) => "version",
+            Self::Init(_) => "init",
             Self::Repo(ns) => match &ns.command {
                 RepoCommand::Init(_) => "repo init",
+                RepoCommand::Analyze(_) => "repo analyze",
                 RepoCommand::Deinit => "repo deinit",
             },
             Self::Install { command, .. } => match command {
@@ -1878,14 +1884,55 @@ pub(crate) struct RepoNamespace {
 pub(crate) enum RepoCommand {
     /// Initialize a new project
     Init(RepoInitArgs),
+    /// Show the build tooling `repo init` detects, without writing anything
+    Analyze(RepoAnalyzeArgs),
     /// Remove .fabro/ project directory
     Deinit,
 }
 
 #[derive(Args)]
 pub(crate) struct RepoInitArgs {
+    /// Directory to initialize; created, with a git repository, when missing.
+    /// Defaults to the current repository
+    pub(crate) path: Option<PathBuf>,
+
+    /// Workflows to write: `minimal` is one hello workflow; `sdlc` is spec,
+    /// architecture review, implementation, tests and review. Asked
+    /// interactively when omitted in a terminal; otherwise `minimal`
+    #[arg(long, value_name = "PACK")]
+    pub(crate) pack: Option<Pack>,
+
+    /// Use this stack's usual commands instead of detecting them: rust, node,
+    /// python, go or generic
+    #[arg(long, value_name = "STACK")]
+    pub(crate) stack: Option<Stack>,
+
+    /// Human review gates for the sdlc pack, as
+    /// `spec=required,architecture=optional,pre-pr=off`. Each gate is off,
+    /// optional or required; `all` and `none` set every gate
+    #[arg(long, value_name = "GATES")]
+    pub(crate) gates: Option<Gates>,
+
+    /// Accept detected settings without asking
+    #[arg(long, short = 'y')]
+    pub(crate) yes: bool,
+
+    /// Show what would be written without writing it
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+
+    /// Overwrite files that already exist
+    #[arg(long)]
+    pub(crate) force: bool,
+
     #[command(flatten)]
     pub(crate) target: ServerTargetArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct RepoAnalyzeArgs {
+    /// Directory to analyze. Defaults to the current repository
+    pub(crate) path: Option<PathBuf>,
 }
 
 #[derive(Args)]

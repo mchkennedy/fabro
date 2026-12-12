@@ -55,6 +55,7 @@ fn help() {
       docs        Open the docs website in the browser
       upgrade     Upgrade fabro to the latest version
       repo        Repository commands
+      init        Initialize a project with workflows (same as `repo init`)
       provider    Provider operations
       sandbox     Sandbox operations (cp, ssh, preview)
       completion  Generate shell completions
