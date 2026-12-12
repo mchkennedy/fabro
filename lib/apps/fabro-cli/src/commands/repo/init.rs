@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use dialoguer::console::Term;
 use dialoguer::theme::ColorfulTheme;
-use dialoguer::{Confirm, Input, Select};
+use dialoguer::{Input, Select};
 use fabro_config::RunLayer;
 use fabro_manifest::{ManifestBuildInput, build_run_manifest};
 use fabro_scaffold::preset::{self, Stack};
@@ -80,33 +80,43 @@ pub(crate) struct InitOutcome {
     pub(crate) dry_run:     bool,
 }
 
-/// Find the repository to initialize, creating the directory and its git
-/// repository when `path` names one that does not exist yet.
+/// Find the repository to initialize. A `path` that is not yet a git
+/// repository is returned as it is: nothing is created until
+/// [`prepare_root`], so a cancelled prompt leaves no empty repository behind.
 fn resolve_root(args: &RepoInitArgs, base_ctx: &CommandContext) -> Result<PathBuf> {
     let Some(path) = args.path.as_ref() else {
         return git_repo_root();
     };
     let dir = base_ctx.cwd().join(path);
-    if args.dry_run && !dir.exists() {
-        return Ok(dir);
+    if dir.is_dir() {
+        if let Some(root) = git_toplevel(Some(&dir))? {
+            return Ok(root);
+        }
     }
-    std::fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    if let Some(root) = git_toplevel(Some(&dir))? {
-        return Ok(root);
+    Ok(dir)
+}
+
+/// Create `root` and its git repository when either is missing. Called just
+/// before the first file is written.
+fn prepare_root(root: &Path) -> Result<()> {
+    std::fs::create_dir_all(root)
+        .with_context(|| format!("failed to create {}", root.display()))?;
+    if git_toplevel(Some(root))?.is_some() {
+        return Ok(());
     }
     let output = std::process::Command::new("git")
-        .current_dir(&dir)
+        .current_dir(root)
         .args(["init", "--quiet"])
         .output()
         .context("failed to run git")?;
     if !output.status.success() {
         bail!(
             "git init failed in {}: {}",
-            dir.display(),
+            root.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(dir)
+    Ok(())
 }
 
 fn interactive(args: &RepoInitArgs, base_ctx: &CommandContext) -> bool {
@@ -364,6 +374,7 @@ async fn init_minimal(
             base_ctx,
         ));
     }
+    prepare_root(repo_root)?;
     let report = fabro_scaffold::write_files(repo_root, &files, args.force)?;
     print_written(&report, base_ctx);
 
@@ -403,10 +414,13 @@ async fn init_sdlc(
         fabro_util::printerr!(printer, "");
     }
     if interactive && !profile.is_generic() {
-        let keep = Confirm::with_theme(&ColorfulTheme::default())
-            .with_prompt("Use these commands?")
-            .default(true)
-            .interact_on(&Term::stderr())?;
+        // A list, not a yes/no: a yes/no shows its default as if it were
+        // already answered.
+        let keep = select(
+            "Use these commands for the project's setup and checks?",
+            &["Yes, use them", "No, let me edit them"],
+            0,
+        )? == 0;
         if !keep {
             edit_commands(&mut profile)?;
         }
@@ -437,6 +451,7 @@ async fn init_sdlc(
         return Ok(dry_run(Pack::Sdlc, repo_root, &files, args.force, base_ctx));
     }
 
+    prepare_root(repo_root)?;
     let report = fabro_scaffold::write_files(repo_root, &files, args.force)?;
     print_written(&report, base_ctx);
     if report.created.is_empty() && report.overwritten.is_empty() {
