@@ -1,6 +1,6 @@
 services:
   fabro:
-    image: ghcr.io/fabro-sh/fabro:${FABRO_VERSION:-nightly}
+    image: ghcr.io/mchkennedy/fabro:${FABRO_VERSION:-nightly}
     restart: unless-stopped
     ports:
       - "127.0.0.1:${FABRO_PORT:-32276}:32276"

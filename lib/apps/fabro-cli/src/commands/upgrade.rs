@@ -28,7 +28,9 @@ use crate::shared::print_json_pretty;
 
 // ── Download backend abstraction ───────────────────────────────────────────
 
-const GITHUB_REPO: &str = "fabro-sh/fabro";
+// The repository whose releases `fabro upgrade` installs: this fork, so an
+// upgrade never replaces a fork build with an upstream one.
+const GITHUB_REPO: &str = "mchkennedy/fabro";
 
 enum Backend {
     Gh,

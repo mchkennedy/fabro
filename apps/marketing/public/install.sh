@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="fabro-sh/fabro"
+REPO="${FABRO_REPO:-mchkennedy/fabro}"
 
 # Colors (only when stderr is a terminal)
 if [ -t 2 ]; then

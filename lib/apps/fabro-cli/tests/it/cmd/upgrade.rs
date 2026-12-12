@@ -148,7 +148,7 @@ case "$1" in
     test "$2" = "status"
     ;;
   api)
-    test "$2" = "repos/fabro-sh/fabro/releases/latest"
+    test "$2" = "repos/mchkennedy/fabro/releases/latest"
     test "$3" = "--jq"
     test "$4" = ".tag_name"
     echo "v999.0.0"
