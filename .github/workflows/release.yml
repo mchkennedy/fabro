@@ -1,9 +1,16 @@
 name: Release
 
+# Runs in whichever repository holds it: release assets go to that
+# repository's releases and the image to its ghcr.io package. The larger
+# runners and the Homebrew tap belong to fabro-sh/fabro; any other repository
+# builds on GitHub's standard runners and skips the tap.
 on:
   push:
     tags:
       - "v*"
+  # For a tag pushed with the workflow token, which starts no workflow: the
+  # Nightly workflow dispatches this one on the tag it made. Run it on a tag.
+  workflow_dispatch:
 
 permissions: {}
 
@@ -15,7 +22,8 @@ env:
 jobs:
   compile:
     name: Compile (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
+    if: github.ref_type == 'tag'
+    runs-on: ${{ github.repository_owner == 'fabro-sh' && matrix.runner || matrix.standard_runner }}
     permissions:
       contents: read
       id-token: write
@@ -26,15 +34,20 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             runner: macos-15-xlarge
+            standard_runner: macos-15
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04-x86-32-cores
+            standard_runner: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-22.04-arm-32-cores
+            standard_runner: ubuntu-22.04-arm
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04-x86-32-cores
+            standard_runner: ubuntu-24.04
             musl: true
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm-32-cores
+            standard_runner: ubuntu-24.04-arm
             musl: true
     env:
       LIBZ_SYS_STATIC: "1"
@@ -229,7 +242,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
         with:
-          images: ghcr.io/fabro-sh/fabro
+          images: ghcr.io/${{ github.repository }}
           tags: |
             type=match,pattern=v(.*),group=1
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
@@ -278,14 +291,14 @@ jobs:
       - name: Attest image provenance
         uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
         with:
-          subject-name: ghcr.io/fabro-sh/fabro
+          subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
   update-homebrew:
     name: Update Homebrew Formula
     needs: release
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ github.repository == 'fabro-sh/fabro' && !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -337,7 +350,7 @@ jobs:
   update-homebrew-nightly:
     name: Update Homebrew Nightly Formula
     needs: release
-    if: ${{ contains(github.ref_name, '-') }}
+    if: ${{ github.repository == 'fabro-sh/fabro' && contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:

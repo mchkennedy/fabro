@@ -14,15 +14,20 @@ permissions: {}
 jobs:
   tag-nightly:
     name: Tag nightly
-    runs-on: ubuntu-24.04-x86-32-cores
+    runs-on: ${{ github.repository_owner == 'fabro-sh' && 'ubuntu-24.04-x86-32-cores' || 'ubuntu-24.04' }}
     environment: nightly
+    # The write permissions serve a repository without the releases App (a
+    # fork): there the workflow token pushes the release commit and tag, and
+    # starts the Release workflow, which a workflow-token push does not.
     permissions:
-      contents: read
+      contents: write
+      actions: write
     env:
       CARGO_TERM_COLOR: always
     steps:
       - name: Mint GitHub App token
         id: app-token
+        if: vars.FABRO_RELEASES_APP_CLIENT_ID != ''
         uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
         with:
           client-id: ${{ vars.FABRO_RELEASES_APP_CLIENT_ID }}
@@ -75,8 +80,16 @@ jobs:
         run: |
           git config user.name "fabro-releases[bot]"
           git config user.email "fabro-releases[bot]@users.noreply.github.com"
-          release_token='${{ steps.app-token.outputs.token }}'
+          release_token='${{ steps.app-token.outputs.token || github.token }}'
           git remote set-url origin \
             "https://x-access-token:${release_token}@github.com/${GITHUB_REPOSITORY}.git"
           unset release_token
           cargo --locked dev release --nightly
+
+      - name: Start the Release workflow on the new tag
+        if: steps.skip.outputs.skip != 'true' && vars.FABRO_RELEASES_APP_CLIENT_ID == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(git describe --tags --exact-match --match 'v*' HEAD)"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
