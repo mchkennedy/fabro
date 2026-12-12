@@ -9,9 +9,9 @@ name: Internal dependencies
 # opens one tracking issue labeled `internal-deps`, or comments on the open
 # one; the next passing run closes it. Nothing is pushed to main.
 
+# No schedule in this fork: upstream runs this at cron "17 6 * * *"; here it
+# runs only when started by hand.
 on:
-  schedule:
-    - cron: "17 6 * * *"
   workflow_dispatch:
 
 # Never cancel a run midway: the report and pull request jobs must see how

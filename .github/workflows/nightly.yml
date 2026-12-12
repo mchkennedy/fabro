@@ -1,8 +1,8 @@
 name: Nightly
 
+# No schedule in this fork: upstream runs this at cron "0 9 * * *"; here it
+# runs only when started by hand.
 on:
-  schedule:
-    - cron: "0 9 * * *"
   workflow_dispatch:
 
 concurrency:
