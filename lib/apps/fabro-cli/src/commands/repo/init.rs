@@ -10,21 +10,17 @@ use anyhow::{Context, Result, bail};
 use dialoguer::console::Term;
 use dialoguer::theme::ColorfulTheme;
 use dialoguer::{Input, Select};
-use fabro_config::RunLayer;
-use fabro_manifest::{ManifestBuildInput, build_run_manifest};
 use fabro_scaffold::preset::{self, Stack};
 use fabro_scaffold::{
     Command, CommandSource, Confidence, GatePolicy, Gates, Pack, Profile, RenderedFile,
     ScaffoldRequest, WriteReport, detect, render,
 };
-use fabro_server::manifest_validation;
-use fabro_types::diagnostic::Severity;
+use fabro_server::project_setup;
 use tokio::process::Command as TokioCommand;
 use tokio::task::spawn_blocking;
 
 use crate::args::{RepoInitArgs, ServerTargetArgs};
 use crate::command_context::CommandContext;
-use crate::commands::run::output;
 
 pub(super) fn git_repo_root() -> Result<PathBuf> {
     git_toplevel(None)?.context("not a git repository — run `git init` first")
@@ -280,34 +276,11 @@ fn edit_commands(profile: &mut Profile) -> Result<()> {
 }
 
 /// Check every rendered workflow with the engine, away from the repository,
-/// so nothing is written unless all of them are valid.
+/// so nothing is written unless all of them are valid. The server's web
+/// setup runs the same check.
 fn validate_rendered(files: &[RenderedFile]) -> Result<Vec<String>> {
-    let staging = tempfile::tempdir().context("failed to create a staging directory")?;
-    // The manifest builder reports paths relative to the directory it is
-    // given, so resolve symlinks (macOS keeps temp under /private) first.
-    let root =
-        std::fs::canonicalize(staging.path()).context("failed to resolve the staging directory")?;
-    fabro_scaffold::write_files(&root, files, true)?;
-    let mut errors = Vec::new();
-    for name in files.iter().filter_map(RenderedFile::workflow_name) {
-        let built = build_run_manifest(ManifestBuildInput {
-            workflow: PathBuf::from(name),
-            cwd: root.clone(),
-            environment_defaults: fabro_environment::seeded_catalog_layer(),
-            user_settings_path: None,
-            ..Default::default()
-        })
-        .with_context(|| format!("generated workflow `{name}` could not be bundled"))?;
-        let response =
-            manifest_validation::validate_manifest(&RunLayer::default(), &built.manifest)
-                .with_context(|| format!("generated workflow `{name}` could not be checked"))?;
-        for diagnostic in output::api_diagnostics_to_local(&response.workflow.diagnostics) {
-            if diagnostic.severity == Severity::Error {
-                errors.push(format!("{name}: {}", diagnostic.message));
-            }
-        }
-    }
-    Ok(errors)
+    let diagnostics = project_setup::validate::validate_rendered(files)?;
+    Ok(project_setup::validate::error_lines(&diagnostics))
 }
 
 fn print_written(report: &WriteReport, base_ctx: &CommandContext) {

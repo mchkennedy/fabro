@@ -46,6 +46,7 @@ fabro-mcp-server = { path = "../fabro-mcp-server" }
 fabro-mcp-store = { path = "../../components/fabro-mcp-store" }
 fabro-petri = { path = "../../components/fabro-petri" }
 fabro-proc = { path = "../../foundation/fabro-proc" }
+fabro-scaffold = { path = "../../components/fabro-scaffold" }
 fabro-template = { path = "../../foundation/fabro-template" }
 fabro-tool = { path = "../../components/fabro-tool" }
 fabro-types = { path = "../../foundation/fabro-types" }

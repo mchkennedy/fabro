@@ -9,7 +9,7 @@ use std::str::FromStr;
 use minijinja::syntax::SyntaxConfig;
 use minijinja::{Environment, UndefinedBehavior, context};
 use rust_embed::RustEmbed;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ScaffoldError;
 use crate::profile::{Ecosystem, EcosystemKind, Profile};
@@ -26,6 +26,7 @@ struct Packs;
     PartialEq,
     Eq,
     Serialize,
+    Deserialize,
     strum::Display,
     strum::EnumString,
     strum::IntoStaticStr,
@@ -48,6 +49,7 @@ pub enum Pack {
     PartialEq,
     Eq,
     Serialize,
+    Deserialize,
     strum::Display,
     strum::EnumString,
     strum::IntoStaticStr,
@@ -64,7 +66,7 @@ pub enum GatePolicy {
 }
 
 /// The policy of each human gate in the `sdlc` pack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gates {
     pub spec:         GatePolicy,
     pub architecture: GatePolicy,
@@ -188,6 +190,7 @@ pub fn render(request: &ScaffoldRequest) -> Result<Vec<RenderedFile>, ScaffoldEr
     environment.set_undefined_behavior(UndefinedBehavior::Strict);
     environment.set_keep_trailing_newline(true);
     environment.add_filter("dotstr", dotstr);
+    environment.add_filter("oneline", oneline);
     let syntax = SyntaxConfig::builder()
         .block_delimiters("<%", "%>")
         .variable_delimiters("<@", "@>")
@@ -233,9 +236,20 @@ pub fn render(request: &ScaffoldRequest) -> Result<Vec<RenderedFile>, ScaffoldEr
     Ok(files)
 }
 
-/// Escapes a value for a double-quoted DOT attribute.
+/// Escapes a value for a double-quoted DOT attribute. Control characters,
+/// newlines among them, become spaces first, so a value can neither end the
+/// string nor start a new statement on its own line.
 fn dotstr(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+    oneline(value).replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Replaces control characters, newlines among them, with spaces: for a value
+/// placed in a one-line context such as a TOML comment or a heading.
+fn oneline(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 fn quote(value: &str) -> Result<String, ScaffoldError> {
@@ -573,6 +587,54 @@ mod tests {
         };
         assert_eq!(warnings(&profile).len(), 2);
         assert!(verify_script(&profile).unwrap().contains("exit 1"));
+    }
+
+    #[test]
+    fn repository_facts_cannot_break_out_of_generated_toml_or_dot() {
+        let mut profile = Profile {
+            ecosystems: vec![Stack::Rust.ecosystem().unwrap()],
+            ..Profile::default()
+        };
+        profile.repo.private_registries = vec![".npmrc\n[run.sandbox]\nevil = true".to_string()];
+        profile.repo.default_branch = "main\" evil=\"1\n  injected [shape=box]".to_string();
+        let files = render(&ScaffoldRequest {
+            pack: Pack::Sdlc,
+            project_name: "demo\n# injected".to_string(),
+            gates: Gates::default(),
+            profile,
+        })
+        .unwrap();
+        for file in &files {
+            if extension(&file.path) == Some("toml") {
+                let table = file.contents.parse::<toml::Table>().unwrap();
+                let run = table.get("run").and_then(toml::Value::as_table);
+                assert!(
+                    run.is_none_or(|run| !run.contains_key("sandbox")),
+                    "{} gained a table: {}",
+                    file.path,
+                    file.contents
+                );
+                assert!(!file.contents.contains("\nevil = true"), "{}", file.path);
+            }
+            if extension(&file.path) == Some("fabro") {
+                fabro_dot::WorkflowGraph::parse(&file.path, &file.contents)
+                    .unwrap_or_else(|error| panic!("{} does not parse: {error:?}", file.path));
+                assert!(
+                    !file.contents.contains("\n  injected"),
+                    "{} gained a statement",
+                    file.path
+                );
+            }
+        }
+        let review = file(&files, ".fabro/workflows/review/workflow.fabro");
+        assert!(review.contains(r#"main\" evil=\"1   injected [shape=box]"#));
+        assert!(file(&files, "AGENTS.md").starts_with("# demo # injected\n"));
+    }
+
+    #[test]
+    fn dotstr_and_oneline_remove_control_characters() {
+        assert_eq!(oneline("a\nb\r\tc\u{7}"), "a b  c ");
+        assert_eq!(dotstr("say \"hi\"\n\\"), "say \\\"hi\\\" \\\\");
     }
 
     #[test]

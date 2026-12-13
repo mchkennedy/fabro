@@ -24,6 +24,8 @@ use fabro_api::types::{
 };
 use serde_json::json;
 
+pub(crate) mod project_setup;
+
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::run_selector::{ResolveRunError, resolve_run_by_selector};

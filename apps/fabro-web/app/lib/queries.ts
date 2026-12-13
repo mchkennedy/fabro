@@ -21,6 +21,11 @@ import type {
   PaginatedRunList,
   PaginatedRunStageList,
   PaginatedWorkflowListResponse,
+  PaginatedRepoSummaryList,
+  ProjectSetupAnalysis,
+  ProjectSetupPreview,
+  ProjectSetupPreviewRequest,
+  RepoHostList,
   ProviderList,
   PullRequestResponse,
   RunArtifactListResponse,
@@ -57,6 +62,8 @@ import {
   insightsApi,
   mcpServersApi,
   modelsApi,
+  projectSetupApi,
+  reposApi,
   runInternalsApi,
   runOutputsApi,
   runsApi,
@@ -138,6 +145,69 @@ export function useSystemResources() {
     queryKeys.system.resources(),
     () => apiData(() => systemApi.getSystemResources()),
     { refreshInterval: 5_000 },
+  );
+}
+
+export function useRepoHosts() {
+  return useSWR<RepoHostList>(
+    queryKeys.repos.hosts(),
+    () => apiData(() => reposApi.listRepoHosts()),
+    { revalidateOnFocus: false },
+  );
+}
+
+/** Repositories the GitHub credential reaches whose slug contains `query`. */
+export function useRepositories(query: string, enabled = true) {
+  return useSWR<PaginatedRepoSummaryList>(
+    enabled ? queryKeys.repos.list("github", query) : null,
+    () =>
+      apiData(() => reposApi.listRepositories("github", query || undefined, 20, 0)),
+    { keepPreviousData: true, revalidateOnFocus: false },
+  );
+}
+
+const ANALYSIS_POLL_MS = 1_000;
+
+/**
+ * Poll a repository analysis until it finishes. `onLost` runs when the
+ * server no longer knows the analysis (it expired, or the server restarted).
+ */
+export function useProjectSetupAnalysis(
+  id: string | null,
+  {
+    onFinished,
+    onLost,
+  }: {
+    onFinished?: (analysis: ProjectSetupAnalysis) => void;
+    onLost?: () => void;
+  } = {},
+) {
+  return useSWR<ProjectSetupAnalysis>(
+    id ? queryKeys.projectSetup.analysis(id) : null,
+    () => apiData(() => projectSetupApi.getProjectSetupAnalysis(id!)),
+    {
+      refreshInterval: (data) =>
+        data && (data.status === "succeeded" || data.status === "failed")
+          ? 0
+          : ANALYSIS_POLL_MS,
+      revalidateOnFocus: false,
+      shouldRetryOnError: false,
+      onSuccess: (data) => {
+        if (data.status === "succeeded" || data.status === "failed") onFinished?.(data);
+      },
+      onError: (error) => {
+        if (error instanceof Object && "status" in error && error.status === 404) onLost?.();
+      },
+    },
+  );
+}
+
+/** Render and validate the setup files for `request`, without writing. */
+export function useProjectSetupPreview(request: ProjectSetupPreviewRequest | null) {
+  return useSWR<ProjectSetupPreview>(
+    request ? ["project-setup", "preview", JSON.stringify(request)] : null,
+    () => apiData(() => projectSetupApi.previewProjectSetup(request!)),
+    { revalidateOnFocus: false, shouldRetryOnError: false },
   );
 }
 

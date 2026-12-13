@@ -52,6 +52,16 @@ import {
 } from "./components/ui";
 import { LoadingState } from "./components/state";
 import {
+  CardPicker,
+  Field,
+  HelpDisclosure,
+  Spinner,
+  StepPanel,
+  Stepper,
+  SummaryRow,
+  type CardOption,
+} from "./components/wizard";
+import {
   useInstallGithubCallbackError,
   useInstallRestartHealthPolling,
   useInstallTokenFromUrl,
@@ -1443,100 +1453,17 @@ function InstallLayout({
         </div>
         {showStepper ? (
           <div className="mt-8">
-            <Stepper currentStep={currentStep} completedSteps={completedSteps} />
+            <Stepper
+              steps={STEPPER_STEPS}
+              ariaLabel="Install progress"
+              currentStep={currentStep}
+              completedSteps={completedSteps}
+            />
           </div>
         ) : null}
         <div className="mt-10 sm:mt-12">{children}</div>
       </div>
     </main>
-  );
-}
-
-function Stepper({
-  currentStep,
-  completedSteps,
-}: {
-  currentStep: StepId;
-  completedSteps: Set<string>;
-}) {
-  const activeIndex = STEPPER_STEPS.findIndex((step) => step.id === currentStep);
-  const safeIndex = activeIndex === -1 ? 0 : activeIndex;
-  const activeStep = STEPPER_STEPS[safeIndex];
-  const progress = ((safeIndex + 1) / STEPPER_STEPS.length) * 100;
-
-  return (
-    <nav aria-label="Install progress">
-      <div className="sm:hidden">
-        <p className="text-xs font-medium text-fg-3 tabular-nums">
-          Step {safeIndex + 1} of {STEPPER_STEPS.length}
-          <span className="text-fg"> · {activeStep.label}</span>
-        </p>
-        <div className="mt-2 h-1 overflow-hidden rounded-full bg-overlay">
-          <div
-            className="h-full rounded-full bg-teal-500 transition-[width]"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-      </div>
-      <ol className="hidden items-center sm:flex">
-        {STEPPER_STEPS.map((step, index) => {
-          const isComplete = completedSteps.has(step.id);
-          const isCurrent = step.id === currentStep;
-          const isLast = index === STEPPER_STEPS.length - 1;
-          const isLinkable = isComplete || isCurrent;
-          const circleClass = isComplete
-            ? "bg-mint text-on-primary"
-            : isCurrent
-              ? "bg-teal-500 text-on-primary"
-              : "bg-overlay text-fg-muted outline-1 -outline-offset-1 outline-white/10";
-          const labelClass = isCurrent
-            ? "text-fg"
-            : isComplete
-              ? "text-fg-2"
-              : "text-fg-muted";
-          const connectorClass = isComplete ? "bg-mint/40" : "bg-line-strong";
-          const inner = (
-            <>
-              <span
-                className={`flex size-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${circleClass}`}
-                aria-hidden="true"
-              >
-                {isComplete ? <CheckIcon className="size-3.5" /> : index + 1}
-              </span>
-              <span className={`text-xs font-medium ${labelClass}`}>
-                {step.label}
-              </span>
-            </>
-          );
-          return (
-            <li
-              key={step.id}
-              className={`flex items-center ${isLast ? "" : "flex-1"}`}
-            >
-              {isLinkable ? (
-                <Link
-                  to={step.href}
-                  aria-current={isCurrent ? "step" : undefined}
-                  className="flex items-center gap-2 rounded-md outline-teal-500 focus-visible:outline-2 focus-visible:outline-offset-4"
-                >
-                  {inner}
-                </Link>
-              ) : (
-                <span className="flex items-center gap-2" aria-disabled="true">
-                  {inner}
-                </span>
-              )}
-              {isLast ? null : (
-                <span
-                  aria-hidden="true"
-                  className={`mx-3 h-px flex-1 ${connectorClass}`}
-                />
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
   );
 }
 
@@ -1584,79 +1511,6 @@ function WelcomeScreen() {
         </Link>
       </div>
     </div>
-  );
-}
-
-function StepPanel({
-  title,
-  description,
-  children,
-  error,
-  submitting,
-  submitLabel = "Continue",
-  submittingLabel = "Saving...",
-  backHref,
-  secondaryAction,
-  onSubmit,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-  error: string | null;
-  submitting: boolean;
-  submitLabel?: string;
-  submittingLabel?: string;
-  backHref?: string;
-  secondaryAction?: ReactNode;
-  onSubmit: () => Promise<void>;
-}) {
-  return (
-    // react-doctor-disable-next-line react-doctor/no-prevent-default -- Install wizard forms are client-side API steps with no meaningful non-JS endpoint.
-    <form
-      onSubmit={(event: FormEvent<HTMLFormElement>) => {
-        event.preventDefault();
-        if (submitting) return;
-        void onSubmit();
-      }}
-      className="space-y-8"
-    >
-      <header>
-        <h1 className="text-2xl font-semibold tracking-tight text-fg text-balance sm:text-[1.75rem]">
-          {title}
-        </h1>
-        <p className="mt-3 max-w-[56ch] text-sm/6 text-fg-3 text-pretty">
-          {description}
-        </p>
-      </header>
-      <div className="space-y-5">{children}</div>
-      {error ? <ErrorMessage message={error} /> : null}
-      <div className="flex items-center justify-between gap-3 pt-2">
-        {backHref ? (
-          <Link to={backHref} className={SECONDARY_BUTTON_CLASS}>
-            <ArrowLeftIcon className="size-4 shrink-0" />
-            Back
-          </Link>
-        ) : (
-          <span />
-        )}
-        <div className="flex items-center gap-3">
-          {secondaryAction}
-          <button type="submit" disabled={submitting} className={PRIMARY_BUTTON_CLASS}>
-            {submitting ? (
-              <>
-                <Spinner />
-                {submittingLabel}
-              </>
-            ) : (
-              <>
-                {submitLabel}
-                <ArrowRightIcon className="size-4 shrink-0" />
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-    </form>
   );
 }
 
@@ -1821,37 +1675,6 @@ function ProviderFields({
   );
 }
 
-type CardOption<T extends string> = { id: T; title: string; body: string };
-
-function CardPicker<T extends string>({
-  legend,
-  options,
-  value,
-  onChange,
-}: {
-  legend:   string;
-  options:  ReadonlyArray<CardOption<T>>;
-  value:    T;
-  onChange: (value: T) => void;
-}) {
-  return (
-    <fieldset>
-      <legend className="text-sm font-medium text-fg">{legend}</legend>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        {options.map((option) => (
-          <OptionCard
-            key={option.id}
-            selected={value === option.id}
-            onSelect={() => onChange(option.id)}
-            title={option.title}
-            body={option.body}
-          />
-        ))}
-      </div>
-    </fieldset>
-  );
-}
-
 const GITHUB_STRATEGY_OPTIONS: ReadonlyArray<CardOption<GithubStrategy>> = [
   {
     id:    "token",
@@ -1919,49 +1742,6 @@ const GITHUB_OWNER_OPTIONS: ReadonlyArray<CardOption<GithubOwnerKind>> = [
   },
 ];
 
-function OptionCard({
-  selected,
-  onSelect,
-  title,
-  body,
-}: {
-  selected: boolean;
-  onSelect: () => void;
-  title: string;
-  body: string;
-}) {
-  const base =
-    "group relative flex items-start gap-3 rounded-lg px-4 py-3.5 text-left outline-1 -outline-offset-1 transition-colors";
-  const state = selected
-    ? "bg-teal-500/10 outline-teal-500/60"
-    : "bg-overlay outline-white/10 hover:bg-overlay-strong hover:outline-white/15";
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-pressed={selected}
-      className={`${base} ${state}`}
-    >
-      <span
-        aria-hidden="true"
-        className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full outline-1 -outline-offset-1 ${
-          selected
-            ? "bg-teal-500 outline-teal-500"
-            : "bg-transparent outline-white/20"
-        }`}
-      >
-        {selected ? (
-          <span className="size-1.5 rounded-full bg-navy-950" />
-        ) : null}
-      </span>
-      <span className="min-w-0">
-        <span className="block text-sm font-medium text-fg">{title}</span>
-        <span className="mt-1 block text-xs/5 text-fg-3">{body}</span>
-      </span>
-    </button>
-  );
-}
-
 function GithubAppDoneScreen({
   github,
 }: {
@@ -2002,50 +1782,6 @@ function GithubAppDoneScreen({
         </Link>
       </div>
     </div>
-  );
-}
-
-function SummaryRow({
-  label,
-  value,
-  mono,
-  action,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="grid grid-cols-3 gap-4 py-4">
-      <dt className="text-sm text-fg-3">{label}</dt>
-      <dd className="col-span-2 flex items-start gap-2">
-        <span className={`min-w-0 flex-1 text-sm text-fg break-words ${mono ? "font-mono" : ""}`}>
-          {value}
-        </span>
-        {action}
-      </dd>
-    </div>
-  );
-}
-
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  children: ReactNode;
-}) {
-  return (
-    <label className="block">
-      <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
-        <span className="text-sm font-medium text-fg">{label}</span>
-        {hint ? <span className="text-xs text-fg-muted">{hint}</span> : null}
-      </div>
-      <div className="mt-2">{children}</div>
-    </label>
   );
 }
 
@@ -2129,24 +1865,6 @@ function CopyableToken({ token }: { token: string }) {
   );
 }
 
-function HelpDisclosure({
-  summary,
-  children,
-}: {
-  summary: string;
-  children: ReactNode;
-}) {
-  return (
-    <details className="group mt-2">
-      <summary className="inline-flex list-none items-center gap-1 rounded text-xs text-fg-3 outline-teal-500 select-none hover:text-fg-2 focus-visible:outline-2 focus-visible:outline-offset-2 [&::-webkit-details-marker]:hidden">
-        <ChevronDownIcon className="size-3.5 shrink-0 transition-transform group-open:-rotate-180" />
-        <span>{summary}</span>
-      </summary>
-      <div className="mt-2 space-y-1.5 text-xs/5 text-fg-3">{children}</div>
-    </details>
-  );
-}
-
 function ExternalLink({
   href,
   children,
@@ -2164,25 +1882,6 @@ function ExternalLink({
       {children}
       <ArrowTopRightOnSquareIcon className="size-3 shrink-0" />
     </a>
-  );
-}
-
-function Spinner({ className = "" }: { className?: string }) {
-  return (
-    <svg
-      className={`size-4 shrink-0 animate-spin ${className}`}
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-    >
-      <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-      <path
-        d="M14 8a6 6 0 0 0-6-6"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-    </svg>
   );
 }
 

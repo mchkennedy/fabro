@@ -14,7 +14,7 @@ draft = true
 [run.checkpoint]
 exclude_globs = [<% for glob in exclude_globs %>"<@ glob @>"<% if not loop.last %>, <% endif %><% endfor %>]
 <% endif %><% if private_registries %>
-# This repository reads from a private registry (<@ private_registries | join(", ") @>).
+# This repository reads from a private registry (<@ private_registries | join(", ") | oneline @>).
 # Store the credential with `fabro secret set` and pass it to the sandbox:
 # [run.environment.env]
 # NPM_TOKEN = "{{ secrets.NPM_TOKEN }}"

@@ -20,6 +20,7 @@ mod mcp_servers;
 mod models;
 mod pair;
 mod petri;
+mod project_setup;
 pub(in crate::server) mod pull_requests;
 pub(crate) mod run_mcp;
 pub(in crate::server) mod runs;
@@ -168,6 +169,18 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
                 .delete(demo::delete_secret_by_name),
         )
         .route("/repos/github/{owner}/{name}", get(demo::get_github_repo))
+        .route("/repo-hosts", get(demo::project_setup::list_repo_hosts))
+        .route("/repos/{host}", get(demo::project_setup::list_repositories))
+        .route(
+            "/project-setup/analyses",
+            post(demo::project_setup::start_analysis),
+        )
+        .route(
+            "/project-setup/analyses/{id}",
+            get(demo::project_setup::get_analysis),
+        )
+        .route("/project-setup/preview", post(demo::project_setup::preview))
+        .route("/project-setup/apply", post(demo::project_setup::apply))
         .route("/health/diagnostics", post(demo::run_diagnostics))
         .route("/settings", get(demo::get_server_settings))
         .route("/system/info", get(demo::get_system_info))
@@ -208,6 +221,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(events::routes())
         .merge(usage::routes())
         .merge(pull_requests::routes())
+        .merge(project_setup::routes())
         .merge(artifacts::routes())
         .merge(automations::routes())
         .merge(mcp_servers::routes())

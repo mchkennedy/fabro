@@ -1,5 +1,6 @@
 import { ArchiveBoxIcon, MagnifyingGlassIcon } from "@heroicons/react/24/outline";
 import type { BoardColumn } from "@qltysh/fabro-api-client";
+import { Link } from "react-router";
 
 import { ColumnPickerButton } from "../../components/runs-list/column-picker-button";
 import { FilterButton } from "../../components/runs-list/filter-button";
@@ -108,6 +109,12 @@ export function RunsToolbar({
       </button>
 
       <div className="ml-auto flex items-center gap-2">
+        <Link
+          to="/repositories/setup"
+          className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel/80 px-3 py-2 text-xs font-medium text-fg-muted transition-colors hover:text-fg-3"
+        >
+          Set up a repository
+        </Link>
         {view === "list" && (
           <ColumnPickerButton hidden={hiddenColumns} onChange={onHiddenColumnsChange} />
         )}

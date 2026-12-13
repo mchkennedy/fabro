@@ -80,6 +80,14 @@ function GithubPanel({ status }: { status: SystemIntegrationStatus }) {
       >
         <IntegrationValue status={status} detail={githubDetail(status)} />
       </IntegrationRow>
+      {status.configured ? (
+        <div className="px-4 py-3 text-sm text-fg-3">
+          Add Fabro's workflows to one of your repositories:{" "}
+          <a href="/repositories/setup" className="text-teal-300 hover:text-teal-500">
+            Set up a repository
+          </a>
+        </div>
+      ) : null}
     </Panel>
   );
 }

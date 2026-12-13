@@ -4,14 +4,10 @@
 //! come from [`crate::preset`]; the only text taken from the repository is a
 //! script, target or version name that passes [`preset::is_safe_name`].
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "sync manifest reads for the CLI's `repo init`; not on a Tokio path"
-)]
-
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crate::guard;
 use crate::preset::{self, NodePackageManager, NodeScripts, PythonTool};
 use crate::profile::{
     Command, CommandSource, Commands, Confidence, Ecosystem, EcosystemKind, Profile, RepoFacts,
@@ -19,6 +15,15 @@ use crate::profile::{
 
 /// How far below the root manifests are looked for.
 const MAX_DEPTH: usize = 2;
+
+/// True for a directory name that can sit in a generated script as written:
+/// no control characters and nothing a run-time template would expand. A
+/// directory named otherwise is not searched, so a repository cannot place
+/// `{{ ... }}` or a line break in the generated files through a folder name.
+fn is_plain_name(name: &str) -> bool {
+    !name.chars().any(char::is_control)
+        && !["{{", "{%", "{#"].iter().any(|open| name.contains(open))
+}
 
 /// Directories that hold dependencies or build output, never a project root.
 const SKIPPED_DIRS: &[&str] = &[
@@ -40,11 +45,20 @@ const SKIPPED_DIRS: &[&str] = &[
 ///
 /// `repo.github_remote` and `repo.default_branch` are left at their defaults:
 /// they come from git, which the caller asks.
+///
+/// No symlink below `root` is followed, on any component of any path, and a
+/// manifest over [`guard::MAX_MANIFEST_BYTES`] is treated as absent, so a
+/// hostile checkout can neither point detection outside itself nor make it
+/// read without bound.
 #[must_use]
 pub fn detect(root: &Path) -> Profile {
+    let top = Dir {
+        root,
+        relative: ".".to_string(),
+    };
     let mut ecosystems = Vec::new();
-    visit(root, ".", 0, &mut ecosystems);
-    if let Some(runner) = task_runner(root) {
+    visit(&top, 0, &mut ecosystems);
+    if let Some(runner) = task_runner(&top) {
         supersede(&mut ecosystems, &runner);
         ecosystems.insert(0, runner);
     }
@@ -53,24 +67,49 @@ pub fn detect(root: &Path) -> Profile {
         repo: RepoFacts {
             agent_docs: ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"]
                 .into_iter()
-                .filter(|name| root.join(name).is_file())
+                .filter(|name| top.file(name))
                 .map(str::to_string)
                 .collect(),
-            private_registries: private_registries(root),
+            private_registries: private_registries(&top),
             ..RepoFacts::default()
         },
     }
 }
 
-fn visit(dir: &Path, relative: &str, depth: usize, found: &mut Vec<Ecosystem>) {
-    for ecosystem in [
-        rust(dir, relative),
-        node(dir, relative),
-        python(dir, relative),
-        go(dir, relative),
-    ]
-    .into_iter()
-    .flatten()
+/// A directory below the repository root, read through [`guard`].
+struct Dir<'a> {
+    root:     &'a Path,
+    /// Relative to the root with forward slashes; `.` for the root.
+    relative: String,
+}
+
+impl Dir<'_> {
+    fn path(&self, name: &str) -> PathBuf {
+        if self.relative == "." {
+            PathBuf::from(name)
+        } else {
+            Path::new(&self.relative).join(name)
+        }
+    }
+
+    fn file(&self, name: &str) -> bool {
+        guard::is_file(self.root, &self.path(name))
+    }
+
+    fn is_dir(&self, name: &str) -> bool {
+        guard::is_dir(self.root, &self.path(name))
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        guard::read_text(self.root, &self.path(name))
+    }
+}
+
+fn visit(dir: &Dir<'_>, depth: usize, found: &mut Vec<Ecosystem>) {
+    let relative = dir.relative.as_str();
+    for ecosystem in [rust(dir), node(dir), python(dir), go(dir)]
+        .into_iter()
+        .flatten()
     {
         let outer = found
             .iter()
@@ -110,17 +149,21 @@ fn visit(dir: &Path, relative: &str, depth: usize, found: &mut Vec<Ecosystem>) {
             Some(_) => {}
         }
     }
-    if depth == MAX_DEPTH {
+    if depth == MAX_DEPTH || !guard::is_dir(dir.root, Path::new(relative)) {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = read_dir(&dir.root.join(relative)) else {
         return;
     };
+    // `DirEntry::file_type` does not follow symlinks, so a symlinked
+    // directory is never descended into.
     let children: BTreeSet<String> = entries
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_str()))
+        .filter(|name| {
+            !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_str()) && is_plain_name(name)
+        })
         .collect();
     for name in children {
         let child = if relative == "." {
@@ -128,8 +171,23 @@ fn visit(dir: &Path, relative: &str, depth: usize, found: &mut Vec<Ecosystem>) {
         } else {
             format!("{relative}/{name}")
         };
-        visit(&dir.join(&name), &child, depth + 1, found);
+        visit(
+            &Dir {
+                root:     dir.root,
+                relative: child,
+            },
+            depth + 1,
+            found,
+        );
     }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sync directory listing for scaffold detection; callers run it off the async runtime"
+)]
+fn read_dir(path: &Path) -> std::io::Result<std::fs::ReadDir> {
+    std::fs::read_dir(path)
 }
 
 fn is_below(path: &str, ancestor: &str) -> bool {
@@ -153,15 +211,13 @@ fn with_evidence(mut commands: Commands, path: &str) -> Commands {
     commands
 }
 
-fn read(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()
-}
-
-fn rust(dir: &Path, relative: &str) -> Option<Ecosystem> {
-    if !dir.join("Cargo.toml").is_file() {
+fn rust(dir: &Dir<'_>) -> Option<Ecosystem> {
+    let relative = dir.relative.as_str();
+    if !dir.file("Cargo.toml") {
         return None;
     }
-    let toolchain = read(&dir.join("rust-toolchain.toml"))
+    let toolchain = dir
+        .read("rust-toolchain.toml")
         .and_then(|text| text.parse::<toml::Table>().ok())
         .and_then(|table| {
             table
@@ -170,9 +226,12 @@ fn rust(dir: &Path, relative: &str) -> Option<Ecosystem> {
                 .as_str()
                 .map(str::to_string)
         })
-        .or_else(|| read(&dir.join("rust-toolchain")).map(|text| text.trim().to_string()))
+        .or_else(|| {
+            dir.read("rust-toolchain")
+                .map(|text| text.trim().to_string())
+        })
         .filter(|version| preset::is_safe_name(version));
-    let nextest = dir.join(".config/nextest.toml").is_file();
+    let nextest = dir.file(".config/nextest.toml");
     let commands = preset::rust_commands(
         nextest,
         toolchain.as_deref(),
@@ -187,14 +246,15 @@ fn rust(dir: &Path, relative: &str) -> Option<Ecosystem> {
     })
 }
 
-fn node(dir: &Path, relative: &str) -> Option<Ecosystem> {
+fn node(dir: &Dir<'_>) -> Option<Ecosystem> {
+    let relative = dir.relative.as_str();
     let manifest: serde_json::Value =
-        serde_json::from_str(&read(&dir.join("package.json"))?).unwrap_or(serde_json::Value::Null);
+        serde_json::from_str(&dir.read("package.json")?).unwrap_or(serde_json::Value::Null);
     let declared = manifest
         .get("packageManager")
         .and_then(serde_json::Value::as_str)
         .and_then(|value| value.split('@').next());
-    let has = |file: &str| dir.join(file).is_file();
+    let has = |file: &str| dir.file(file);
     let (manager, lockfile) = if has("bun.lock") || has("bun.lockb") {
         (NodePackageManager::Bun, true)
     } else if has("pnpm-lock.yaml") {
@@ -251,11 +311,12 @@ fn node(dir: &Path, relative: &str) -> Option<Ecosystem> {
     })
 }
 
-fn python(dir: &Path, relative: &str) -> Option<Ecosystem> {
-    let pyproject = read(&dir.join("pyproject.toml"));
+fn python(dir: &Dir<'_>) -> Option<Ecosystem> {
+    let relative = dir.relative.as_str();
+    let pyproject = dir.read("pyproject.toml");
     let manifest = if pyproject.is_some() {
         "pyproject.toml"
-    } else if dir.join("setup.py").is_file() {
+    } else if dir.file("setup.py") {
         "setup.py"
     } else {
         return None;
@@ -270,18 +331,16 @@ fn python(dir: &Path, relative: &str) -> Option<Ecosystem> {
             .and_then(|tool| tool.get(name))
             .is_some()
     };
-    let python_tool = if dir.join("uv.lock").is_file() || tool("uv") {
+    let python_tool = if dir.file("uv.lock") || tool("uv") {
         PythonTool::Uv
-    } else if dir.join("poetry.lock").is_file() || tool("poetry") {
+    } else if dir.file("poetry.lock") || tool("poetry") {
         PythonTool::Poetry
     } else {
         PythonTool::Pip
     };
-    let ruff = tool("ruff") || dir.join("ruff.toml").is_file() || dir.join(".ruff.toml").is_file();
-    let pytest = tool("pytest")
-        || dir.join("pytest.ini").is_file()
-        || dir.join("tests").is_dir()
-        || dir.join("test").is_dir();
+    let ruff = tool("ruff") || dir.file("ruff.toml") || dir.file(".ruff.toml");
+    let pytest =
+        tool("pytest") || dir.file("pytest.ini") || dir.is_dir("tests") || dir.is_dir("test");
     let commands =
         preset::python_commands(python_tool, ruff, pytest, CommandSource::EcosystemDefault);
     Some(Ecosystem {
@@ -293,8 +352,9 @@ fn python(dir: &Path, relative: &str) -> Option<Ecosystem> {
     })
 }
 
-fn go(dir: &Path, relative: &str) -> Option<Ecosystem> {
-    let manifest = read(&dir.join("go.mod"))?;
+fn go(dir: &Dir<'_>) -> Option<Ecosystem> {
+    let relative = dir.relative.as_str();
+    let manifest = dir.read("go.mod")?;
     let directive = |name: &str| {
         manifest
             .lines()
@@ -326,13 +386,13 @@ fn go(dir: &Path, relative: &str) -> Option<Ecosystem> {
 }
 
 /// A root `Makefile` or `justfile` whose targets name the project's checks.
-fn task_runner(root: &Path) -> Option<Ecosystem> {
+fn task_runner(root: &Dir<'_>) -> Option<Ecosystem> {
     let (file, program) = ["Makefile", "makefile", "GNUmakefile"]
         .into_iter()
         .map(|file| (file, "make"))
         .chain([("justfile", "just"), ("Justfile", "just")])
-        .find(|(file, _)| root.join(file).is_file())?;
-    let text = read(&root.join(file))?;
+        .find(|(file, _)| root.file(file))?;
+    let text = root.read(file)?;
     let targets: BTreeSet<&str> = text
         .lines()
         .filter(|line| !line.starts_with([' ', '\t', '#', '.']))
@@ -399,9 +459,9 @@ fn supersede(ecosystems: &mut [Ecosystem], runner: &Ecosystem) {
     }
 }
 
-fn private_registries(root: &Path) -> Vec<String> {
+fn private_registries(root: &Dir<'_>) -> Vec<String> {
     let contains = |file: &str, needles: &[&str]| {
-        read(&root.join(file))
+        root.read(file)
             .is_some_and(|text| needles.iter().any(|needle| text.contains(needle)))
     };
     [
@@ -421,6 +481,11 @@ fn private_registries(root: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::disallowed_methods,
+        reason = "detection tests build fixture trees synchronously"
+    )]
+
     use std::fs;
 
     use super::*;
@@ -645,6 +710,62 @@ mod tests {
             Some("cargo check --workspace --all-targets")
         );
         assert!(rust.commands.toolchain.is_some());
+    }
+
+    #[test]
+    fn directories_named_like_template_syntax_are_not_searched() {
+        let dir = tree(&[
+            (
+                "{{ secrets.TOKEN }}/package.json",
+                r#"{"scripts": {"test": "vitest"}}"#,
+            ),
+            ("{% x %}/Cargo.toml", "[package]\nname = \"x\"\n"),
+        ]);
+        let profile = detect(dir.path());
+        assert!(profile.is_generic(), "{profile:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_manifests_and_directories_are_not_followed() {
+        let outside = tree(&[
+            ("Cargo.toml", "[package]\nname = \"outside\"\n"),
+            ("AGENTS.md", ""),
+            ("app/package.json", r#"{"scripts": {"test": "vitest"}}"#),
+        ]);
+        let dir = tree(&[("README.md", "hi")]);
+        let link = |target: &str, name: &str| {
+            std::os::unix::fs::symlink(outside.path().join(target), dir.path().join(name)).unwrap();
+        };
+        link("Cargo.toml", "Cargo.toml");
+        link("AGENTS.md", "AGENTS.md");
+        link("app", "app");
+        fs::create_dir_all(dir.path().join("services")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("services/api")).unwrap();
+        let profile = detect(dir.path());
+        assert!(profile.is_generic(), "{profile:?}");
+        assert!(profile.repo.agent_docs.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_dot_fabro_or_registry_config_is_ignored() {
+        let outside = tree(&[(".npmrc", "registry=https://npm.example.com\n")]);
+        let dir = tree(&[("go.mod", "module x\n\ngo 1.22\n")]);
+        std::os::unix::fs::symlink(outside.path().join(".npmrc"), dir.path().join(".npmrc"))
+            .unwrap();
+        let profile = detect(dir.path());
+        assert_eq!(profile.ecosystems.len(), 1);
+        assert!(profile.repo.private_registries.is_empty());
+    }
+
+    #[test]
+    fn an_oversized_manifest_is_treated_as_absent() {
+        let mut huge = String::from(r#"{"scripts": {"test": "vitest"}, "pad": ""#);
+        huge.push_str(&"x".repeat(1024 * 1024));
+        huge.push_str("\"}");
+        let dir = tree(&[("package.json", huge.as_str())]);
+        assert!(detect(dir.path()).is_generic());
     }
 
     #[test]

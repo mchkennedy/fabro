@@ -24,6 +24,13 @@ function fileSelectionKey(selection: RunFileSelection): readonly unknown[] {
 }
 
 export const queryKeys = {
+  repos: {
+    hosts: () => ["repos", "hosts"] as const,
+    list: (host: string, query: string) => ["repos", "list", host, query] as const,
+  },
+  projectSetup: {
+    analysis: (id: string) => ["project-setup", "analysis", id] as const,
+  },
   auth: {
     config: () => ["auth", "config"] as const,
     me: () => ["auth", "me"] as const,

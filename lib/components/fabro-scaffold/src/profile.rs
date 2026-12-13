@@ -1,9 +1,9 @@
 //! What detection learns about a repository.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The build tooling of a repository and the facts init needs about it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub ecosystems: Vec<Ecosystem>,
     pub repo:       RepoFacts,
@@ -19,7 +19,7 @@ impl Profile {
 }
 
 /// One toolchain rooted at one directory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ecosystem {
     pub kind:            EcosystemKind,
     /// Directory of the manifest, relative to the repository root, with
@@ -39,6 +39,7 @@ pub struct Ecosystem {
     Eq,
     Hash,
     Serialize,
+    Deserialize,
     strum::Display,
     strum::EnumString,
     strum::IntoStaticStr,
@@ -55,7 +56,7 @@ pub enum EcosystemKind {
 }
 
 /// The commands that prepare and check one ecosystem.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commands {
     /// Installs the toolchain when the sandbox lacks it.
     pub toolchain:    Option<Command>,
@@ -116,7 +117,7 @@ impl Commands {
 }
 
 /// One shell command and where it came from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
     pub run:        String,
     pub source:     CommandSource,
@@ -144,7 +145,9 @@ impl Command {
 }
 
 /// Where a command came from, most specific first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, strum::Display, strum::IntoStaticStr)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display, strum::IntoStaticStr,
+)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum CommandSource {
@@ -160,7 +163,9 @@ pub enum CommandSource {
     Preset,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, strum::Display,
+)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Confidence {
@@ -170,7 +175,7 @@ pub enum Confidence {
 }
 
 /// Facts about the repository that are not build commands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoFacts {
     /// True when `origin` is a GitHub repository, which automatic pull
     /// requests need.

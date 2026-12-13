@@ -4,6 +4,8 @@
 //! in only names it has checked against [`is_safe_name`], so no free text
 //! from a repository file reaches a generated script.
 
+use serde::{Deserialize, Serialize};
+
 use crate::profile::{Command, CommandSource, Commands, Confidence, Ecosystem, EcosystemKind};
 
 /// Links freshly installed tools into `/usr/local/bin`. Sandbox commands run
@@ -13,8 +15,18 @@ const LINK: &str = "s=$(command -v sudo || true)";
 
 /// A stack chosen with `--stack`, for a project with nothing to inspect yet.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::EnumString, strum::VariantNames,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::VariantNames,
 )]
+#[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Stack {
     Rust,

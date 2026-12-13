@@ -1,4 +1,4 @@
-# <@ project_name @>
+# <@ project_name | oneline @>
 
 Guidance for people and agents working in this repository.
 
@@ -8,7 +8,7 @@ Guidance for people and agents working in this repository.
 <% else %>Run these before a change is finished:
 
 ```sh
-<% for command in check_commands %><@ command @>
+<% for command in check_commands %><@ command | oneline @>
 <% endfor %>```
 <% endif %>
 ## How work flows
