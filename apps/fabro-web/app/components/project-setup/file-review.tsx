@@ -59,7 +59,12 @@ export function groupByFolder(
     if (group) group.files.push(file);
     else groups.push({ folder, files: [file] });
   }
-  return groups;
+  // The repository root first, then Fabro's own folder, then the rest.
+  const rank = (folder: string) => (folder === "" ? 0 : folder.startsWith(".fabro/") ? 1 : 2);
+  return groups
+    .map((group, index) => ({ group, index }))
+    .sort((a, b) => rank(a.group.folder) - rank(b.group.folder) || a.index - b.index)
+    .map((entry) => entry.group);
 }
 
 /**

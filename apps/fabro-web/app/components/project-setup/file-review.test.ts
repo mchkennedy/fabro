@@ -8,11 +8,11 @@ function file(path: string): ProjectSetupFile {
 }
 
 describe("setup file list", () => {
-  test("files are gathered under their folder, in the order given", () => {
+  test("files are gathered under their folder: root, then .fabro, then the rest", () => {
     const groups = groupByFolder([
+      file("docs/specs/TEMPLATE.md"),
       file("AGENTS.md"),
       file(".fabro/workflows/deliver/workflow.fabro"),
-      file("docs/specs/TEMPLATE.md"),
       file(".fabro/workflows/deliver/workflow.toml"),
     ]);
     expect(groups.map((group) => [group.folder, group.files.map((entry) => entry.path)])).toEqual([

@@ -761,7 +761,7 @@ function CommandsStep({ state, dispatch }: { state: SetupState; dispatch: Dispat
                     <>
                       {original ? (
                         <>
-                          Was <code className="font-mono break-all">{original}</code>.{" "}
+                          Was <code className="font-mono wrap-anywhere">{original}</code>.{" "}
                         </>
                       ) : null}
                       <button
@@ -781,7 +781,9 @@ function CommandsStep({ state, dispatch }: { state: SetupState; dispatch: Dispat
                   aria-label={`${ecosystem.kind} ${label} command in ${ecosystem.root}`}
                   aria-invalid={problem ? true : undefined}
                   aria-describedby={problem ? problemId : undefined}
-                  className={`${INPUT_CLASS} font-mono ${problem ? "outline-coral focus:outline-coral" : ""}`}
+                  className={`${INPUT_CLASS} font-mono [font-variant-ligatures:none] ${problem ? "outline-coral focus:outline-coral" : ""}`}
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   value={value}
                   placeholder="None"
                   spellCheck={false}
@@ -866,6 +868,12 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+function joinParts(parts: string[]): string {
+  if (parts.length <= 1) return parts.join("");
+  if (parts.length === 2) return parts.join(" and ");
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 /** What applying will do, counted from the preview. */
 function reviewSummary(preview: ProjectSetupPreview | undefined, mode: string): string {
   if (!preview) return "These are the files Fabro will write. Nothing has been written yet.";
@@ -878,7 +886,7 @@ function reviewSummary(preview: ProjectSetupPreview | undefined, mode: string): 
     parts.push(`leave ${plural(count("skip"), "existing file", "existing files")} unchanged`);
   }
   const what = mode === "initial_commit" ? "The first commit" : "The pull request";
-  return `${what} will ${parts.join(", ")}. Nothing has been written yet.`;
+  return `${what} will ${joinParts(parts)}. Nothing has been written yet.`;
 }
 
 function ReviewStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch }) {
@@ -1035,6 +1043,7 @@ function ApplyStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch 
   }
 
   const fileCount = full.data?.files.filter((file) => file.status !== "skip").length ?? 0;
+  const openPulls = mode === "initial_commit" ? [] : (full.data?.open_setup_pull_requests ?? []);
 
   return (
     <StepPanel
@@ -1050,7 +1059,7 @@ function ApplyStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch 
         ?? (previewError ? errorMessage(previewError, "The files could not be prepared.") : null)
       }
       submitting={submitting}
-      submitDisabled={!full.data}
+      submitDisabled={!full.data || openPulls.length > 0}
       submittingLabel={mode === "initial_commit" ? "Committing..." : "Opening pull request..."}
       submitLabel={mode === "initial_commit" ? `Commit to ${defaultBranch}` : "Open pull request"}
       backHref={stepHref("review")}
@@ -1062,6 +1071,23 @@ function ApplyStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch 
         await apply();
       }}
     >
+      {openPulls.length > 0 ? (
+        <div
+          role="status"
+          className="mb-4 rounded-md bg-teal-500/10 px-3 py-2 text-sm/6 text-fg-2 outline-1 -outline-offset-1 outline-teal-500/40"
+        >
+          A setup pull request is already open:{" "}
+          {openPulls.map((pr, index) => (
+            <span key={pr.number}>
+              {index > 0 ? ", " : null}
+              <ExternalLink href={pr.html_url}>
+                #{pr.number} {pr.title}
+              </ExternalLink>
+            </span>
+          ))}
+          . Merge or close it, then come back to open a new one.
+        </div>
+      ) : null}
       <dl className="divide-y divide-line border-y border-line">
         <SummaryRow label="Repository" value={state.repository?.slug ?? ""} mono />
         <SummaryRow
