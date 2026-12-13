@@ -1,4 +1,4 @@
-import { ArchiveBoxIcon, MagnifyingGlassIcon } from "@heroicons/react/24/outline";
+import { ArchiveBoxIcon, MagnifyingGlassIcon, PlusIcon } from "@heroicons/react/24/outline";
 import type { BoardColumn } from "@qltysh/fabro-api-client";
 import { Link } from "react-router";
 
@@ -111,8 +111,9 @@ export function RunsToolbar({
       <div className="ml-auto flex items-center gap-2">
         <Link
           to="/repositories/setup"
-          className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel/80 px-3 py-2 text-xs font-medium text-fg-muted transition-colors hover:text-fg-3"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-mint/20 px-3 py-2 text-xs font-medium text-mint transition-colors hover:border-mint/50 hover:bg-mint/10 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500"
         >
+          <PlusIcon className="size-3.5" aria-hidden="true" />
           Set up a repository
         </Link>
         {view === "list" && (

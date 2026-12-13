@@ -168,6 +168,36 @@ describe("stored state", () => {
   });
 });
 
+describe("changes after applying", () => {
+  test("changing a choice drops the earlier result", () => {
+    const applied: SetupState = {
+      ...initialSetupState(),
+      repository: REPOSITORY,
+      result: {
+        mode: "pull_request", repository: "acme/app", branch: "fabro/project-setup",
+        commit_sha: "abc", files: ["AGENTS.md"], pull_request: null,
+      },
+    };
+    const actions: SetupAction[] = [
+      { type: "set_pack", pack: "minimal" },
+      { type: "set_gates", gates: { spec: "off", architecture: "off", pre_pr: "off" } },
+      { type: "edit_command", key: ".|rust|test", run: "x" },
+      { type: "set_overwrite", overwrite: true },
+      { type: "set_stack", stack: "go" },
+    ];
+    for (const action of actions) {
+      expect(setupReducer(applied, action).result).toBeNull();
+    }
+  });
+
+  test("resetting a command removes only that edit", () => {
+    let state = setupReducer(initialSetupState(), { type: "edit_command", key: "a", run: "1" });
+    state = setupReducer(state, { type: "edit_command", key: "b", run: "2" });
+    state = setupReducer(state, { type: "reset_command", key: "a" });
+    expect(state.commandEdits).toEqual({ b: "2" });
+  });
+});
+
 describe("step guards", () => {
   test("a step that cannot be reached redirects to the earliest incomplete one", () => {
     expect(resolveStep(initialSetupState(), "review")).toBe("repository");

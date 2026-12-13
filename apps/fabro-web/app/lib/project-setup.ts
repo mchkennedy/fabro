@@ -78,6 +78,7 @@ export type SetupAction =
   | { type: "set_pack"; pack: ProjectPack }
   | { type: "set_gates"; gates: ProjectGates }
   | { type: "edit_command"; key: string; run: string }
+  | { type: "reset_command"; key: string }
   | { type: "set_overwrite"; overwrite: boolean }
   | { type: "complete_step"; step: SetupStepId }
   | { type: "applied"; result: ProjectSetupApplyResult }
@@ -148,6 +149,7 @@ export function setupReducer(state: SetupState, action: SetupAction): SetupState
     case "set_stack":
       return {
         ...state,
+        result:       null,
         stack:        action.stack,
         commandEdits: {},
         completed:    uncompleteFrom(state.completed, "analysis"),
@@ -155,24 +157,37 @@ export function setupReducer(state: SetupState, action: SetupAction): SetupState
     case "set_pack":
       return {
         ...state,
+        result:       null,
         pack:      action.pack,
         completed: uncompleteFrom(state.completed, "options"),
       };
     case "set_gates":
       return {
         ...state,
+        result:       null,
         gates:     action.gates,
         completed: uncompleteFrom(state.completed, "options"),
       };
     case "edit_command":
       return {
         ...state,
+        result:       null,
         commandEdits: { ...state.commandEdits, [action.key]: action.run },
         completed:    uncompleteFrom(state.completed, "commands"),
       };
+    case "reset_command": {
+      const { [action.key]: _dropped, ...commandEdits } = state.commandEdits;
+      return {
+        ...state,
+        result:    null,
+        commandEdits,
+        completed: uncompleteFrom(state.completed, "commands"),
+      };
+    }
     case "set_overwrite":
       return {
         ...state,
+        result:       null,
         overwrite: action.overwrite,
         completed: uncompleteFrom(state.completed, "review"),
       };

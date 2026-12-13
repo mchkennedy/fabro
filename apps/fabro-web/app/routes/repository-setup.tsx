@@ -151,7 +151,9 @@ export default function RepositorySetup({ params }: { params?: { step?: string }
         currentStep={current}
         completedSteps={completed}
       />
-      <div className="max-w-3xl">
+      {/* The commands and the file review need the room; the other steps read
+          better at a narrower measure. */}
+      <div className={current === "commands" || current === "review" ? "" : "max-w-3xl"}>
         <CurrentStep key={resetCount} step={current} state={state} dispatch={dispatch} />
       </div>
     </div>
@@ -494,9 +496,35 @@ function DetectedProfile({ state, dispatch }: { state: SetupState; dispatch: Dis
   );
 }
 
+const KIND_LABELS: Record<string, string> = {
+  rust:        "Rust",
+  node:        "Node",
+  python:      "Python",
+  go:          "Go",
+  task_runner: "Task runner",
+};
+
+/** "Rust — repository root", "Node — apps/web". */
+function projectTitle(ecosystem: Pick<ProjectEcosystem, "kind" | "root">): string {
+  const where = ecosystem.root === "." ? "repository root" : ecosystem.root;
+  return `${KIND_LABELS[ecosystem.kind] ?? ecosystem.kind} — ${where}`;
+}
+
+/** A settings-style panel whose title keeps the case of the path in it. */
+function ProjectPanel({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="overflow-hidden rounded-md border border-line bg-panel/40">
+      <header className="border-b border-line bg-overlay px-4 py-2.5">
+        <h3 className="text-xs font-medium text-fg-3">{title}</h3>
+      </header>
+      <div className="divide-y divide-line">{children}</div>
+    </section>
+  );
+}
+
 function EcosystemPanel({ ecosystem }: { ecosystem: ProjectEcosystem }) {
   return (
-    <Panel title={`${ecosystem.kind} in ${ecosystem.root}`}>
+    <ProjectPanel title={projectTitle(ecosystem)}>
       {ecosystem.package_manager ? (
         <Row title="Package manager">
           <span className="font-mono text-xs text-fg-2">{ecosystem.package_manager}</span>
@@ -510,7 +538,7 @@ function EcosystemPanel({ ecosystem }: { ecosystem: ProjectEcosystem }) {
           </Row>
         ) : null;
       })}
-    </Panel>
+    </ProjectPanel>
   );
 }
 
@@ -653,11 +681,16 @@ function CommandsStep({ state, dispatch }: { state: SetupState; dispatch: Dispat
   const ecosystems = base.data?.profile.ecosystems ?? [];
 
   const problems = ecosystems.flatMap((ecosystem) =>
-    EDITABLE_SLOTS.map(({ slot }) => state.commandEdits[commandKey(ecosystem, slot)])
-      .filter((text): text is string => text !== undefined)
-      .map(commandTextProblem)
-      .filter((problem): problem is string => problem !== null),
+    EDITABLE_SLOTS.flatMap(({ slot, label }) => {
+      const text = state.commandEdits[commandKey(ecosystem, slot)];
+      const problem = text === undefined ? null : commandTextProblem(text);
+      return problem ? [`${projectTitle(ecosystem)} · ${label}`] : [];
+    }),
   );
+  const problemSummary =
+    problems.length === 0
+      ? null
+      : `Fix ${problems.length === 1 ? "1 invalid command" : `${problems.length} invalid commands`} (${problems.join("; ")}) before continuing.`;
   const hasTest = ecosystems.some((ecosystem) => {
     const edited = state.commandEdits[commandKey(ecosystem, "test")];
     return (edited ?? ecosystem.commands.test?.run ?? "").trim() !== "";
@@ -681,7 +714,7 @@ function CommandsStep({ state, dispatch }: { state: SetupState; dispatch: Dispat
       error={
         base.error
           ? errorMessage(base.error, "The commands could not be loaded.")
-          : problems[0] ?? null
+          : problemSummary
       }
       submitting={false}
       submitDisabled={problems.length > 0 || !base.data}
@@ -700,27 +733,55 @@ function CommandsStep({ state, dispatch }: { state: SetupState; dispatch: Dispat
         </p>
       ) : null}
       {ecosystems.map((ecosystem) => (
-        <Panel key={`${ecosystem.kind}:${ecosystem.root}`} title={`${ecosystem.kind} in ${ecosystem.root}`}>
+        <ProjectPanel key={`${ecosystem.kind}:${ecosystem.root}`} title={projectTitle(ecosystem)}>
           {EDITABLE_SLOTS.map(({ slot, label }) => {
             const key = commandKey(ecosystem, slot);
             const command = ecosystem.commands[slot];
-            const value = state.commandEdits[key] ?? command?.run ?? "";
+            const original = command?.run ?? "";
+            const value = state.commandEdits[key] ?? original;
             const problem = commandTextProblem(value);
+            const edited = key in state.commandEdits && value.trim() !== original.trim();
+            const problemId = `${key}-problem`;
             return (
               <Row
                 key={slot}
                 title={
-                  <span className="inline-flex items-center gap-2">
+                  <span className="inline-flex flex-wrap items-center gap-2">
                     {label}
-                    {command ? <Badge>{SOURCE_LABELS[command.source] ?? command.source}</Badge> : null}
-                    {command?.confidence === "low" ? <Badge>a guess</Badge> : null}
+                    {edited ? (
+                      <Badge>edited</Badge>
+                    ) : command ? (
+                      <Badge>{SOURCE_LABELS[command.source] ?? command.source}</Badge>
+                    ) : null}
+                    {!edited && command?.confidence === "low" ? <Badge>a guess</Badge> : null}
                   </span>
                 }
-                help={command?.evidence ? `From ${command.evidence}` : undefined}
+                help={
+                  edited ? (
+                    <>
+                      {original ? (
+                        <>
+                          Was <code className="font-mono break-all">{original}</code>.{" "}
+                        </>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="rounded text-teal-300 hover:text-teal-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500"
+                        onClick={() => dispatch({ type: "reset_command", key })}
+                      >
+                        Reset
+                      </button>
+                    </>
+                  ) : command?.evidence ? (
+                    `From ${command.evidence}`
+                  ) : undefined
+                }
               >
                 <input
                   aria-label={`${ecosystem.kind} ${label} command in ${ecosystem.root}`}
-                  className={`${INPUT_CLASS} font-mono ${problem ? "outline-coral/60" : ""}`}
+                  aria-invalid={problem ? true : undefined}
+                  aria-describedby={problem ? problemId : undefined}
+                  className={`${INPUT_CLASS} font-mono ${problem ? "outline-coral focus:outline-coral" : ""}`}
                   value={value}
                   placeholder="None"
                   spellCheck={false}
@@ -729,6 +790,11 @@ function CommandsStep({ state, dispatch }: { state: SetupState; dispatch: Dispat
                     dispatch({ type: "edit_command", key, run: event.target.value })
                   }
                 />
+                {problem ? (
+                  <p id={problemId} role="alert" className="mt-1.5 text-xs/5 text-coral">
+                    {problem}
+                  </p>
+                ) : null}
               </Row>
             );
           })}
@@ -742,7 +808,7 @@ function CommandsStep({ state, dispatch }: { state: SetupState; dispatch: Dispat
               </HelpDisclosure>
             </div>
           ) : null}
-        </Panel>
+        </ProjectPanel>
       ))}
       {base.data && ecosystems.length > 0 && !hasTest ? <Notes warnings={[NO_TEST_WARNING]} /> : null}
     </StepPanel>
@@ -796,6 +862,25 @@ function hasErrors(preview: ProjectSetupPreview): boolean {
   return preview.diagnostics.some((entry) => entry.diagnostic.severity === "error");
 }
 
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** What applying will do, counted from the preview. */
+function reviewSummary(preview: ProjectSetupPreview | undefined, mode: string): string {
+  if (!preview) return "These are the files Fabro will write. Nothing has been written yet.";
+  const count = (status: string) => preview.files.filter((file) => file.status === status).length;
+  const parts = [`add ${plural(count("create"), "new file", "new files")}`];
+  if (count("overwrite") > 0) {
+    parts.push(`replace ${plural(count("overwrite"), "existing file", "existing files")}`);
+  }
+  if (count("skip") > 0) {
+    parts.push(`leave ${plural(count("skip"), "existing file", "existing files")} unchanged`);
+  }
+  const what = mode === "initial_commit" ? "The first commit" : "The pull request";
+  return `${what} will ${parts.join(", ")}. Nothing has been written yet.`;
+}
+
 function ReviewStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch }) {
   const navigate = useNavigate();
   const { base, full } = useSetupPreviews(state);
@@ -817,13 +902,15 @@ function ReviewStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch
     !preview
     || hasErrors(preview)
     || preview.files.every((file) => file.status === "skip");
-  const hasExisting = preview?.files.some((file) => file.status !== "create") ?? false;
+  const existingPaths =
+    preview?.files.filter((file) => file.status !== "create").map((file) => file.path) ?? [];
+  const hasExisting = existingPaths.length > 0;
 
   return (
     <StepPanel
       titleAs="h2"
       title="Review the files"
-      description="These are the files Fabro will write. Nothing has been written yet."
+      description={reviewSummary(preview, setupMode(state))}
       error={error ? errorMessage(error, "The preview could not be created.") : null}
       submitting={false}
       submitDisabled={blocked}
@@ -868,20 +955,27 @@ function ReviewStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch
           ) : null}
           <Notes warnings={preview.warnings} />
           {hasExisting ? (
-            <label className="flex items-center gap-3 text-sm text-fg-2">
+            <label className="flex items-start gap-3 text-sm text-fg-2">
               <Switch
                 checked={state.overwrite}
                 onChange={(overwrite: boolean) => dispatch({ type: "set_overwrite", overwrite })}
-                aria-label="Replace existing files"
-                className="group relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full bg-overlay-strong outline-1 -outline-offset-1 outline-line-strong transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 data-checked:bg-teal-500"
+                aria-label="Replace the files that already exist"
+                className="group relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full bg-overlay-strong outline-1 -outline-offset-1 outline-line-strong transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 data-checked:bg-teal-500"
               >
                 <span className="pointer-events-none inline-block size-4 translate-x-0.5 rounded-full bg-fg shadow-sm transition-transform duration-150 group-data-checked:translate-x-[1.125rem]" />
               </Switch>
-              Replace existing files
+              <span>
+                Replace the {plural(existingPaths.length, "file", "files")} that already{" "}
+                {existingPaths.length === 1 ? "exists" : "exist"}:{" "}
+                <span className="font-mono text-xs text-fg-3">{existingPaths.join(", ")}</span>
+                <span className="mt-0.5 block text-xs/5 text-fg-3">
+                  Only these are affected. Nothing else in the repository is changed or removed.
+                </span>
+              </span>
             </label>
           ) : null}
           {preview.files.every((file) => file.status === "skip") ? (
-            <ErrorMessage message="Every setup file already exists. Turn on “Replace existing files” to write them." />
+            <ErrorMessage message="Every setup file already exists. Turn on the switch above to replace them." />
           ) : null}
           <FileReview files={preview.files} />
         </div>
@@ -1015,7 +1109,7 @@ function ResultScreen({ state }: { state: SetupState }) {
         </h2>
         <p className="mt-3 max-w-[56ch] text-sm/6 text-fg-3 text-pretty">
           {result.pull_request
-            ? "The workflows can be used on the default branch once the pull request is merged."
+            ? "Nothing in the repository changes until the pull request is merged."
             : `The workflows are on ${result.branch} and ready to use.`}
         </p>
       </header>
@@ -1033,16 +1127,43 @@ function ResultScreen({ state }: { state: SetupState }) {
         <SummaryRow label="Files" value={String(result.files.length)} />
       </dl>
       <div>
-        <p className="text-sm font-medium text-fg">Start the first run</p>
-        <div className="mt-2 flex items-start justify-between gap-2 rounded-md bg-panel-alt px-3 py-2 outline-1 -outline-offset-1 outline-white/10">
-          <code className="font-mono text-sm text-fg-2 break-all">{command}</code>
-          <CopyButton value={command} label="Copy command" />
-        </div>
+        <p className="text-sm font-medium text-fg">What to do next</p>
+        <ol className="mt-2 list-decimal space-y-2 pl-5 text-sm/6 text-fg-2">
+          {result.pull_request ? (
+            <li>
+              Review and merge pull request #{result.pull_request.number} on GitHub. The
+              workflows cannot be run from{" "}
+              <span className="font-mono text-xs">{state.analysis?.default_branch ?? "the default branch"}</span>{" "}
+              until it is merged.
+            </li>
+          ) : null}
+          <li>
+            Start the first run from a checkout of the repository
+            {state.pack === "sdlc"
+              ? ", replacing <name> with a short name for the change, such as add-search:"
+              : ":"}
+            <div className="mt-2 flex items-start justify-between gap-2 rounded-md bg-panel-alt px-3 py-2 outline-1 -outline-offset-1 outline-white/10">
+              <code className="font-mono text-sm text-fg-2 break-all">{command}</code>
+              <CopyButton value={command} label="Copy command" />
+            </div>
+          </li>
+        </ol>
       </div>
       <div className="flex justify-end gap-3">
-        <Link to="/runs" className={PRIMARY_BUTTON_CLASS}>
+        <Link to="/runs" className={result.pull_request ? SECONDARY_BUTTON_CLASS : PRIMARY_BUTTON_CLASS}>
           Go to runs
         </Link>
+        {result.pull_request ? (
+          <a
+            href={result.pull_request.html_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={PRIMARY_BUTTON_CLASS}
+          >
+            Open pull request on GitHub
+            <ArrowTopRightOnSquareIcon className="size-4 shrink-0" />
+          </a>
+        ) : null}
       </div>
     </div>
   );
