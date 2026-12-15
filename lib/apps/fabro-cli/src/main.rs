@@ -240,14 +240,21 @@ async fn main_inner(worker_credentials: commands::run::WorkerCredentials) -> (St
     debug!(command = %command_name, "CLI command started");
     let foreground_server_log_bootstrap = pre_tracing_bootstrap.foreground_server_log_bootstrap;
 
-    let upgrade_handle = if matches!(
-        command.as_ref(),
-        Commands::RunCmd(RunCommands::Run(_) | RunCommands::Create(_))
-            | Commands::Exec(_)
-            | Commands::Repo(_)
-            | Commands::Install { .. }
-    ) {
-        commands::upgrade::spawn_upgrade_check(base_ctx.user_settings().cli.updates.check, printer)
+    // `repo init` prompts on the terminal. The upgrade check starts `gh`
+    // subprocesses, and the signal each one raises on exit interrupts a
+    // pending key read, which cancels the prompt. For those commands the
+    // check runs after the command instead of beside it.
+    let prompts_on_terminal = matches!(command.as_ref(), Commands::Repo(_) | Commands::Init(_));
+    let checks_for_upgrade = prompts_on_terminal
+        || matches!(
+            command.as_ref(),
+            Commands::RunCmd(RunCommands::Run(_) | RunCommands::Create(_))
+                | Commands::Exec(_)
+                | Commands::Install { .. }
+        );
+    let check_updates = base_ctx.user_settings().cli.updates.check;
+    let mut upgrade_handle = if checks_for_upgrade && !prompts_on_terminal {
+        commands::upgrade::spawn_upgrade_check(check_updates, printer)
     } else {
         None
     };
@@ -322,6 +329,9 @@ async fn main_inner(worker_credentials: commands::run::WorkerCredentials) -> (St
             }
             Commands::Repo(ns) => {
                 commands::repo::dispatch(ns, &base_ctx).await?;
+            }
+            Commands::Init(args) => {
+                commands::repo::init(&args, &base_ctx).await?;
             }
             Commands::Install { args, command } => {
                 Box::pin(commands::install::execute(&args, command, &base_ctx)).await?;
@@ -418,6 +428,9 @@ async fn main_inner(worker_credentials: commands::run::WorkerCredentials) -> (St
     .await;
 
     // Print upgrade notice after command completes (non-blocking during execution)
+    if prompts_on_terminal {
+        upgrade_handle = commands::upgrade::spawn_upgrade_check(check_updates, printer);
+    }
     if let Some(handle) = upgrade_handle {
         let _ = handle.await;
     }

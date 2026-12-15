@@ -20,7 +20,9 @@
             "pages": [
               "getting-started/introduction",
               "getting-started/why-fabro",
-              "getting-started/quick-start"
+              "getting-started/quick-start",
+              "getting-started/project-init",
+              "getting-started/repository-setup"
             ]
           },
           {

@@ -47,6 +47,10 @@ tags:
     description: Platform configuration
   - name: System
     description: Server runtime, maintenance, and event streaming
+  - name: Repos
+    description: Repository hosts and the repositories their credentials reach
+  - name: Project Setup
+    description: Analyze an existing repository and commit Fabro's workflow files to it
 
 security:
   - BearerAuth: []
@@ -5873,6 +5877,309 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RepoCheckResponse"
+
+  /api/v1/repo-hosts:
+    get:
+      operationId: listRepoHosts
+      tags: [Repos]
+      summary: List repository hosts
+      description: |
+        The repository hosts the server is configured to reach, with what each
+        can do. GitHub is the only host. An unconfigured host is listed with
+        `configured: false` so the client can point the user at settings.
+      responses:
+        "200":
+          description: Configured repository hosts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoHostList"
+
+  /api/v1/repos/{host}:
+    get:
+      operationId: listRepositories
+      tags: [Repos]
+      summary: List repositories a host credential reaches
+      description: |
+        Lists the repositories the server's credential for `host` can reach,
+        most recently pushed first. The server fetches up to 1,000 from the
+        host, caches them briefly, and filters and pages in memory, because
+        GitHub's installation listing has no search.
+      parameters:
+        - name: host
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/RepoHostId"
+        - name: query
+          in: query
+          required: false
+          description: Case-insensitive substring of `owner/name`.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageOffset"
+      responses:
+        "200":
+          description: Paginated repositories
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedRepoSummaryList"
+        "400":
+          description: Unknown host or invalid paging
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The host refused or failed the listing
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The host is not configured on the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/project-setup/analyses:
+    post:
+      operationId: startProjectSetupAnalysis
+      tags: [Project Setup]
+      summary: Start analyzing a repository
+      description: |
+        Starts an analysis of an existing repository. The server reads the
+        repository's metadata from the host, refuses one over its size cap,
+        and decides emptiness through the host's API without cloning. For a
+        repository with commits it checks out the branch into a hardened,
+        evictable cache and detects the build tooling. Poll the URL in the
+        Location header. Analyses are held in memory: a server restart loses
+        them and polling answers 404, after which the client starts again.
+        A second request for a repository and branch already being analyzed
+        returns the running analysis.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartProjectSetupAnalysisRequest"
+      responses:
+        "202":
+          description: Analysis accepted
+          headers:
+            Location:
+              description: URL of the analysis.
+              schema:
+                type: string
+                format: uri-reference
+            Retry-After:
+              description: Suggested number of seconds before polling.
+              schema:
+                type: integer
+                minimum: 0
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectSetupAnalysisAccepted"
+        "400":
+          description: Invalid repository or branch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Too many analyses are held; try again shortly
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The host is not configured on the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/project-setup/analyses/{id}:
+    get:
+      operationId: getProjectSetupAnalysis
+      tags: [Project Setup]
+      summary: Get a repository analysis
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The analysis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectSetupAnalysis"
+        "404":
+          description: Unknown analysis, or one lost to its time limit or a restart
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/project-setup/preview:
+    post:
+      operationId: previewProjectSetup
+      tags: [Project Setup]
+      summary: Render and validate the files project setup would write
+      description: |
+        Re-detects the repository at `head_sha` on the server, applies the
+        command overrides, renders the chosen pack and validates every
+        generated workflow. The client never sends a profile or file
+        contents. Answers 409 when the branch moved since analysis or an empty
+        repository gained a commit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectSetupPreviewRequest"
+      responses:
+        "200":
+          description: The files, their status and diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectSetupPreview"
+        "400":
+          description: Invalid repository, branch or options
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The branch moved or an empty repository gained a commit (`head_moved`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A command override was refused, or the repository holds a symlink at a generated path
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The host is not configured on the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/project-setup/apply:
+    post:
+      operationId: applyProjectSetup
+      tags: [Project Setup]
+      summary: Commit the generated files
+      description: |
+        Repeats the preview on the server, then commits the files. For a
+        repository with commits the files go on a new `fabro/project-setup`
+        branch (with a numeric suffix when taken) and a pull request is
+        opened; an existing branch is never pushed to or moved. For an empty
+        repository, and only when the server itself finds it empty at apply
+        time, the files are the initial commit of the default branch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectSetupApplyRequest"
+      responses:
+        "201":
+          description: The commit, branch and pull request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectSetupApplyResult"
+        "400":
+          description: Invalid repository, branch or options
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The branch moved, an empty repository gained a commit, or the mode does not fit the repository
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The generated workflows did not validate, or every file would be skipped
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The host refused the commit or the pull request
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The host is not configured on the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   # ── Models ───────────────────────────────────────────────────────────
 
@@ -17314,6 +17621,518 @@ components:
         install_url:
           type: ["string", "null"]
           description: GitHub App installation URL when the repo is not yet accessible.
+
+    # ── Project setup ───────────────────────────────────────────────────
+    # The Project* profile, gate, pack, stack and override schemas describe
+    # `fabro-scaffold`'s own types, which `fabro-api` reuses through
+    # `with_replacement`; `fabro-api/tests/project_setup_round_trip.rs`
+    # checks their serde shape against these schemas.
+
+    ProjectProfile:
+      description: The build tooling of a repository and the facts setup needs about it.
+      type: object
+      additionalProperties: false
+      required: [ecosystems, repo]
+      properties:
+        ecosystems:
+          type: array
+          description: One entry per toolchain root. Empty when nothing was detected.
+          items:
+            $ref: "#/components/schemas/ProjectEcosystem"
+        repo:
+          $ref: "#/components/schemas/ProjectRepoFacts"
+
+    ProjectEcosystem:
+      description: One toolchain rooted at one directory.
+      type: object
+      additionalProperties: false
+      required: [kind, root, package_manager, toolchain, commands]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ProjectEcosystemKind"
+        root:
+          type: string
+          description: Directory of the manifest relative to the repository root; `.` for the root.
+        package_manager:
+          type: ["string", "null"]
+        toolchain:
+          type: ["string", "null"]
+          description: A pinned toolchain version, when the repository names one.
+        commands:
+          $ref: "#/components/schemas/ProjectCommands"
+
+    ProjectEcosystemKind:
+      type: string
+      enum: [rust, node, python, go, task_runner]
+
+    ProjectCommands:
+      description: The commands that prepare and check one ecosystem.
+      type: object
+      additionalProperties: false
+      required: [toolchain, setup, format_check, build, lint, typecheck, test]
+      properties:
+        toolchain:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectCommand"
+            - type: "null"
+        setup:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectCommand"
+            - type: "null"
+        format_check:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectCommand"
+            - type: "null"
+        build:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectCommand"
+            - type: "null"
+        lint:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectCommand"
+            - type: "null"
+        typecheck:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectCommand"
+            - type: "null"
+        test:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectCommand"
+            - type: "null"
+
+    ProjectCommand:
+      description: One shell command and where it came from.
+      type: object
+      additionalProperties: false
+      required: [run, source, evidence, confidence]
+      properties:
+        run:
+          type: string
+        source:
+          $ref: "#/components/schemas/ProjectCommandSource"
+        evidence:
+          type: ["string", "null"]
+          description: The file that led to this command, relative to the repository root.
+        confidence:
+          $ref: "#/components/schemas/ProjectCommandConfidence"
+
+    ProjectCommandSource:
+      type: string
+      enum: [user, task_runner, manifest_script, ecosystem_default, preset]
+
+    ProjectCommandConfidence:
+      type: string
+      enum: [low, medium, high]
+
+    ProjectRepoFacts:
+      description: Facts about the repository that are not build commands.
+      type: object
+      additionalProperties: false
+      required: [github_remote, default_branch, agent_docs, private_registries]
+      properties:
+        github_remote:
+          type: boolean
+        default_branch:
+          type: string
+        agent_docs:
+          type: array
+          items:
+            type: string
+        private_registries:
+          type: array
+          description: Config files that point at a private package registry.
+          items:
+            type: string
+
+    ProjectGatePolicy:
+      type: string
+      description: "`off`: the gate is not in the workflow. `optional`: it asks unless a run turns it off. `required`: it always asks."
+      enum: ["off", optional, required]
+
+    ProjectGates:
+      description: The policy of each human gate in the delivery pack.
+      type: object
+      additionalProperties: false
+      required: [spec, architecture, pre_pr]
+      properties:
+        spec:
+          $ref: "#/components/schemas/ProjectGatePolicy"
+        architecture:
+          $ref: "#/components/schemas/ProjectGatePolicy"
+        pre_pr:
+          $ref: "#/components/schemas/ProjectGatePolicy"
+
+    ProjectPack:
+      type: string
+      description: "`sdlc` is the delivery workflows; `minimal` is one hello workflow."
+      enum: [minimal, sdlc]
+
+    ProjectStack:
+      type: string
+      description: A stack preset for a repository with nothing to detect yet.
+      enum: [rust, node, python, go, generic]
+
+    ProjectCommandSlot:
+      type: string
+      enum: [setup, format_check, build, lint, typecheck, test]
+
+    ProjectCommandOverride:
+      description: |
+        Replace one detected command. An empty `run` removes it. `root` and
+        `kind` must name a detected ecosystem; `run` is one line of at most
+        2,000 characters with no control characters and no template syntax.
+      type: object
+      additionalProperties: false
+      required: [root, kind, slot, run]
+      properties:
+        root:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ProjectEcosystemKind"
+        slot:
+          $ref: "#/components/schemas/ProjectCommandSlot"
+        run:
+          type: string
+          maxLength: 2000
+
+    RepoHostId:
+      type: string
+      enum: [github]
+
+    RepoHostCapabilities:
+      type: object
+      required: [list_repositories, commit_files, pull_requests, initial_commit]
+      properties:
+        list_repositories:
+          type: boolean
+        commit_files:
+          type: boolean
+        pull_requests:
+          type: boolean
+        initial_commit:
+          type: boolean
+
+    RepoHost:
+      description: A repository host the server can reach.
+      type: object
+      required: [id, name, configured, capabilities, new_repository_url]
+      properties:
+        id:
+          $ref: "#/components/schemas/RepoHostId"
+        name:
+          type: string
+          example: GitHub
+        configured:
+          type: boolean
+          description: Whether the server has working credentials for the host.
+        strategy:
+          type: ["string", "null"]
+          description: How the server authenticates, such as `app` or `token`.
+        install_url:
+          type: ["string", "null"]
+          description: Where to give the GitHub App access to more repositories.
+        new_repository_url:
+          type: string
+          description: Where to create a repository on the host.
+        capabilities:
+          $ref: "#/components/schemas/RepoHostCapabilities"
+
+    RepoHostList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/RepoHost"
+
+    RepoSummary:
+      description: A repository a host credential reaches.
+      type: object
+      required: [slug, owner, name, private, default_branch, empty_hint, archived]
+      properties:
+        slug:
+          type: string
+          example: acme/app
+        owner:
+          type: string
+        name:
+          type: string
+        private:
+          type: boolean
+        default_branch:
+          type: string
+        pushed_at:
+          type: ["string", "null"]
+        empty_hint:
+          type: boolean
+          description: |
+            True when the host reports no stored data. Only a hint for the
+            picker; analysis decides emptiness through the host's API.
+        archived:
+          type: boolean
+
+    PaginatedRepoSummaryList:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/RepoSummary"
+        meta:
+          $ref: "#/components/schemas/PaginationMeta"
+
+    StartProjectSetupAnalysisRequest:
+      type: object
+      required: [host, repository]
+      additionalProperties: false
+      properties:
+        host:
+          $ref: "#/components/schemas/RepoHostId"
+        repository:
+          type: string
+          description: "`owner/name`."
+          example: acme/app
+        branch:
+          type: ["string", "null"]
+          description: The branch to analyze; the default branch when null.
+
+    ProjectSetupAnalysisStatus:
+      type: string
+      enum: [queued, running, succeeded, failed]
+
+    ProjectSetupAnalysisAccepted:
+      type: object
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        status:
+          $ref: "#/components/schemas/ProjectSetupAnalysisStatus"
+
+    ProjectSetupError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: repository_too_large
+        message:
+          type: string
+
+    ProjectSetupAnalysis:
+      description: A repository analysis. `profile` is set once a repository with commits is analyzed.
+      type: object
+      required: [id, status, host, repository, warnings, existing_fabro_files]
+      properties:
+        id:
+          type: string
+        status:
+          $ref: "#/components/schemas/ProjectSetupAnalysisStatus"
+        host:
+          $ref: "#/components/schemas/RepoHostId"
+        repository:
+          type: string
+        branch:
+          type: ["string", "null"]
+          description: The analyzed branch; the default branch when the request named none.
+        default_branch:
+          type: ["string", "null"]
+        head_sha:
+          type: ["string", "null"]
+          description: The analyzed commit; null for an empty repository.
+        empty:
+          type: ["boolean", "null"]
+          description: Whether the repository has no commits; null until known.
+        profile:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectProfile"
+            - type: "null"
+        warnings:
+          type: array
+          items:
+            type: string
+        existing_fabro_files:
+          type: array
+          description: Files already under `.fabro/` at the analyzed commit.
+          items:
+            type: string
+        error:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectSetupError"
+            - type: "null"
+
+    ProjectSetupMode:
+      type: string
+      description: "`pull_request` for a repository with commits; `initial_commit` for an empty one."
+      enum: [pull_request, initial_commit]
+
+    ProjectSetupPreviewRequest:
+      type: object
+      required: [host, repository, pack, gates]
+      additionalProperties: false
+      properties:
+        host:
+          $ref: "#/components/schemas/RepoHostId"
+        repository:
+          type: string
+        branch:
+          type: ["string", "null"]
+          description: The branch analyzed; the default branch when null.
+        head_sha:
+          type: ["string", "null"]
+          description: The commit analysis reported; null for an empty repository.
+        pack:
+          $ref: "#/components/schemas/ProjectPack"
+        stack:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectStack"
+            - type: "null"
+        gates:
+          $ref: "#/components/schemas/ProjectGates"
+        command_overrides:
+          type: array
+          default: []
+          items:
+            $ref: "#/components/schemas/ProjectCommandOverride"
+        overwrite:
+          type: boolean
+          default: false
+          description: Replace files that already exist instead of keeping them.
+
+    ProjectSetupFileStatus:
+      type: string
+      enum: [create, overwrite, skip]
+
+    ProjectSetupFile:
+      type: object
+      required: [path, status, contents]
+      properties:
+        path:
+          type: string
+        status:
+          $ref: "#/components/schemas/ProjectSetupFileStatus"
+        contents:
+          type: string
+        existing_contents:
+          type: ["string", "null"]
+          description: The file at the analyzed commit, for an existing file.
+
+    ProjectSetupDiagnostic:
+      type: object
+      required: [workflow, diagnostic]
+      properties:
+        workflow:
+          type: string
+          description: The generated workflow the diagnostic is about.
+        diagnostic:
+          $ref: "#/components/schemas/WorkflowDiagnostic"
+
+    ProjectSetupPullRequest:
+      type: object
+      required: [number, html_url, title, branch]
+      properties:
+        number:
+          type: integer
+          format: int64
+        html_url:
+          type: string
+        title:
+          type: string
+        branch:
+          type: string
+
+    ProjectSetupPreview:
+      type: object
+      required: [repository, default_branch, base_branch, mode, profile, files, diagnostics, warnings, open_setup_pull_requests]
+      properties:
+        repository:
+          type: string
+        default_branch:
+          type: string
+        base_branch:
+          type: string
+          description: The branch the pull request targets, or the branch an initial commit creates.
+        head_sha:
+          type: ["string", "null"]
+        mode:
+          $ref: "#/components/schemas/ProjectSetupMode"
+        profile:
+          $ref: "#/components/schemas/ProjectProfile"
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectSetupFile"
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectSetupDiagnostic"
+        warnings:
+          type: array
+          items:
+            type: string
+        open_setup_pull_requests:
+          type: array
+          description: Open pull requests from an earlier setup of this repository.
+          items:
+            $ref: "#/components/schemas/ProjectSetupPullRequest"
+
+    ProjectSetupApplyRequest:
+      description: The preview request plus the mode, which must fit the repository.
+      type: object
+      required: [host, repository, pack, gates, mode]
+      additionalProperties: false
+      properties:
+        host:
+          $ref: "#/components/schemas/RepoHostId"
+        repository:
+          type: string
+        branch:
+          type: ["string", "null"]
+        head_sha:
+          type: ["string", "null"]
+        pack:
+          $ref: "#/components/schemas/ProjectPack"
+        stack:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectStack"
+            - type: "null"
+        gates:
+          $ref: "#/components/schemas/ProjectGates"
+        command_overrides:
+          type: array
+          default: []
+          items:
+            $ref: "#/components/schemas/ProjectCommandOverride"
+        overwrite:
+          type: boolean
+          default: false
+        mode:
+          $ref: "#/components/schemas/ProjectSetupMode"
+
+    ProjectSetupApplyResult:
+      type: object
+      required: [mode, repository, branch, commit_sha, files]
+      properties:
+        mode:
+          $ref: "#/components/schemas/ProjectSetupMode"
+        repository:
+          type: string
+        branch:
+          type: string
+          description: The new setup branch, or the default branch for an initial commit.
+        commit_sha:
+          type: string
+        pull_request:
+          oneOf:
+            - $ref: "#/components/schemas/ProjectSetupPullRequest"
+            - type: "null"
+        files:
+          type: array
+          description: The files the commit wrote.
+          items:
+            type: string
 
     DiagnosticsReport:
       description: Server health diagnostics report.

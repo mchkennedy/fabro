@@ -16,6 +16,8 @@ const GIT_FETCH_TIMEOUT: Duration = Duration::from_mins(1);
 const GIT_WORKTREE_ADD_TIMEOUT: Duration = Duration::from_secs(30);
 const GIT_WORKTREE_PRUNE_TIMEOUT: Duration = Duration::from_secs(10);
 const GIT_REV_PARSE_TIMEOUT: Duration = Duration::from_secs(10);
+const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_PUSH_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// Error returned while preparing a checkout from a git source.
 #[derive(thiserror::Error, Debug)]
@@ -59,6 +61,85 @@ pub(crate) enum GitCheckoutError {
         #[source]
         source: GitCommandError,
     },
+    #[error("failed to create the initial commit")]
+    InitialCommit {
+        #[source]
+        source: GitCommandError,
+    },
+    #[error("failed to push the initial commit")]
+    Push {
+        #[source]
+        source: GitCommandError,
+    },
+}
+
+impl GitCommandError {
+    /// True when a push was refused because the remote branch already has
+    /// commits the push does not contain.
+    pub(crate) fn is_push_rejection(&self) -> bool {
+        matches!(self, Self::Exit { message } if ["[rejected]", "non-fast-forward", "fetch first"]
+            .iter()
+            .any(|marker| message.contains(marker)))
+    }
+}
+
+/// The lock and directory key of a repository's cached clone. GitHub names
+/// are case-insensitive, so both spellings of one repository share a clone
+/// and a lock.
+fn cache_key(repo: &GitHubRepositorySlug) -> (String, String) {
+    (
+        repo.owner().to_ascii_lowercase(),
+        repo.repo().to_ascii_lowercase(),
+    )
+}
+
+/// Isolation for git commands that touch repositories the server does not
+/// control, such as a project-setup checkout of a user's repository: no
+/// system or global git configuration, no LFS smudge, no symlinks or hooks
+/// in a checkout, and no `file://` or local-path transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GitIsolation {
+    allow_local_transport: bool,
+}
+
+impl GitIsolation {
+    pub(crate) const fn strict() -> Self {
+        Self {
+            allow_local_transport: false,
+        }
+    }
+
+    /// Strict isolation except that local paths may be cloned, so tests can
+    /// use a bare repository on disk as the remote.
+    #[cfg(test)]
+    pub(crate) const fn allowing_local_transport() -> Self {
+        Self {
+            allow_local_transport: true,
+        }
+    }
+
+    fn config_args(self) -> Vec<String> {
+        let mut args = vec![
+            "-c".to_string(),
+            "core.symlinks=false".to_string(),
+            "-c".to_string(),
+            "core.hooksPath=/dev/null".to_string(),
+        ];
+        if !self.allow_local_transport {
+            args.extend(["-c".to_string(), "protocol.file.allow=never".to_string()]);
+        }
+        args
+    }
+
+    fn env() -> [(&'static str, &'static str); 4] {
+        [
+            // Push rejections are recognized by git's English messages.
+            ("LC_ALL", "C"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_LFS_SKIP_SMUDGE", "1"),
+        ]
+    }
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -90,6 +171,7 @@ pub(crate) enum GitCommandError {
 pub(crate) struct GitRepoCache {
     cache_root: PathBuf,
     locks:      KeyedMutex<(String, String)>,
+    isolation:  Option<GitIsolation>,
 }
 
 impl GitRepoCache {
@@ -97,13 +179,38 @@ impl GitRepoCache {
         Self {
             cache_root,
             locks: KeyedMutex::new(),
+            isolation: None,
+        }
+    }
+
+    /// A cache whose every git command runs with `isolation`.
+    pub(crate) fn isolated(cache_root: PathBuf, isolation: GitIsolation) -> Self {
+        Self {
+            cache_root,
+            locks: KeyedMutex::new(),
+            isolation: Some(isolation),
+        }
+    }
+
+    /// The directory the bare clones live under.
+    pub(crate) fn root(&self) -> &Path {
+        &self.cache_root
+    }
+
+    /// Delete the bare clone of `repo`, waiting for any checkout of it in
+    /// progress. Worktrees already handed out are the callers' and are kept.
+    pub(crate) async fn evict(&self, repo: &GitHubRepositorySlug) -> std::io::Result<()> {
+        let _guard = self.locks.lock(cache_key(repo)).await;
+        match fs::remove_dir_all(self.bare_dir(repo)).await {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
         }
     }
 
     fn bare_dir(&self, repo: &GitHubRepositorySlug) -> PathBuf {
-        self.cache_root
-            .join(repo.owner())
-            .join(format!("{}.git", repo.repo()))
+        let (owner, name) = cache_key(repo);
+        self.cache_root.join(owner).join(format!("{name}.git"))
     }
 
     /// Prepare a worktree containing the requested ref of `repo`, fetched from
@@ -122,10 +229,7 @@ impl GitRepoCache {
         args: WorktreePrepareInput<'_>,
         clone_url: &str,
     ) -> Result<String, GitCheckoutError> {
-        let _guard = self
-            .locks
-            .lock((args.repo.owner().to_string(), args.repo.repo().to_string()))
-            .await;
+        let _guard = self.locks.lock(cache_key(args.repo)).await;
         let bare_dir = self.bare_dir(args.repo);
 
         match self.try_prepare_worktree(&bare_dir, &args, clone_url).await {
@@ -169,27 +273,34 @@ impl GitRepoCache {
                     }
                 })?;
             }
-            run_git_plan(build_bare_clone_plan(clone_url, bare_dir, args.auth))
-                .await
-                .map_err(|source| GitCheckoutError::Clone { source })?;
+            run_git_plan(
+                build_bare_clone_plan(clone_url, bare_dir, args.auth).isolate(self.isolation),
+            )
+            .await
+            .map_err(|source| GitCheckoutError::Clone { source })?;
         }
 
         let fetch_target = args.selector;
-        run_git_plan(build_bare_fetch_plan(
-            bare_dir,
-            clone_url,
-            &fetch_target.selector(),
-            args.auth,
-        ))
+        run_git_plan(
+            build_bare_fetch_plan(bare_dir, clone_url, &fetch_target.selector(), args.auth)
+                .isolate(self.isolation),
+        )
         .await
         .map_err(|source| fetch_target.checkout_error(source))?;
 
-        let checked_out_sha = run_git_plan(build_rev_parse_fetch_head_plan(bare_dir))
-            .await
-            .map_err(|source| GitCheckoutError::ResolveCommit { source })
-            .map(|stdout| String::from_utf8_lossy(&stdout).trim().to_string())?;
+        let checked_out_sha =
+            run_git_plan(build_rev_parse_fetch_head_plan(bare_dir).isolate(self.isolation))
+                .await
+                .map_err(|source| GitCheckoutError::ResolveCommit { source })
+                .map(|stdout| String::from_utf8_lossy(&stdout).trim().to_string())?;
 
-        add_worktree_with_stale_retry(bare_dir, args.worktree_dir, &checked_out_sha).await?;
+        add_worktree_with_stale_retry(
+            bare_dir,
+            args.worktree_dir,
+            &checked_out_sha,
+            self.isolation,
+        )
+        .await?;
 
         Ok(checked_out_sha)
     }
@@ -367,6 +478,22 @@ impl GitCommandPlan {
         self
     }
 
+    /// Apply `isolation`, when given: its `-c` options go before the
+    /// subcommand and its environment beside the existing one.
+    fn isolate(mut self, isolation: Option<GitIsolation>) -> Self {
+        if let Some(isolation) = isolation {
+            let mut args = isolation.config_args();
+            args.append(&mut self.args);
+            self.args = args;
+            self.env.extend(
+                GitIsolation::env()
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
+            );
+        }
+        self
+    }
+
     fn with_auth(mut self, clone_url: &str, auth: Option<&GitAuthConfig>) -> Self {
         if let Some(auth) = auth {
             self.env.extend(auth.git_env(clone_url));
@@ -453,8 +580,10 @@ async fn add_worktree_with_stale_retry(
     bare_dir: &Path,
     worktree_dir: &Path,
     target: &str,
+    isolation: Option<GitIsolation>,
 ) -> Result<(), GitCheckoutError> {
-    match run_git_plan(build_worktree_add_plan(bare_dir, worktree_dir, target)).await {
+    let add = || build_worktree_add_plan(bare_dir, worktree_dir, target).isolate(isolation);
+    match run_git_plan(add()).await {
         Ok(_) => Ok(()),
         Err(first_err) => {
             tracing::warn!(
@@ -463,19 +592,103 @@ async fn add_worktree_with_stale_retry(
                 worktree_dir = %worktree_dir.display(),
                 "git worktree add failed; pruning stale worktree entries and retrying"
             );
-            if let Err(prune_err) = run_git_plan(build_worktree_prune_plan(bare_dir)).await {
+            if let Err(prune_err) =
+                run_git_plan(build_worktree_prune_plan(bare_dir).isolate(isolation)).await
+            {
                 tracing::warn!(
                     error = ?prune_err,
                     bare_dir = %bare_dir.display(),
                     "failed to prune stale git worktree entries"
                 );
             }
-            run_git_plan(build_worktree_add_plan(bare_dir, worktree_dir, target))
+            run_git_plan(add())
                 .await
                 .map(|_| ())
                 .map_err(|source| GitCheckoutError::AddWorktree { source })
         }
     }
+}
+
+/// The committer of an initial commit.
+pub(crate) struct CommitIdentity<'a> {
+    pub name:  &'a str,
+    pub email: &'a str,
+}
+
+/// Commit everything in `dir`, a fresh directory the caller filled, as the
+/// root commit of `branch` and push it to `remote_url`.
+///
+/// The push has no force option: when the remote branch already exists the
+/// push is rejected ([`GitCommandError::is_push_rejection`]) and nothing on
+/// the remote changes. Credentials travel only in git's environment-based
+/// config, never in the URL, and every command runs with `isolation`.
+pub(crate) async fn push_initial_commit(
+    dir: &Path,
+    remote_url: &str,
+    branch: &str,
+    message: &str,
+    identity: &CommitIdentity<'_>,
+    auth: Option<&GitAuthConfig>,
+    isolation: GitIsolation,
+) -> Result<String, GitCheckoutError> {
+    let local = |args: Vec<String>| {
+        let mut plan = GitCommandPlan::new(args, GIT_LOCAL_TIMEOUT)
+            .current_dir(dir)
+            .isolate(Some(isolation));
+        plan.env.extend([
+            ("GIT_AUTHOR_NAME".to_string(), identity.name.to_string()),
+            ("GIT_AUTHOR_EMAIL".to_string(), identity.email.to_string()),
+            ("GIT_COMMITTER_NAME".to_string(), identity.name.to_string()),
+            (
+                "GIT_COMMITTER_EMAIL".to_string(),
+                identity.email.to_string(),
+            ),
+        ]);
+        plan
+    };
+    let commit_error = |source| GitCheckoutError::InitialCommit { source };
+    run_git_plan(local(vec![
+        "init".into(),
+        "--quiet".into(),
+        format!("--initial-branch={branch}"),
+    ]))
+    .await
+    .map_err(commit_error)?;
+    run_git_plan(local(vec!["add".into(), "--all".into()]))
+        .await
+        .map_err(commit_error)?;
+    run_git_plan(local(vec![
+        "-c".into(),
+        "commit.gpgsign=false".into(),
+        "commit".into(),
+        "--quiet".into(),
+        "--no-verify".into(),
+        "-m".into(),
+        message.to_string(),
+    ]))
+    .await
+    .map_err(commit_error)?;
+    let sha = run_git_plan(local(vec!["rev-parse".into(), "HEAD".into()]))
+        .await
+        .map_err(commit_error)
+        .map(|stdout| String::from_utf8_lossy(&stdout).trim().to_string())?;
+    let push = GitCommandPlan::new(
+        [
+            "push".to_string(),
+            "--quiet".to_string(),
+            "--no-verify".to_string(),
+            remote_url.to_string(),
+            format!("HEAD:refs/heads/{branch}"),
+        ],
+        GIT_PUSH_TIMEOUT,
+    )
+    .current_dir(dir)
+    .with_auth(remote_url, auth)
+    .isolate(Some(isolation));
+    run_git_plan(push)
+        .await
+        .map_err(|source| GitCheckoutError::Push { source })?;
+    Ok(sha)
 }
 
 async fn run_git_plan(plan: GitCommandPlan) -> Result<Vec<u8>, GitCommandError> {
@@ -1086,6 +1299,207 @@ mod tests {
                 .expect("target should materialize");
             assert_eq!(sha, expected_sha, "{name}");
         }
+    }
+
+    #[test]
+    fn isolated_plans_carry_the_isolation_options_before_the_subcommand() {
+        let temp = TempDir::new().unwrap();
+        let plan = build_bare_clone_plan("https://github.com/o/r.git", temp.path(), None)
+            .isolate(Some(GitIsolation::strict()));
+        assert_eq!(plan.args[..6], [
+            "-c",
+            "core.symlinks=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.file.allow=never",
+        ]);
+        assert_eq!(plan.args[6], "clone");
+        assert_eq!(plan.env_value("GIT_CONFIG_NOSYSTEM"), Some("1"));
+        assert_eq!(plan.env_value("GIT_CONFIG_GLOBAL"), Some("/dev/null"));
+        assert_eq!(plan.env_value("GIT_LFS_SKIP_SMUDGE"), Some("1"));
+        assert_eq!(plan.env_value("GIT_TERMINAL_PROMPT"), Some("0"));
+
+        let shared =
+            build_bare_clone_plan("https://github.com/o/r.git", temp.path(), None).isolate(None);
+        assert_eq!(shared.args[0], "clone");
+        assert_eq!(shared.env_value("GIT_CONFIG_NOSYSTEM"), None);
+    }
+
+    fn seed_upstream_with_symlink(upstream: &Path) {
+        let work = upstream.parent().unwrap().join("seed-link");
+        fs::create_dir_all(&work).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&work)
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        std::process::Command::new("git")
+            .args(["init", "--bare", "--initial-branch=main"])
+            .arg(upstream)
+            .status()
+            .unwrap();
+        git(&["init", "--initial-branch=main"]);
+        git(&["config", "user.email", "test@fabro.sh"]);
+        git(&["config", "user.name", "Fabro Test"]);
+        fs::write(work.join("package.json"), "{}").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/passwd", work.join("Cargo.toml")).unwrap();
+        git(&["add", "."]);
+        git(&["-c", "commit.gpgsign=false", "commit", "-m", "seed"]);
+        git(&["push", upstream.to_str().unwrap(), "main"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_isolated_checkout_writes_a_symlink_as_a_plain_file() {
+        let temp = TempDir::new().unwrap();
+        let upstream = temp.path().join("upstream.git");
+        seed_upstream_with_symlink(&upstream);
+        let cache = GitRepoCache::isolated(
+            temp.path().join("cache"),
+            GitIsolation::allowing_local_transport(),
+        );
+        let repo = repository_slug("acme/app");
+        let worktree = temp.path().join("wt");
+        cache
+            .prepare_worktree(
+                WorktreePrepareInput {
+                    repo:         &repo,
+                    selector:     GitCheckoutSelector::Branch("main"),
+                    auth:         None,
+                    worktree_dir: &worktree,
+                },
+                upstream.to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        let metadata = fs::symlink_metadata(worktree.join("Cargo.toml")).unwrap();
+        assert!(!metadata.file_type().is_symlink());
+        assert_eq!(
+            fs::read_to_string(worktree.join("Cargo.toml")).unwrap(),
+            "/etc/passwd"
+        );
+
+        cache.evict(&repo).await.unwrap();
+        assert!(!cache.bare_dir(&repo).exists());
+        cache.evict(&repo).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn strict_isolation_refuses_a_local_remote() {
+        let temp = TempDir::new().unwrap();
+        let upstream = temp.path().join("upstream.git");
+        seed_upstream(&upstream);
+        let cache = GitRepoCache::isolated(temp.path().join("cache"), GitIsolation::strict());
+        let error = cache
+            .prepare_worktree(
+                WorktreePrepareInput {
+                    repo:         &repository_slug("acme/app"),
+                    selector:     GitCheckoutSelector::Branch("main"),
+                    auth:         None,
+                    worktree_dir: &temp.path().join("wt"),
+                },
+                upstream.to_str().unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, GitCheckoutError::Clone { .. }), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn an_initial_commit_lands_on_an_empty_remote_and_is_never_forced() {
+        let temp = TempDir::new().unwrap();
+        let upstream = temp.path().join("empty.git");
+        std::process::Command::new("git")
+            .args(["init", "--bare", "--initial-branch=main"])
+            .arg(&upstream)
+            .status()
+            .unwrap();
+        let identity = CommitIdentity {
+            name:  "Fabro",
+            email: "fabro@example.com",
+        };
+        let first = temp.path().join("first");
+        fs::create_dir_all(first.join(".fabro")).unwrap();
+        fs::write(first.join(".fabro/project.toml"), "_version = 1\n").unwrap();
+        let sha = push_initial_commit(
+            &first,
+            upstream.to_str().unwrap(),
+            "main",
+            "Set up Fabro",
+            &identity,
+            None,
+            GitIsolation::allowing_local_transport(),
+        )
+        .await
+        .unwrap();
+        let remote_head = |dir: &Path| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["rev-parse", "refs/heads/main"])
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        assert_eq!(remote_head(&upstream), sha);
+
+        // A second root commit cannot replace the first: the push is
+        // rejected and the remote keeps its history.
+        let second = temp.path().join("second");
+        fs::create_dir_all(&second).unwrap();
+        fs::write(second.join("README.md"), "other\n").unwrap();
+        let error = push_initial_commit(
+            &second,
+            upstream.to_str().unwrap(),
+            "main",
+            "Set up Fabro",
+            &identity,
+            None,
+            GitIsolation::allowing_local_transport(),
+        )
+        .await
+        .unwrap_err();
+        let GitCheckoutError::Push { source } = &error else {
+            panic!("expected a push error, got {error:?}");
+        };
+        assert!(source.is_push_rejection(), "{source}");
+        assert_eq!(remote_head(&upstream), sha);
+    }
+
+    #[tokio::test]
+    async fn a_failed_push_never_shows_the_credential() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("work");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let secret = "ghs_push_secret_value";
+        let auth = GitAuthConfig::from_parts("x-access-token", secret);
+        let error = push_initial_commit(
+            &dir,
+            temp.path().join("missing.git").to_str().unwrap(),
+            "main",
+            "Set up Fabro",
+            &CommitIdentity {
+                name:  "Fabro",
+                email: "fabro@example.com",
+            },
+            Some(&auth),
+            GitIsolation::allowing_local_transport(),
+        )
+        .await
+        .unwrap_err();
+        let rendered = fabro_util::error::collect_chain(&error).join(": ");
+        assert!(rendered.contains("failed to push"), "{rendered}");
+        assert!(!rendered.contains(secret), "{rendered}");
+        assert!(!rendered.contains(&BASE64_STANDARD.encode(format!("x-access-token:{secret}"))));
     }
 
     #[tokio::test]

@@ -87,7 +87,7 @@ pub fn extract_template_dependencies(
     let parsed = machinery::parse(
         source,
         source_name,
-        SyntaxConfig,
+        SyntaxConfig::default(),
         WhitespaceConfig::default(),
     )
     .map_err(TemplateError::from)?;

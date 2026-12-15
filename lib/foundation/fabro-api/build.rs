@@ -861,6 +861,27 @@ fn main() {
         ("WorkflowVersionId", "fabro_types::WorkflowVersionId", &[]),
         ("BlobHash", "fabro_types::BlobHash", &[]),
         ("CostSource", "lithos_llm::types::CostSource", &[]),
+        // Project setup reuses the scaffold crate's profile, gate, pack,
+        // stack and override types rather than projecting them.
+        ("ProjectProfile", "fabro_scaffold::Profile", &[]),
+        ("ProjectEcosystem", "fabro_scaffold::Ecosystem", &[]),
+        ("ProjectEcosystemKind", "fabro_scaffold::EcosystemKind", &[]),
+        ("ProjectCommands", "fabro_scaffold::Commands", &[]),
+        ("ProjectCommand", "fabro_scaffold::Command", &[]),
+        ("ProjectCommandSource", "fabro_scaffold::CommandSource", &[]),
+        ("ProjectCommandConfidence", "fabro_scaffold::Confidence", &[
+        ]),
+        ("ProjectRepoFacts", "fabro_scaffold::RepoFacts", &[]),
+        ("ProjectGates", "fabro_scaffold::Gates", &[]),
+        ("ProjectGatePolicy", "fabro_scaffold::GatePolicy", &[]),
+        ("ProjectPack", "fabro_scaffold::Pack", &[]),
+        ("ProjectStack", "fabro_scaffold::Stack", &[]),
+        ("ProjectCommandSlot", "fabro_scaffold::CommandSlot", &[]),
+        (
+            "ProjectCommandOverride",
+            "fabro_scaffold::CommandOverride",
+            &[],
+        ),
     ];
     for (name, path, impls) in replacements {
         settings.with_replacement(*name, *path, impls.iter().copied());

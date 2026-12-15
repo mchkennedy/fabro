@@ -2018,6 +2018,7 @@ dependencies = [
  "fabro-automation",
  "fabro-config",
  "fabro-environment",
+ "fabro-scaffold",
  "fabro-types",
  "jsonschema",
  "lithos-llm",
@@ -2134,6 +2135,7 @@ dependencies = [
  "fabro-petri",
  "fabro-proc",
  "fabro-redact",
+ "fabro-scaffold",
  "fabro-server",
  "fabro-static",
  "fabro-store",
@@ -2625,6 +2627,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabro-scaffold"
+version = "0.442.0-nightly.0"
+dependencies = [
+ "fabro-dot",
+ "minijinja",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "shlex",
+ "strum 0.28.0",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "fabro-server"
 version = "0.442.0-nightly.0"
 dependencies = [
@@ -2662,6 +2680,7 @@ dependencies = [
  "fabro-petri",
  "fabro-proc",
  "fabro-redact",
+ "fabro-scaffold",
  "fabro-slack",
  "fabro-spa",
  "fabro-static",
@@ -4517,6 +4536,7 @@ version = "2.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "805bfd7352166bae857ee569628b52bcd85a1cecf7810861ebceb1686b72b75d"
 dependencies = [
+ "aho-corasick",
  "memo-map",
  "serde",
 ]

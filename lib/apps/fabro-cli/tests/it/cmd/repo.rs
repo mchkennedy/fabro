@@ -21,9 +21,10 @@ fn help() {
     Usage: fabro repo [OPTIONS] <COMMAND>
 
     Commands:
-      init    Initialize a new project
-      deinit  Remove .fabro/ project directory
-      help    Print this message or the help of the given subcommand(s)
+      init     Initialize a new project
+      analyze  Show the build tooling `repo init` detects, without writing anything
+      deinit   Remove .fabro/ project directory
+      help     Print this message or the help of the given subcommand(s)
 
     Options:
           --json              Output as JSON [env: FABRO_JSON=]

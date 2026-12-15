@@ -25,6 +25,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { ciConfig, columnForRun, columnStatusDisplay, columnStatuses, deriveCiStatus, mapRunListItem } from "../data/runs";
 import type { CiStatus, CheckRun, CheckStatus, RunItem } from "../data/runs";
 import { EmptyState } from "../components/state";
+import { PRIMARY_BUTTON_CLASS } from "../components/ui";
 import { PullRequestChip } from "../components/pull-request-chip";
 import { SizeChip } from "../components/size-chip";
 import {
@@ -677,6 +678,18 @@ function RunsLandingEmpty({
         <p className="text-center text-sm text-fg-muted">
           Your runs will appear here.
         </p>
+
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-line bg-panel/60 p-5">
+          <div>
+            <p className="text-sm font-medium text-fg-2">Set up a repository</p>
+            <p className="mt-1 text-xs text-fg-muted">
+              Add Fabro's workflows to a GitHub repository from here.
+            </p>
+          </div>
+          <Link to="/repositories/setup" className={PRIMARY_BUTTON_CLASS}>
+            Set up a repository
+          </Link>
+        </div>
 
         <div className="rounded-lg border border-line bg-panel/60 p-5">
           <div className="mb-3 flex items-center gap-2.5">

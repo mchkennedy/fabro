@@ -19,6 +19,16 @@ pub mod types {
         AutomationReplace as ReplaceAutomationRequest, AutomationTrigger,
     };
     pub use fabro_environment::Environment;
+    /// Project setup reuses the scaffold crate's types under the schema
+    /// names.
+    pub use fabro_scaffold::{
+        Command as ProjectCommand, CommandOverride as ProjectCommandOverride,
+        CommandSlot as ProjectCommandSlot, CommandSource as ProjectCommandSource,
+        Commands as ProjectCommands, Confidence as ProjectCommandConfidence,
+        Ecosystem as ProjectEcosystem, EcosystemKind as ProjectEcosystemKind,
+        GatePolicy as ProjectGatePolicy, Gates as ProjectGates, Pack as ProjectPack,
+        Profile as ProjectProfile, RepoFacts as ProjectRepoFacts, Stack as ProjectStack,
+    };
     pub use fabro_types::settings::run::{
         McpHttpProtocol, RunIntegrationsGithubSettings, RunIntegrationsSettings, RunModelControls,
         RunModelSettings,

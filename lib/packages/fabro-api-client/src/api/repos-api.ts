@@ -22,7 +22,15 @@ import { DUMMY_BASE_URL, assertParamExists, setApiKeyToObject, setBasicAuthToObj
 // @ts-ignore
 import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError, operationServerMap } from '../base';
 // @ts-ignore
+import type { ErrorResponse } from '../models';
+// @ts-ignore
+import type { PaginatedRepoSummaryList } from '../models';
+// @ts-ignore
 import type { RepoCheckResponse } from '../models';
+// @ts-ignore
+import type { RepoHostId } from '../models';
+// @ts-ignore
+import type { RepoHostList } from '../models';
 /**
  * ReposApi - axios parameter creator
  */
@@ -72,6 +80,97 @@ export const ReposApiAxiosParamCreator = function (configuration?: Configuration
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * The repository hosts the server is configured to reach, with what each can do. GitHub is the only host. An unconfigured host is listed with `configured: false` so the client can point the user at settings.
+         * @summary List repository hosts
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listRepoHosts: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/repo-hosts`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Lists the repositories the server\'s credential for `host` can reach, most recently pushed first. The server fetches up to 1,000 from the host, caches them briefly, and filters and pages in memory, because GitHub\'s installation listing has no search.
+         * @summary List repositories a host credential reaches
+         * @param {RepoHostId} host
+         * @param {string} [query] Case-insensitive substring of &#x60;owner/name&#x60;.
+         * @param {number} [pageLimit] Maximum number of items to return per page.
+         * @param {number} [pageOffset] Number of items to skip before returning results.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listRepositories: async (host: RepoHostId, query?: string, pageLimit?: number, pageOffset?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'host' is not null or undefined
+            assertParamExists('listRepositories', 'host', host)
+            const localVarPath = `/api/v1/repos/{host}`
+                .replace(`{${"host"}}`, encodeURIComponent(String(host)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (query !== undefined) {
+                localVarQueryParameter['query'] = query;
+            }
+
+            if (pageLimit !== undefined) {
+                localVarQueryParameter['page[limit]'] = pageLimit;
+            }
+
+            if (pageOffset !== undefined) {
+                localVarQueryParameter['page[offset]'] = pageOffset;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -95,6 +194,34 @@ export const ReposApiFp = function(configuration?: Configuration) {
             const localVarOperationServerBasePath = operationServerMap['ReposApi.getGithubRepo']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
+        /**
+         * The repository hosts the server is configured to reach, with what each can do. GitHub is the only host. An unconfigured host is listed with `configured: false` so the client can point the user at settings.
+         * @summary List repository hosts
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listRepoHosts(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<RepoHostList>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listRepoHosts(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReposApi.listRepoHosts']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Lists the repositories the server\'s credential for `host` can reach, most recently pushed first. The server fetches up to 1,000 from the host, caches them briefly, and filters and pages in memory, because GitHub\'s installation listing has no search.
+         * @summary List repositories a host credential reaches
+         * @param {RepoHostId} host
+         * @param {string} [query] Case-insensitive substring of &#x60;owner/name&#x60;.
+         * @param {number} [pageLimit] Maximum number of items to return per page.
+         * @param {number} [pageOffset] Number of items to skip before returning results.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listRepositories(host: RepoHostId, query?: string, pageLimit?: number, pageOffset?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaginatedRepoSummaryList>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listRepositories(host, query, pageLimit, pageOffset, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReposApi.listRepositories']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
     }
 };
 
@@ -115,6 +242,28 @@ export const ReposApiFactory = function (configuration?: Configuration, basePath
         getGithubRepo(owner: string, name: string, options?: RawAxiosRequestConfig): AxiosPromise<RepoCheckResponse> {
             return localVarFp.getGithubRepo(owner, name, options).then((request) => request(axios, basePath));
         },
+        /**
+         * The repository hosts the server is configured to reach, with what each can do. GitHub is the only host. An unconfigured host is listed with `configured: false` so the client can point the user at settings.
+         * @summary List repository hosts
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listRepoHosts(options?: RawAxiosRequestConfig): AxiosPromise<RepoHostList> {
+            return localVarFp.listRepoHosts(options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Lists the repositories the server\'s credential for `host` can reach, most recently pushed first. The server fetches up to 1,000 from the host, caches them briefly, and filters and pages in memory, because GitHub\'s installation listing has no search.
+         * @summary List repositories a host credential reaches
+         * @param {RepoHostId} host
+         * @param {string} [query] Case-insensitive substring of &#x60;owner/name&#x60;.
+         * @param {number} [pageLimit] Maximum number of items to return per page.
+         * @param {number} [pageOffset] Number of items to skip before returning results.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listRepositories(host: RepoHostId, query?: string, pageLimit?: number, pageOffset?: number, options?: RawAxiosRequestConfig): AxiosPromise<PaginatedRepoSummaryList> {
+            return localVarFp.listRepositories(host, query, pageLimit, pageOffset, options).then((request) => request(axios, basePath));
+        },
     };
 };
 
@@ -132,5 +281,29 @@ export class ReposApi extends BaseAPI {
      */
     public getGithubRepo(owner: string, name: string, options?: RawAxiosRequestConfig) {
         return ReposApiFp(this.configuration).getGithubRepo(owner, name, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The repository hosts the server is configured to reach, with what each can do. GitHub is the only host. An unconfigured host is listed with `configured: false` so the client can point the user at settings.
+     * @summary List repository hosts
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listRepoHosts(options?: RawAxiosRequestConfig) {
+        return ReposApiFp(this.configuration).listRepoHosts(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Lists the repositories the server\'s credential for `host` can reach, most recently pushed first. The server fetches up to 1,000 from the host, caches them briefly, and filters and pages in memory, because GitHub\'s installation listing has no search.
+     * @summary List repositories a host credential reaches
+     * @param {RepoHostId} host
+     * @param {string} [query] Case-insensitive substring of &#x60;owner/name&#x60;.
+     * @param {number} [pageLimit] Maximum number of items to return per page.
+     * @param {number} [pageOffset] Number of items to skip before returning results.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listRepositories(host: RepoHostId, query?: string, pageLimit?: number, pageOffset?: number, options?: RawAxiosRequestConfig) {
+        return ReposApiFp(this.configuration).listRepositories(host, query, pageLimit, pageOffset, options).then((request) => request(this.axios, this.basePath));
     }
 }

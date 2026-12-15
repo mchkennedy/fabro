@@ -1,0 +1,150 @@
+---
+title: "Project Init"
+description: "Start a new project, or adopt an existing one, with a full set of delivery workflows"
+---
+
+`fabro init` writes a set of workflows that take a request from spec to pull request: write the spec, review the architecture, implement, test, review. It works in an empty directory and in an existing repository, where it reads your build files and fits the workflows to them.
+
+`fabro init` and `fabro repo init` are the same command.
+
+## Start a new project
+
+```bash
+fabro init my-app --pack sdlc --stack rust
+```
+
+This creates `my-app/`, runs `git init` in it, and writes:
+
+| Path | What it is |
+|---|---|
+| `.fabro/workflows/` | The workflows, described below |
+| `.fabro/README.md` | How to run each workflow and how the review gates are set |
+| `docs/specs/`, `docs/plans/` | Where specs and plans are written, each with a template |
+| `AGENTS.md` | A starting guidance file naming the project's check commands |
+
+`--stack` is `rust`, `node`, `python`, `go` or `generic`. Use `generic` when the stack is not chosen yet: the checks then run `.fabro/checks.sh`, which the `implement` workflow creates and maintains.
+
+<Note>
+A run in a Docker or Daytona environment clones the project from GitHub. A new project has no remote, so init turns pull requests off in each `workflow.toml` and tells you so. Add a GitHub remote, push, and set `enabled = true` under `[run.pull_request]`.
+</Note>
+
+## Adopt an existing repository
+
+```bash
+cd my-repo/
+fabro repo init --pack sdlc
+```
+
+Init reads the repository's manifests and shows the commands it will use before it writes anything. In a terminal it asks you to confirm or edit them. Nothing in the repository is executed.
+
+To see what it would detect without writing:
+
+```bash
+fabro repo analyze
+```
+
+```text
+  rust (cargo) in .
+    toolchain    install if missing
+    setup        cargo fetch
+    format check cargo fmt --all --check
+    build        cargo check --workspace --all-targets
+    lint         cargo clippy --workspace --all-targets -- -D warnings
+    test         cargo nextest run --workspace
+  node (pnpm) in web
+    setup        pnpm install --frozen-lockfile
+    lint         pnpm run lint
+    test         pnpm run test
+```
+
+### What is detected
+
+| Tooling | Read from |
+|---|---|
+| Rust | `Cargo.toml`, `rust-toolchain.toml`, `.config/nextest.toml` |
+| JavaScript and TypeScript | `package.json` scripts and the lockfile for npm, pnpm, yarn or bun |
+| Python | `pyproject.toml` with uv, poetry or pip; ruff and pytest settings |
+| Go | `go.mod` |
+| Task runners | `test`, `lint`, `build` and format-check targets in a root `Makefile` or `justfile` |
+
+Manifests are found at the root and up to two directories below it, so a repository with several toolchains gets each one's commands, run in its own directory. A root `Makefile` or `justfile` target replaces the matching ecosystem command, since it is what the project itself runs.
+
+Init never copies free text from a repository file into a script. It chooses among fixed commands and fills in only script, target and version names made of letters, digits and `_ - . :`.
+
+If no test command is found, the generated checks fail with a message until you add one. A check that cannot fail would let every change through.
+
+### Running init again
+
+Init adds files and keeps the ones that exist, so it is safe to run in a project that already has a `.fabro/` directory. Pass `--force` to overwrite. `--dry-run` lists what would be written.
+
+## The workflows
+
+| Workflow | Run it with | What it does |
+|---|---|---|
+| `deliver` | `fabro run deliver -I slug=<slug> -I request="..."` | Every stage below in one run, ending in one pull request |
+| `spec` | `fabro run spec -I slug=<slug> -I request="..."` | Writes `docs/specs/<slug>.md`, then critiques and tightens it |
+| `architecture` | `fabro run architecture -I slug=<slug>` | Audits the spec's technical requirements, writes the plan `docs/plans/<slug>.md`, and has four reviewers check it |
+| `implement` | `fabro run implement -I slug=<slug>` | Implements the plan test-first and runs the checks |
+| `test` | `fabro run test -I slug=<slug>` | Maps each acceptance criterion to a test, writes the missing ones, and runs the checks |
+| `review` | `fabro run review` | Three reviewers read the diff, must-fix findings are fixed, and the checks run again |
+
+`<slug>` names the piece of work, in lowercase letters, digits and dashes. Stages hand work to each other through the spec and plan files, so any stage can be run alone.
+
+`deliver` [imports](/workflows/imports) the other five, so an edit to a stage changes `deliver` too.
+
+### Project commands
+
+Two files hold the commands every workflow uses:
+
+- `.fabro/workflows/_shared/setup.fabro` installs the toolchain and dependencies.
+- `.fabro/workflows/_shared/checks.fabro` runs format, build, lint and test, with a bounded loop that fixes failures.
+
+Edit the `script` in those files to change a command, then run `fabro validate deliver`.
+
+The default Docker image has no language toolchains, so the setup script installs what is missing on each run. To avoid that, [create an environment](/execution/environments) from an image that already has them.
+
+## Human review
+
+The pack has three approval gates. Set each one at init:
+
+```bash
+fabro repo init --pack sdlc --gates spec=required,architecture=optional,pre-pr=off
+```
+
+| Gate | Where it asks | Default |
+|---|---|---|
+| `spec` | After the spec is written | `required` |
+| `architecture` | After the plan is reviewed | `optional` |
+| `pre-pr` | After review, before the pull request | `off` |
+
+| Policy | Behavior |
+|---|---|
+| `required` | Always asks |
+| `optional` | Asks, unless the run passes `-I gate_spec=off`, `-I gate_architecture=off` or `-I gate_pre_pr=off` |
+| `off` | The gate is not in the workflow |
+
+`--gates all` and `--gates none` set every gate at once. At a gate you can approve, reject, or type what to change; typed feedback is applied and the gate asks again.
+
+### The requirements audit
+
+`architecture` starts by auditing the spec: are its technical requirements clear enough to design from without guessing? It checks interfaces, data, edge behavior, quality targets, compatibility, dependencies, verification and scope.
+
+When it finds gaps, it writes each one with a suggested requirement to `docs/specs/<slug>.gaps.md` and stops for a person, whatever the gate settings are. You can:
+
+- accept the suggestions, which are then written into the spec;
+- proceed without them, in which case the plan lists each gap under Assumptions;
+- stop the run;
+- type your own answers, which are applied to the spec.
+
+`--auto-approve` answers every gate with its first option, which here accepts the suggestions.
+
+## Options
+
+| Flag | Meaning |
+|---|---|
+| `--pack minimal\|sdlc` | `minimal` writes one `hello` workflow. In a terminal, init asks when this is omitted; otherwise it uses `minimal`. |
+| `--stack <stack>` | Use a stack's usual commands instead of detecting them |
+| `--gates <gates>` | Human review gates, as above |
+| `-y`, `--yes` | Accept detected settings without asking |
+| `--dry-run` | Show what would be written |
+| `--force` | Overwrite existing files |

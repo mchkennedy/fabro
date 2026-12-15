@@ -28,6 +28,7 @@ fn resolve_path(path: &str) -> String {
         .replace("{stageId}", "test-stage")
         .replace("{name}", "test-name")
         .replace("{slug}", "test-slug")
+        .replace("{host}", "github")
 }
 
 fn methods_for_path_item(item: &Value) -> Vec<Method> {

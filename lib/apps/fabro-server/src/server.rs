@@ -144,6 +144,7 @@ use crate::principal_middleware::{
     RequireRunScoped, RequireWorkerRunScoped, RequireWorkerRunSegment, RequiredUser,
     principal_middleware,
 };
+use crate::project_setup::ProjectSetup;
 use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
 use crate::sandbox_access::{
@@ -1124,6 +1125,8 @@ pub struct AppState {
     session_runtimes: SessionRuntimeManager,
     artifact_store: ArtifactStore,
     automation_repo_cache: Arc<GitRepoCache>,
+    /// Analysis jobs and the clone cache of web project setup.
+    pub(crate) project_setup: Arc<ProjectSetup>,
     #[cfg(any(test, feature = "test-support"))]
     automation_materializer_override: Option<Arc<dyn AutomationRunMaterializer>>,
     worker_tokens: WorkerTokenKeys,
@@ -2682,6 +2685,14 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             .cache_dir()
             .join("automation-repos"),
     ));
+    let project_setup = Arc::new(ProjectSetup::new(
+        Storage::new(&storage_root)
+            .cache_dir()
+            .join("project-setup-repos"),
+        Storage::new(&storage_root)
+            .scratch_dir()
+            .join("project-setup"),
+    ));
     let worker_control_bus: Arc<dyn WorkerControlBus> = {
         #[cfg(test)]
         {
@@ -2721,6 +2732,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         session_runtimes: SessionRuntimeManager::new(),
         artifact_store,
         automation_repo_cache,
+        project_setup,
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override,
         worker_tokens,

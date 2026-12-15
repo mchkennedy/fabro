@@ -1,0 +1,11 @@
+// Installs the toolchain and dependencies. Imported by the stage workflows.
+// This is the one place to change how the sandbox is prepared.
+digraph Setup {
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    setup [label="Setup", shape=parallelogram, timeout="20m", max_retries=0, on_failure="exit",
+        script="<@ setup_script | dotstr @>"]
+
+    start -> setup -> exit
+}

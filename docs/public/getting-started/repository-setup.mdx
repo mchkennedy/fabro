@@ -1,0 +1,36 @@
+---
+title: "Repository Setup in the Web App"
+description: "Add Fabro's workflows to a GitHub repository from the browser, as a pull request or as the first commit of an empty repository"
+---
+
+The web app can set up a GitHub repository without a local checkout. It writes the same files as [`fabro repo init`](/getting-started/project-init), using the same detection and the same templates, and checks the generated workflows with the engine before anything is written.
+
+Open it from **Runs → Set up a repository**, or from the GitHub panel in **Settings → Integrations**. Any signed-in user can use it.
+
+## Before you start
+
+- The server needs a working GitHub integration (a GitHub App or a token). Without one, the first step links to **Settings → Integrations**.
+- The repository must already exist. The wizard never creates one: create it on GitHub, then come back.
+- With a GitHub App, the app must be installed on the repository. If a repository is missing from the list, use the "Give the GitHub App access to it" link under the picker.
+
+## The steps
+
+1. **Repository.** Search the repositories the server's credential reaches. Each shows whether it is private and whether it is empty. For a repository with code you can name a branch; the default is the default branch.
+2. **Analysis.** The server checks the branch out in an isolated cache, without running hooks, following symlinks or executing anything in the repository, and detects its build tooling the way `fabro repo analyze` does. A repository with no commits skips the checkout and asks for a stack instead.
+3. **Workflows.** Choose the delivery workflows or the minimal pack, and set the three human approval gates (spec, plan, before the pull request) to required, optional or off.
+4. **Commands.** Review and edit the setup and check commands for each detected ecosystem. An empty field removes a command. The minimal pack skips this step.
+5. **Review.** See every file with its status (new, replace or kept), the contents of new files and a diff for replaced ones, plus any validation errors and any setup pull request that is already open. Existing files are kept unless you turn on **Replace existing files**. Validation errors block the next step.
+6. **Apply.**
+   - A repository with code gets a new branch, `fabro/project-setup` (with a numeric suffix if that name is taken), and a pull request into the chosen branch. No existing branch is changed. The workflows can be used on the default branch once the pull request is merged.
+   - An empty repository gets the files as its first commit on the default branch, after a confirmation. The server checks again that the repository is empty just before it pushes, and the push is never forced.
+
+## When the repository changes
+
+The review and apply steps work on the commit the analysis found. If the branch has moved, or an empty repository gained a commit, the wizard says so and offers **Analyze again**. An analysis is kept for 30 minutes; if the server restarts while one is running, the wizard starts it again once.
+
+## Limits
+
+- Repositories larger than 2 GiB, as GitHub reports them, are not cloned. Run `fabro repo init` in a local checkout instead.
+- The server runs at most two checkouts at a time and keeps at most 64 analyses.
+- Edited commands must be a single line of at most 2,000 characters, without control characters or template syntax such as `{{`.
+- The browser sends only your choices (pack, gates, stack and command edits). The server detects the repository and renders the files itself; it never accepts a profile or file contents from the browser.
