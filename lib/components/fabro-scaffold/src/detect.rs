@@ -47,7 +47,7 @@ const SKIPPED_DIRS: &[&str] = &[
 /// they come from git, which the caller asks.
 ///
 /// No symlink below `root` is followed, on any component of any path, and a
-/// manifest over [`guard::MAX_MANIFEST_BYTES`] is treated as absent, so a
+/// manifest over `guard::MAX_MANIFEST_BYTES` is treated as absent, so a
 /// hostile checkout can neither point detection outside itself nor make it
 /// read without bound.
 #[must_use]
