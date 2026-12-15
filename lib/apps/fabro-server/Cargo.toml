@@ -23,6 +23,7 @@ workspace = true
 [dependencies]
 fabro-acp = { path = "../../components/fabro-acp" }
 fabro-automation = { path = "../../components/fabro-automation" }
+fabro-project = { path = "../../components/fabro-project" }
 fabro-auth = { path = "../../foundation/fabro-auth" }
 fabro-install = { path = "../../components/fabro-install" }
 fabro-spa = { path = "../fabro-spa" }

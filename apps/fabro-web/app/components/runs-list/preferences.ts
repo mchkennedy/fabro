@@ -135,6 +135,7 @@ export const RUNS_PREFERENCES_STORAGE_KEY = "fabro:runs-preferences:v1";
 const RUNS_WORKSPACE_PARAM_KEYS = [
   "view",
   "search",
+  "project",
   "repo",
   "workflow",
   "created",
@@ -152,6 +153,8 @@ export interface RunsWorkspacePreferences {
   version: typeof RUNS_PREFERENCES_VERSION;
   view: ViewMode;
   search: string;
+  /** A project id, or `all`. */
+  project: string;
   repo: string;
   workflow: string;
   created: CreatedFilter;
@@ -170,6 +173,7 @@ export function defaultRunsWorkspacePreferences(): RunsWorkspacePreferences {
     version:   RUNS_PREFERENCES_VERSION,
     view:      "columns",
     search:    "",
+    project:   "all",
     repo:      "all",
     workflow:  "all",
     created:   "all",
@@ -222,6 +226,7 @@ function normalizeStoredRunsWorkspacePreferences(value: unknown): RunsWorkspaceP
     version:   RUNS_PREFERENCES_VERSION,
     view:      parseView(stringValue(record.view)),
     search:    stringValue(record.search) ?? "",
+    project:   filterPreference(stringValue(record.project)),
     repo:      filterPreference(stringValue(record.repo)),
     workflow:  filterPreference(stringValue(record.workflow)),
     created:   parseCreatedFilter(stringValue(record.created)),
@@ -270,6 +275,7 @@ export function runsWorkspacePreferencesFromSearchParams(
     version:   RUNS_PREFERENCES_VERSION,
     view:      parseView(searchParams.get("view")),
     search:    searchParams.get("search") ?? "",
+    project:   filterPreference(searchParams.get("project")),
     repo:      filterPreference(searchParams.get("repo")),
     workflow:  filterPreference(searchParams.get("workflow")),
     created:   parseCreatedFilter(searchParams.get("created")),
@@ -289,6 +295,7 @@ export function runsWorkspacePreferencesToSearchParams(
   const params = new URLSearchParams();
   if (preferences.view === "list") params.set("view", "list");
   if (preferences.search !== "") params.set("search", preferences.search);
+  if (preferences.project !== "all") params.set("project", preferences.project);
   if (preferences.repo !== "all") params.set("repo", preferences.repo);
   if (preferences.workflow !== "all") params.set("workflow", preferences.workflow);
   if (preferences.created !== "all") params.set("created", preferences.created);

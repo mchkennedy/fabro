@@ -1,0 +1,17 @@
+//! Team projects: a GitHub repository a team registers with the server, its
+//! settings for the integrations that can start its workflows, and the
+//! SQLite store behind them.
+
+mod error;
+mod id;
+mod model;
+mod store;
+
+pub use error::{ProjectStoreError, ProjectValidationError};
+pub use id::{ProjectId, ProjectRevision, ProjectRevisionParseError};
+pub use model::{
+    GithubProjectSettings, MAX_ACTIVE_TRIGGERED_RUNS_LIMIT, PROJECT_SETTINGS_VERSION, Project,
+    ProjectDraft, ProjectNotifyEvent, ProjectReplace, ProjectSettings, SlackProjectSettings,
+    canonical_repository, default_project_id, is_valid_workflow_slug,
+};
+pub use store::ProjectStore;

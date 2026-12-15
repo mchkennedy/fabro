@@ -1,0 +1,163 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "SQLite project-store integration tests use panic-on-failure fixture setup"
+)]
+
+use chrono::{TimeZone as _, Utc};
+use fabro_db::Database;
+use fabro_project::{
+    ProjectDraft, ProjectId, ProjectReplace, ProjectRevision, ProjectSettings, ProjectStore,
+    ProjectStoreError,
+};
+use fabro_types::{Principal, SystemActorKind};
+
+async fn test_store() -> (tempfile::TempDir, Database, ProjectStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let database = Database::connect(dir.path().join("fabro.sqlite3"))
+        .await
+        .unwrap();
+    database.migrate().await.unwrap();
+    let store = ProjectStore::new(database.clone_pool());
+    (dir, database, store)
+}
+
+fn creator() -> Principal {
+    Principal::System {
+        system_kind: SystemActorKind::Engine,
+    }
+}
+
+fn draft(repository: &str) -> ProjectDraft {
+    ProjectDraft {
+        id:             None,
+        name:           None,
+        repository:     repository.to_string(),
+        default_branch: "main".to_string(),
+        environment_id: "default".to_string(),
+        settings:       None,
+    }
+}
+
+fn now() -> chrono::DateTime<Utc> {
+    Utc.timestamp_millis_opt(1_765_000_000_000).unwrap()
+}
+
+#[tokio::test]
+async fn create_then_read_back_by_id_and_repository() {
+    let (_dir, _db, store) = test_store().await;
+    let created = store
+        .create(draft("Acme/Web-App"), creator(), now())
+        .await
+        .unwrap();
+    assert_eq!(created.id.as_str(), "web-app");
+    assert_eq!(created.repository, "acme/web-app");
+    assert_eq!(created.settings, ProjectSettings::default());
+
+    let by_id = store.get(&created.id).await.unwrap().unwrap();
+    assert_eq!(by_id, created);
+    let by_repository = store
+        .get_by_repository("ACME/web-app")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_repository, created);
+    assert!(
+        store
+            .get_by_repository("not a slug")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.list().await.unwrap(), vec![created]);
+}
+
+#[tokio::test]
+async fn a_repository_is_one_project_in_any_letter_case() {
+    let (_dir, _db, store) = test_store().await;
+    store
+        .create(draft("acme/app"), creator(), now())
+        .await
+        .unwrap();
+    let mut other = draft("ACME/App");
+    other.id = Some(ProjectId::new("other").unwrap());
+    let err = store.create(other, creator(), now()).await.unwrap_err();
+    assert!(
+        matches!(&err, ProjectStoreError::RepositoryTaken { repository } if repository == "acme/app"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_id_is_refused() {
+    let (_dir, _db, store) = test_store().await;
+    store
+        .create(draft("acme/app"), creator(), now())
+        .await
+        .unwrap();
+    let err = store
+        .create(draft("other/app"), creator(), now())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProjectStoreError::AlreadyExists { .. }),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn replace_needs_the_current_revision() {
+    let (_dir, _db, store) = test_store().await;
+    let created = store
+        .create(draft("acme/app"), creator(), now())
+        .await
+        .unwrap();
+    let mut settings = ProjectSettings::default();
+    settings.github.label_triggers = true;
+    let replace = ProjectReplace {
+        name: "App".to_string(),
+        default_branch: "trunk".to_string(),
+        environment_id: "default".to_string(),
+        settings,
+    };
+    let later = now() + chrono::Duration::seconds(5);
+    let replaced = store
+        .replace(&created.id, &created.revision, replace.clone(), later)
+        .await
+        .unwrap();
+    assert_ne!(replaced.revision, created.revision);
+    assert_eq!(replaced.default_branch, "trunk");
+    assert_eq!(replaced.created_at, created.created_at);
+    assert_eq!(replaced.updated_at, later);
+    assert_eq!(store.get(&created.id).await.unwrap().unwrap(), replaced);
+
+    let err = store
+        .replace(&created.id, &created.revision, replace, later)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProjectStoreError::StaleRevision { .. }),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn delete_needs_the_current_revision_and_reports_missing() {
+    let (_dir, _db, store) = test_store().await;
+    let created = store
+        .create(draft("acme/app"), creator(), now())
+        .await
+        .unwrap();
+    let stale = ProjectRevision::from_bytes(b"stale");
+    let err = store.delete(&created.id, &stale).await.unwrap_err();
+    assert!(
+        matches!(err, ProjectStoreError::StaleRevision { .. }),
+        "{err:?}"
+    );
+    store.delete(&created.id, &created.revision).await.unwrap();
+    assert!(store.get(&created.id).await.unwrap().is_none());
+    let err = store
+        .delete(&created.id, &created.revision)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ProjectStoreError::NotFound { .. }), "{err:?}");
+}

@@ -99,6 +99,10 @@ impl Default for RunSummaryVisibility {
 pub struct RunSummaryListQuery {
     pub parent_id:     Option<RunId>,
     pub automation_id: Option<String>,
+    /// A GitHub `owner/name`: keeps runs whose summary names that repository
+    /// in any letter case and whose repository provider is GitHub. This is
+    /// how a project's runs are found.
+    pub repository:    Option<String>,
     pub visibility:    RunSummaryVisibility,
     pub sort:          RunSummarySort,
     pub direction:     RunSummarySortDirection,
@@ -111,6 +115,7 @@ impl Default for RunSummaryListQuery {
         Self {
             parent_id:     None,
             automation_id: None,
+            repository:    None,
             visibility:    RunSummaryVisibility::default(),
             sort:          RunSummarySort::default(),
             direction:     RunSummarySortDirection::default(),
@@ -496,6 +501,12 @@ fn push_filters(builder: &mut QueryBuilder<Sqlite>, query: &RunSummaryListQuery)
             .push(" AND automation_id = ")
             .push_bind(automation_id.clone());
     }
+    if let Some(repository) = &query.repository {
+        builder
+            .push(" AND lower(repository_name) = ")
+            .push_bind(repository.to_ascii_lowercase())
+            .push(" AND json_extract(summary_json, '$.repository.provider') = 'github'");
+    }
 
     match &query.visibility {
         RunSummaryVisibility::All => {}
@@ -644,10 +655,10 @@ mod tests {
 
     use chrono::{DateTime, Utc};
     use fabro_types::{
-        AutomationRef, BlockedReason, Conclusion, DiffSummary, FailureReason, PendingReason,
-        PetriAdmission, PullRequestCreationId, RunDiff, RunGraph, RunId, RunProjection, RunSize,
-        RunSpec, RunStatus, RunStatusKind, RunTiming, StageOutcome, SuccessReason,
-        WorkflowSettings, test_support,
+        AutomationRef, BlockedReason, Conclusion, DiffSummary, DirtyStatus, FailureReason,
+        GitContext, PendingReason, PetriAdmission, PullRequestCreationId, RunDiff, RunGraph, RunId,
+        RunProjection, RunSize, RunSpec, RunStatus, RunStatusKind, RunTiming, StageOutcome,
+        SuccessReason, WorkflowSettings, test_support,
     };
     use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
     use strum::VariantArray as _;
@@ -836,6 +847,47 @@ mod tests {
             .unwrap();
         assert_eq!(archived.data.len(), 1);
         assert_eq!(archived.data[0].id, archived_id);
+    }
+
+    #[tokio::test]
+    async fn repository_filter_matches_github_runs_in_any_letter_case() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        let base = created_at.timestamp_millis().cast_unsigned();
+        let with_origin = |id: RunId, title: &str, origin: &str| {
+            let mut projected = projection(id, title, created_at);
+            projected.spec.git = Some(GitContext {
+                origin_url: origin.to_string(),
+                branch:     "main".to_string(),
+                sha:        None,
+                dirty:      DirtyStatus::Clean,
+            });
+            projected
+        };
+        let github_id = run_id(base, 1);
+        let other_host_id = run_id(base + 1, 2);
+        let unrelated_id = run_id(base + 2, 3);
+        for projected in [
+            with_origin(github_id, "github", "https://github.com/Acme/App.git"),
+            with_origin(other_host_id, "gitlab", "https://gitlab.com/acme/app.git"),
+            with_origin(unrelated_id, "other", "git@github.com:acme/other.git"),
+        ] {
+            write(&store, &projected).await;
+        }
+
+        let page = store
+            .list(
+                &RunSummaryListQuery {
+                    repository: Some("acme/APP".to_string()),
+                    ..RunSummaryListQuery::default()
+                },
+                created_at,
+            )
+            .await
+            .unwrap();
+        let ids: Vec<RunId> = page.data.iter().map(|run| run.id).collect();
+        assert_eq!(ids, vec![github_id]);
+        assert_eq!(page.total, 1);
     }
 
     #[tokio::test]

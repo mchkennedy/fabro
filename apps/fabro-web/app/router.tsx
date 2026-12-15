@@ -10,6 +10,9 @@ import * as ChatsLayout from "./routes/chats-layout";
 import * as ChatsNew from "./routes/chats-new";
 import * as ChatsDetail from "./routes/chats-detail";
 import * as AskFabro from "./routes/ask-fabro";
+import * as Projects from "./routes/projects";
+import * as ProjectsNew from "./routes/projects-new";
+import * as ProjectDetail from "./routes/project-detail";
 import * as Automations from "./routes/automations";
 import * as AutomationsNew from "./routes/automations-new";
 import * as AutomationsEdit from "./routes/automations-edit";
@@ -117,6 +120,9 @@ export const routes: RouteObject[] = [
             ],
           }),
           route("ask-fabro", AskFabro),
+          route("projects", Projects),
+          route("projects/new", ProjectsNew),
+          route("projects/:id", ProjectDetail),
           route("automations", Automations),
           route("automations/new", AutomationsNew),
           route("automations/:id/edit", AutomationsEdit),

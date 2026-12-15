@@ -21,6 +21,7 @@ mod models;
 mod pair;
 mod petri;
 mod project_setup;
+pub(in crate::server) mod projects;
 pub(in crate::server) mod pull_requests;
 pub(crate) mod run_mcp;
 pub(in crate::server) mod runs;
@@ -181,6 +182,20 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
         )
         .route("/project-setup/preview", post(demo::project_setup::preview))
         .route("/project-setup/apply", post(demo::project_setup::apply))
+        .route(
+            "/projects",
+            get(demo::projects::list_projects).post(demo::projects::create_project),
+        )
+        .route(
+            "/projects/{id}",
+            get(demo::projects::get_project)
+                .put(demo::projects::replace_project)
+                .delete(demo::projects::delete_project),
+        )
+        .route(
+            "/projects/{id}/runs",
+            get(demo::projects::list_project_runs),
+        )
         .route("/health/diagnostics", post(demo::run_diagnostics))
         .route("/settings", get(demo::get_server_settings))
         .route("/system/info", get(demo::get_system_info))
@@ -224,6 +239,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(project_setup::routes())
         .merge(artifacts::routes())
         .merge(automations::routes())
+        .merge(projects::routes())
         .merge(mcp_servers::routes())
         .merge(environments::routes())
         .merge(sandbox::routes())

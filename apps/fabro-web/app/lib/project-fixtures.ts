@@ -1,0 +1,71 @@
+import type { PaginatedRunList, Project, Run } from "@qltysh/fabro-api-client";
+
+import { TEST_PRINCIPAL, makeUsage } from "./test-fixtures";
+
+/** A project as the server returns it, for tests. */
+export function makeProject(overrides: Partial<Project> = {}): Project {
+  return {
+    id: "web-app",
+    revision: "a".repeat(64),
+    name: "Web app",
+    repository: "acme/web-app",
+    default_branch: "main",
+    environment_id: "default",
+    settings: {
+      version: 1,
+      trigger_workflows: ["brief", "explore"],
+      github: { comment_commands: true, label_triggers: false, max_active_triggered_runs: 3 },
+      slack: { channel_id: null, channel_name: null, allow_start: true, notify: ["run.completed", "run.failed"] },
+    },
+    created_by: TEST_PRINCIPAL,
+    created_at: "2026-12-01T10:00:00Z",
+    updated_at: "2026-12-01T10:00:00Z",
+    ...overrides,
+  };
+}
+
+/** A run summary on a project's repository, for tests. */
+export function makeProjectRun(id: string, overrides: Partial<Run> = {}): Run {
+  return {
+    id,
+    goal: `Run ${id}`,
+    title: `Run ${id}`,
+    workflow: { slug: "brief", name: "brief", graph_name: null, node_count: 0, edge_count: 0 },
+    automation: null,
+    repository: { name: "acme/web-app", origin_url: null, provider: "github" },
+    created_by: TEST_PRINCIPAL,
+    origin: { kind: "api" },
+    labels: {},
+    lifecycle: {
+      status: { kind: "running" },
+      approval: null,
+      pending_control: null,
+      queue_position: null,
+      error: null,
+      archived: false,
+      archived_at: null,
+    },
+    sandbox: null,
+    models: [],
+    source_directory: null,
+    timestamps: {
+      created_at: "2026-12-01T12:00:00Z",
+      started_at: "2026-12-01T12:01:00Z",
+      last_event_at: "2026-12-01T12:04:00Z",
+      completed_at: null,
+    },
+    usage: makeUsage(),
+    size: "XS",
+    diff: null,
+    pull_request: null,
+    current_question: null,
+    superseded_by: null,
+    retried_from: null,
+    links: { web: null },
+    ...overrides,
+  } as Run;
+}
+
+export function runPage(runs: Run[]): PaginatedRunList {
+  return { data: runs, meta: { has_more: false, total: runs.length } };
+}

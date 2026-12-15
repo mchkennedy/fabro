@@ -46,4 +46,12 @@ describe("browser router", () => {
     expect(paths).toContain("/settings/mcps/new");
     expect(paths).toContain("/settings/mcps/:id/edit");
   });
+
+  test("exposes the projects pages", () => {
+    const paths = collectPaths(routes);
+
+    expect(paths).toContain("/projects");
+    expect(paths).toContain("/projects/new");
+    expect(paths).toContain("/projects/:id");
+  });
 });

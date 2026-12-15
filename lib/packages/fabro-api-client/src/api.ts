@@ -26,6 +26,7 @@ export * from './api/integrations-api';
 export * from './api/mcpservers-api';
 export * from './api/models-api';
 export * from './api/project-setup-api';
+export * from './api/projects-api';
 export * from './api/repos-api';
 export * from './api/run-internals-api';
 export * from './api/run-outputs-api';

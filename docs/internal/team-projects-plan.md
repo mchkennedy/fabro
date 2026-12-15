@@ -622,3 +622,31 @@ Not adopted:
 - **Defaulting `allow_start` to off.** It stays on, because Slack can start
   only `trigger_workflows`, which hold no write token, and the UI states who
   can use it.
+
+## Progress
+
+- **Phase 1, project core.** New crate `fabro-project` (model, validation,
+  `ProjectStore`), migration `2026121501_projects.sql` with the
+  `lower(repository_name)` index, the `repository` filter on
+  `RunSummaryListQuery`, `GET/POST /projects`, `GET/PUT/DELETE /projects/{id}`,
+  `GET /projects/{id}/runs`, `GET /runs?project=`, demo stubs, and the
+  `with_replacement` round-trip test. Web: "Projects" first in the
+  navigation, the list, the overview (active runs and the run table), a
+  minimal create form, and a project filter on the Runs board. Left for later
+  phases: the cascade test (the child tables arrive in phases 4 to 7).
+
+## Departures
+
+- **Environment check.** `resolve_automation_environment` is now a wrapper
+  over `resolve_git_environment(state, value, status, subject)`, so a project
+  gets `project_environment_*` error codes while automations keep theirs.
+- **Runs board project filter.** The list view passes `project` to
+  `GET /runs`; the board view (which loads every run) filters on the runs'
+  GitHub repository in the browser, as it already does for the repository
+  filter.
+- **Web test command.** The checks run `bun run test`, which is
+  `bun test --isolate`. Plain `bun test` shares module mocks across files and
+  fails 33 tests on the base branch before any change.
+- **Known failing server test.** `server::tests::get_graph_returns_svg` fails
+  on the base branch as well: its render subprocess re-runs the test binary
+  instead of the CLI. It is not touched by this work.

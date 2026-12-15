@@ -25,6 +25,8 @@ import type {
   ProjectSetupAnalysis,
   ProjectSetupPreview,
   ProjectSetupPreviewRequest,
+  Project,
+  ProjectListResponse,
   RepoHostList,
   ProviderList,
   PullRequestResponse,
@@ -63,6 +65,7 @@ import {
   mcpServersApi,
   modelsApi,
   projectSetupApi,
+  projectsApi,
   reposApi,
   runInternalsApi,
   runOutputsApi,
@@ -99,6 +102,8 @@ export interface RunsPageOptions extends RunsListFilters {
   limit?: number;
   offset?: number;
   parentId?: string;
+  /** A project id: only that project's runs. */
+  project?: string;
 }
 
 export function useAuthConfig() {
@@ -244,6 +249,7 @@ export function useRunsPage(opts: RunsPageOptions = {}, enabled = true) {
           opts.status,
           opts.sort,
           opts.direction,
+          opts.project,
         ),
       ),
     { keepPreviousData: true },
@@ -499,6 +505,50 @@ export function useRunStageLog(
   return useSWR<CommandLogResponse>(
     enabled && id && stageId ? queryKeys.runs.stageLog(id, stageId) : null,
     () => apiData(() => runInternalsApi.getRunStageCommandLog(id!, stageId!)),
+  );
+}
+
+export function useProjects() {
+  return useSWR<ProjectListResponse>(
+    queryKeys.projects.list(),
+    () => apiData(() => projectsApi.listProjects()),
+  );
+}
+
+export function useProject(id: string | undefined) {
+  return useSWR<Project | null>(
+    id ? queryKeys.projects.detail(id) : null,
+    () => apiNullableData(() => projectsApi.retrieveProject(id!)),
+  );
+}
+
+export interface ProjectRunsOptions {
+  limit?: number;
+  offset?: number;
+  status?: BoardColumn[];
+  sort?: ListRunsSortEnum;
+  direction?: ListRunsDirectionEnum;
+  refreshInterval?: number;
+}
+
+/** A page of the runs on a project's repository. */
+export function useProjectRuns(id: string | undefined, opts: ProjectRunsOptions = {}) {
+  const { refreshInterval, ...key } = opts;
+  return useSWR<PaginatedRunList | null>(
+    id ? queryKeys.projects.runs(id, key) : null,
+    () =>
+      apiNullableData(() =>
+        projectsApi.listProjectRuns(
+          id!,
+          opts.limit,
+          opts.offset,
+          false,
+          opts.status,
+          opts.sort,
+          opts.direction,
+        ),
+      ),
+    { keepPreviousData: true, refreshInterval },
   );
 }
 

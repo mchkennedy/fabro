@@ -11,6 +11,7 @@ api/integrations-api.ts
 api/mcpservers-api.ts
 api/models-api.ts
 api/project-setup-api.ts
+api/projects-api.ts
 api/repos-api.ts
 api/run-internals-api.ts
 api/run-outputs-api.ts
@@ -116,6 +117,7 @@ models/create-automation-request.ts
 models/create-completion-request.ts
 models/create-environment-request.ts
 models/create-mcp-server-request.ts
+models/create-project-request.ts
 models/create-run-pull-request-request.ts
 models/create-run-session-request.ts
 models/create-secret-request.ts
@@ -177,6 +179,7 @@ models/git-identity.ts
 models/git-run-target.ts
 models/github-integration-settings.ts
 models/github-integration-strategy.ts
+models/github-project-settings.ts
 models/health-response.ts
 models/history-entry.ts
 models/hook-definition.ts
@@ -340,10 +343,13 @@ models/project-ecosystem-kind.ts
 models/project-ecosystem.ts
 models/project-gate-policy.ts
 models/project-gates.ts
+models/project-list-response.ts
 models/project-namespace.ts
+models/project-notify-event.ts
 models/project-pack.ts
 models/project-profile.ts
 models/project-repo-facts.ts
+models/project-settings.ts
 models/project-setup-analysis-accepted.ts
 models/project-setup-analysis-status.ts
 models/project-setup-analysis.ts
@@ -358,6 +364,7 @@ models/project-setup-preview-request.ts
 models/project-setup-preview.ts
 models/project-setup-pull-request.ts
 models/project-stack.ts
+models/project.ts
 models/provider-credential-test-request.ts
 models/provider-credential-test-response.ts
 models/provider-list.ts
@@ -394,6 +401,7 @@ models/render-workflow-graph-request.ts
 models/replace-automation-request.ts
 models/replace-environment-request.ts
 models/replace-mcp-server-request.ts
+models/replace-project-request.ts
 models/repo-check-response-permissions.ts
 models/repo-check-response.ts
 models/repo-host-capabilities.ts
@@ -547,6 +555,7 @@ models/session-turn.ts
 models/skill-activation-source.ts
 models/skill-summary.ts
 models/slack-integration-settings.ts
+models/slack-project-settings.ts
 models/speed.ts
 models/ssh-access-request.ts
 models/ssh-access-response.ts

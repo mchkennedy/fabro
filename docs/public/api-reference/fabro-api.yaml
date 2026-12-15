@@ -51,6 +51,8 @@ tags:
     description: Repository hosts and the repositories their credentials reach
   - name: Project Setup
     description: Analyze an existing repository and commit Fabro's workflow files to it
+  - name: Projects
+    description: Repositories a team tracks on the server, their runs and integrations
 
 security:
   - BearerAuth: []
@@ -1178,6 +1180,7 @@ paths:
         - $ref: "#/components/parameters/RunStatusFilter"
         - $ref: "#/components/parameters/RunsSort"
         - $ref: "#/components/parameters/RunsSortDirection"
+        - $ref: "#/components/parameters/ProjectFilter"
       responses:
         "200":
           description: Paginated durable run summaries
@@ -5878,6 +5881,258 @@ paths:
               schema:
                 $ref: "#/components/schemas/RepoCheckResponse"
 
+  # ── Projects ─────────────────────────────────────────────────────────
+  /api/v1/projects:
+    get:
+      operationId: listProjects
+      tags: [Projects]
+      summary: List projects
+      description: |
+        Returns every project registered with the server, by name. With
+        `repository`, returns at most the one project for that GitHub
+        `owner/name` (matched in any letter case), which is how a coding agent
+        finds the project for the repository it is working in.
+      parameters:
+        - name: repository
+          in: query
+          required: false
+          description: A GitHub `owner/name`.
+          schema:
+            type: string
+          example: acme/app
+      responses:
+        "200":
+          description: Projects
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectListResponse"
+    post:
+      operationId: createProject
+      tags: [Projects]
+      summary: Create project
+      description: |
+        Registers a GitHub repository as a project. The id defaults to a slug
+        of the repository name and the name to the repository name. The
+        environment must be an enabled Docker or Daytona environment. Fails
+        with `409` when the id or the repository is already a project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProjectRequest"
+      responses:
+        "201":
+          description: Project created
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The id or the repository is already a project
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The project failed validation
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}:
+    get:
+      operationId: retrieveProject
+      tags: [Projects]
+      summary: Retrieve project
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: Project
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: replaceProject
+      tags: [Projects]
+      summary: Replace project
+      description: |
+        Replaces a project's name, default branch, environment and settings
+        when `If-Match` matches its revision. The repository cannot change.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceProjectRequest"
+      responses:
+        "200":
+          description: Project replaced
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          description: Malformed JSON request body or invalid revision header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Project revision mismatch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The project failed validation
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: If-Match header is required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteProject
+      tags: [Projects]
+      summary: Delete project
+      description: |
+        Deletes the project record and its integration state when `If-Match`
+        matches its revision. Its runs and its repository are untouched.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Project deleted
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Project revision mismatch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: If-Match header is required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/runs:
+    get:
+      operationId: listProjectRuns
+      tags: [Projects]
+      summary: List project runs
+      description: |
+        The runs on the project's repository, from every entry point: the
+        same list as `GET /runs?project={id}`. A run belongs to a project when
+        its repository is GitHub and its `owner/name` is the project's, in any
+        letter case.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageOffset"
+        - $ref: "#/components/parameters/IncludeArchived"
+        - $ref: "#/components/parameters/RunStatusFilter"
+        - $ref: "#/components/parameters/RunsSort"
+        - $ref: "#/components/parameters/RunsSortDirection"
+      responses:
+        "200":
+          description: Paginated run summaries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedRunList"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/repo-hosts:
     get:
       operationId: listRepoHosts
@@ -6419,6 +6674,27 @@ components:
       schema:
         type: string
       example: 01JNQVR7M0EJ5GKAT2SC4ERS1Z
+
+    ProjectId:
+      name: id
+      in: path
+      required: true
+      description: Unique project identifier.
+      schema:
+        type: string
+        pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+      example: web-app
+
+    ProjectFilter:
+      name: project
+      in: query
+      required: false
+      description: |
+        Return only the runs of this project (a project id). An unknown
+        project is a `404`.
+      schema:
+        type: string
+      example: web-app
 
     AutomationId:
       name: id
@@ -7517,6 +7793,185 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AutomationTrigger"
+
+    Project:
+      description: A GitHub repository a team tracks on this server.
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - revision
+        - name
+        - repository
+        - default_branch
+        - environment_id
+        - settings
+        - created_by
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+          example: web-app
+        revision:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Stable revision used with `If-Match` for optimistic concurrency.
+        name:
+          type: string
+          example: Web app
+        repository:
+          type: string
+          description: GitHub `owner/name`, lowercase.
+          example: acme/web-app
+        default_branch:
+          type: string
+          example: main
+        environment_id:
+          type: string
+          description: The Docker or Daytona environment the project's runs use.
+          example: default
+        settings:
+          $ref: "#/components/schemas/ProjectSettings"
+        created_by:
+          $ref: "#/components/schemas/Principal"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ProjectSettings:
+      description: |
+        What a project's integrations may do. Every field has a default, so a
+        request may send only the fields it changes.
+      type: object
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          format: uint32
+          minimum: 1
+          maximum: 1
+          default: 1
+        trigger_workflows:
+          type: array
+          description: The workflows GitHub comments, labels and Slack may start.
+          default: [brief, explore]
+          items:
+            type: string
+        github:
+          $ref: "#/components/schemas/GithubProjectSettings"
+        slack:
+          $ref: "#/components/schemas/SlackProjectSettings"
+
+    GithubProjectSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        comment_commands:
+          type: boolean
+          default: true
+          description: Start workflows from `/fabro <workflow>` issue and pull request comments.
+        label_triggers:
+          type: boolean
+          default: false
+          description: Start workflows when an issue is labeled `fabro:<workflow>`.
+        max_active_triggered_runs:
+          type: integer
+          format: uint32
+          minimum: 1
+          maximum: 20
+          default: 3
+          description: The most runs GitHub triggers may have active at once.
+
+    SlackProjectSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        channel_id:
+          type: ["string", "null"]
+          description: The Slack channel bound to the project.
+          example: C0123ABCD
+        channel_name:
+          type: ["string", "null"]
+          description: The channel's name, for display only.
+          example: web-app
+        allow_start:
+          type: boolean
+          default: true
+          description: Whether members of the bound channel may start workflows.
+        notify:
+          type: array
+          description: The run lifecycle events posted to the channel.
+          items:
+            $ref: "#/components/schemas/ProjectNotifyEvent"
+
+    ProjectNotifyEvent:
+      type: string
+      enum: [run.started, run.completed, run.failed]
+
+    CreateProjectRequest:
+      description: Request body for registering a project.
+      type: object
+      additionalProperties: false
+      required:
+        - repository
+        - default_branch
+        - environment_id
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+          description: Defaults to a slug of the repository name.
+        name:
+          type: string
+          description: Defaults to the repository name.
+        repository:
+          type: string
+          description: GitHub `owner/name`.
+          example: acme/web-app
+        default_branch:
+          type: string
+          example: main
+        environment_id:
+          type: string
+          example: default
+        settings:
+          $ref: "#/components/schemas/ProjectSettings"
+
+    ReplaceProjectRequest:
+      description: Request body for replacing a project.
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - default_branch
+        - environment_id
+        - settings
+      properties:
+        name:
+          type: string
+        default_branch:
+          type: string
+        environment_id:
+          type: string
+        settings:
+          $ref: "#/components/schemas/ProjectSettings"
+
+    ProjectListResponse:
+      description: List envelope for projects.
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Project"
 
     AutomationListResponse:
       description: List envelope for automation definitions.

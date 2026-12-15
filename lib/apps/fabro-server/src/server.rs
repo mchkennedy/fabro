@@ -65,6 +65,7 @@ use fabro_petri::controls::{RunControls, SteerError};
 use fabro_petri::projector::Projector;
 use fabro_petri::providers::SandboxProviderConfig;
 use fabro_petri::prune::{self, PruneError, PruneRequest};
+use fabro_project::ProjectStore;
 use fabro_redact::redact_jsonl_line;
 use fabro_slack::client::{PostedMessage as SlackPostedMessage, SlackClient};
 use fabro_slack::config::{
@@ -1193,6 +1194,7 @@ pub(crate) struct AppStores {
     pub(crate) auth_codes:      Arc<AuthCodeStore>,
     pub(crate) auth_sessions:   Arc<AuthSessionStore>,
     pub(crate) automations:     Arc<AutomationStore>,
+    pub(crate) projects:        Arc<ProjectStore>,
     pub(crate) environments:    Arc<EnvironmentStore>,
     pub(crate) mcp_servers:     Arc<McpServerStore>,
     pub(crate) vault:           Arc<SecretStore>,
@@ -1258,6 +1260,10 @@ impl AppState {
 impl AppState {
     pub(crate) fn automation_store(&self) -> &AutomationStore {
         &self.stores.automations
+    }
+
+    pub(crate) fn project_store(&self) -> &ProjectStore {
+        &self.stores.projects
     }
 
     pub(crate) fn environment_store(&self) -> &EnvironmentStore {
@@ -2576,6 +2582,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     })
     .context("backfill automation environment selectors")?;
     let automation_store = Arc::new(AutomationStore::new(db_pool.clone()));
+    let project_store = Arc::new(ProjectStore::new(db_pool.clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
         .server
@@ -2724,6 +2731,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             auth_codes,
             auth_sessions,
             automations: automation_store,
+            projects: project_store,
             environments: environment_store,
             mcp_servers: mcp_server_store,
             vault: secret_store,
