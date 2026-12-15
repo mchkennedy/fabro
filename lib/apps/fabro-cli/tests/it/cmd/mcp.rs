@@ -30,7 +30,12 @@ use crate::support::{
     seed_dev_token_auth, unique_run_id,
 };
 
+/// What the human stdio server lists, by name: the run tools and the
+/// project tools.
 const MCP_RUN_TOOL_NAMES: &[&str] = &[
+    "fabro_project_get",
+    "fabro_project_list",
+    "fabro_project_run_create",
     "fabro_run_create",
     "fabro_run_events",
     "fabro_run_gather",

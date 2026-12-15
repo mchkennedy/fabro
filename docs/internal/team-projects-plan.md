@@ -778,6 +778,23 @@ Not adopted:
   reducer and step guards, stored-state parsing, and the route (redirects,
   project creation, skip rules, the Slack workspace form, the summary).
 
+- **Phase 10, MCP tools.** `fabro-tool` gains `fabro_project_list`,
+  `fabro_project_get` (the project, its catalog, and what needs a response)
+  and `fabro_project_run_create` (`request` becomes the workflow's `request`
+  input; the trigger is `mcp`), in `src/project.rs`. A project is named by id
+  or by `owner/name`, resolved through `GET /projects?repository=`. A new
+  `ToolSet::Human` is `All` plus the project tools and is what the human
+  stdio server (`fabro mcp start` without `--run`) serves; `All` (in-run
+  agents and the per-run endpoint) and `ReadOnly` exclude them.
+  `fabro_run_search` takes `project`, sent as the `project` query parameter.
+  `fabro-client` gains `list_projects`, `retrieve_project`,
+  `list_project_workflows`, `list_project_attention`, `create_project_run`
+  and `list_store_runs_by_project`; the backend trait has matching methods
+  that default to "not available", implemented by `ClientBackend` and
+  refused under a run scope. Tests: reference parsing and request building,
+  the tool sets, resolution by repository with an unreadable catalog, an
+  unregistered repository, and the stdio server's tool list.
+
 ## Departures
 
 - **Environment check.** `resolve_automation_environment` is now a wrapper
@@ -910,3 +927,9 @@ Not adopted:
   branch is `not_set_up`). Leaving after step 2 still leaves a working
   project. A created project fixes the repository: the repository step is
   then unreachable, and "Add another" starts a new wizard.
+- **Project tool results.** `fabro_project_get` still answers when the
+  catalog cannot be read: `workflows` is null and `workflows_error` says
+  why, so an agent can report it rather than fail the whole call.
+- **`fabro_run_search` with a project and a parent.** The project's runs are
+  listed, then the parent filter applies, rather than one replacing the
+  other.

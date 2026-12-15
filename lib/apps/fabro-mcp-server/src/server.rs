@@ -102,7 +102,7 @@ pub(crate) fn stdio_server(settings: FabroMcpServerSettings) -> FabroToolServer 
             .map(Arc::clone)
         })
     });
-    FabroToolServer::new(backend, ToolSet::All, CallPolicy {
+    FabroToolServer::new(backend, ToolSet::Human, CallPolicy {
         forced_parent_id: None,
         user_actions:     true,
     })
@@ -174,6 +174,9 @@ impl ServerHandler for FabroToolServer {
         let instructions = match self.tools {
             ToolSet::All => {
                 "Use these tools to register workflow versions and create, inspect, control, wait for, and read events from Fabro workflow runs."
+            }
+            ToolSet::Human => {
+                "Use these tools to find the team's Fabro projects, see what needs a response, start workflows on a project, and create, inspect, control, wait for, and read events from Fabro workflow runs."
             }
             ToolSet::ReadOnly => {
                 "Use these read-only tools to inspect the current Fabro run and read its stored events."

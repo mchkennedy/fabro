@@ -45,6 +45,14 @@ impl ClientBackend {
         self
     }
 
+    fn ensure_no_run_scope(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.run_scope.is_none(),
+            "projects are outside this tool session's run scope"
+        );
+        Ok(())
+    }
+
     fn ensure_run_scope(&self, run_id: &RunId) -> anyhow::Result<()> {
         if let Some(scope) = self.run_scope {
             if &scope != run_id {
@@ -154,6 +162,40 @@ impl FabroToolBackend for ClientBackend {
             return Ok(vec![self.retrieve_run(&run_id).await?]);
         }
         self.client.list_store_runs().await
+    }
+
+    async fn list_store_runs_by_project(&self, project: &str) -> anyhow::Result<Vec<Run>> {
+        self.ensure_no_run_scope()?;
+        self.client.list_store_runs_by_project(project).await
+    }
+
+    async fn list_projects(&self, repository: Option<&str>) -> anyhow::Result<Vec<types::Project>> {
+        self.ensure_no_run_scope()?;
+        self.client.list_projects(repository).await
+    }
+
+    async fn retrieve_project(&self, id: &str) -> anyhow::Result<types::Project> {
+        self.ensure_no_run_scope()?;
+        self.client.retrieve_project(id).await
+    }
+
+    async fn project_workflows(&self, id: &str) -> anyhow::Result<types::ProjectWorkflowCatalog> {
+        self.ensure_no_run_scope()?;
+        self.client.list_project_workflows(id).await
+    }
+
+    async fn project_attention(&self, id: &str) -> anyhow::Result<Vec<types::AttentionItem>> {
+        self.ensure_no_run_scope()?;
+        self.client.list_project_attention(id).await
+    }
+
+    async fn create_project_run(
+        &self,
+        id: &str,
+        request: types::CreateProjectRunRequest,
+    ) -> anyhow::Result<Run> {
+        self.ensure_no_run_scope()?;
+        self.client.create_project_run(id, request).await
     }
 
     async fn list_store_runs_by_parent(&self, parent_id: RunId) -> anyhow::Result<Vec<Run>> {
