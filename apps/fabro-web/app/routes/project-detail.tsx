@@ -21,6 +21,7 @@ import { RunsListView } from "../components/runs-list/runs-list-view";
 import { DEFAULT_HIDDEN_RUN_LIST_COLUMNS } from "../components/runs-list/preferences";
 import type { ToggleableColumn } from "../components/runs-list/toggleable-column";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
+import { AttentionPanel } from "../components/projects/attention-panel";
 import { LaunchDialog } from "../components/projects/launch-dialog";
 import {
   COMPACT_SECONDARY_BUTTON_CLASS,
@@ -92,6 +93,7 @@ function ProjectOverview({ project }: { project: Project }) {
   return (
     <div className="space-y-6">
       <ProjectHeader project={project} shortcuts={shortcuts} onLaunch={setLaunching} />
+      <AttentionPanel projectId={project.id} />
       <ActiveRunsPanel project={project} />
       <WorkflowsPanel project={project} catalog={catalog} onLaunch={setLaunching} />
       <RecentRuns project={project} />

@@ -6268,6 +6268,71 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/projects/{id}/attention:
+    get:
+      operationId: listProjectAttention
+      tags: [Projects]
+      summary: List what needs a response on a project
+      description: |
+        Runs waiting on a person, derived from run summaries: a `question`
+        (blocked on a human answer), an `approval` (waiting for approval to
+        start), or a `failed` run that completed in the last 7 days, was not
+        retried and is not archived. Newest first.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - name: mine
+          in: query
+          required: false
+          description: |
+            Keep only runs the caller started as a user. Runs started by a
+            GitHub or Slack trigger are never the caller's.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Attention items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttentionListResponse"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/attention:
+    get:
+      operationId: listAttention
+      tags: [Projects]
+      summary: List what needs a response across projects
+      description: |
+        Runs waiting on a person, derived from run summaries: a `question`
+        (blocked on a human answer), an `approval` (waiting for approval to
+        start), or a `failed` run that completed in the last 7 days, was not
+        retried and is not archived. Newest first.
+        Only runs on a project's repository are included.
+      parameters:
+        - name: mine
+          in: query
+          required: false
+          description: |
+            Keep only runs the caller started as a user. Runs started by a
+            GitHub or Slack trigger are never the caller's.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Attention items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttentionListResponse"
+
   /api/v1/repo-hosts:
     get:
       operationId: listRepoHosts
@@ -8224,6 +8289,58 @@ components:
           type: object
           description: Values for the workflow's inputs, by name.
           additionalProperties: true
+
+    AttentionKind:
+      description: Why a run needs a response.
+      type: string
+      enum:
+        - question
+        - approval
+        - failed
+
+    AttentionItem:
+      description: A run waiting on a person.
+      type: object
+      additionalProperties: false
+      required:
+        - run_id
+        - project_id
+        - kind
+        - title
+        - workflow
+        - summary
+        - at
+      properties:
+        run_id:
+          type: string
+        project_id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/AttentionKind"
+        title:
+          type: string
+        workflow:
+          type: string
+          description: The workflow's slug, or its name when it has no slug.
+        summary:
+          type: string
+          description: One line, the question text or the failure reason.
+        at:
+          type: string
+          format: date-time
+          description: When the run started waiting, or when it failed.
+
+    AttentionListResponse:
+      description: Runs waiting on a person.
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttentionItem"
 
     AutomationListResponse:
       description: List envelope for automation definitions.

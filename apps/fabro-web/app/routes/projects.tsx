@@ -8,7 +8,7 @@ import type { Project } from "@qltysh/fabro-api-client";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { PRIMARY_BUTTON_CLASS } from "../components/ui";
 import { ACTIVE_RUN_COLUMNS } from "../lib/projects";
-import { useProjectRuns, useProjects } from "../lib/queries";
+import { useAttention, useProjectRuns, useProjects } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
 
 export function meta() {
@@ -18,6 +18,7 @@ export function meta() {
 export const handle = { hideHeader: true };
 
 const NEW_PROJECT_PATH = "/projects/new";
+const ATTENTION_REFRESH_MS = 30_000;
 
 function NewProjectButton() {
   return (
@@ -34,7 +35,12 @@ function NewProjectButton() {
 export default function Projects() {
   const { mutate } = useSWRConfig();
   const projectsQuery = useProjects();
+  const attention = useAttention({ refreshInterval: ATTENTION_REFRESH_MS });
   const projects = projectsQuery.data?.data ?? [];
+  const attentionCounts = new Map<string, number>();
+  for (const item of attention.data?.data ?? []) {
+    attentionCounts.set(item.project_id, (attentionCounts.get(item.project_id) ?? 0) + 1);
+  }
   const [query, setQuery] = useState("");
   const lowerQuery = query.toLowerCase();
   const filtered = projects.filter(
@@ -89,7 +95,11 @@ export default function Projects() {
       </div>
       <div className="space-y-3">
         {filtered.map((project) => (
-          <ProjectCard key={project.id} project={project} />
+          <ProjectCard
+            key={project.id}
+            project={project}
+            attentionCount={attention.data ? (attentionCounts.get(project.id) ?? 0) : undefined}
+          />
         ))}
         {filtered.length === 0 ? (
           <p className="py-8 text-center text-sm text-fg-muted">No projects match your search.</p>
@@ -99,7 +109,13 @@ export default function Projects() {
   );
 }
 
-function ProjectCard({ project }: { project: Project }) {
+function ProjectCard({
+  project,
+  attentionCount,
+}: {
+  project: Project;
+  attentionCount: number | undefined;
+}) {
   const active = useProjectRuns(project.id, { limit: 1, status: ACTIVE_RUN_COLUMNS });
   const activeCount = active.data?.meta.total;
   return (
@@ -119,6 +135,14 @@ function ProjectCard({ project }: { project: Project }) {
           {activeCount === undefined
             ? "Counting active runs…"
             : `${activeCount} active ${activeCount === 1 ? "run" : "runs"}`}
+          {attentionCount ? (
+            <>
+              {" · "}
+              <span className="font-medium text-fg-2">
+                {attentionCount} {attentionCount === 1 ? "needs" : "need"} a response
+              </span>
+            </>
+          ) : null}
           {" · "}
           {project.default_branch}
           {" · "}

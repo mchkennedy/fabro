@@ -246,3 +246,37 @@ pub(crate) async fn create_project_run(
     )
         .into_response())
 }
+
+#[derive(serde::Deserialize)]
+pub(crate) struct AttentionParams {
+    #[serde(default)]
+    mine: bool,
+}
+
+fn demo_attention(projects: &[Project], mine: bool) -> Vec<fabro_api::types::AttentionItem> {
+    if mine {
+        // Demo runs are not started by the demo caller.
+        return Vec::new();
+    }
+    crate::project_attention::attention_items(&runs::summaries(), projects, None, Utc::now())
+}
+
+pub(crate) async fn list_project_attention(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(params): Query<AttentionParams>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    let data = demo_attention(&[project], params.mine);
+    Ok(Json(fabro_api::types::AttentionListResponse { data }).into_response())
+}
+
+pub(crate) async fn list_attention(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Query(params): Query<AttentionParams>,
+) -> Result<Response, ApiError> {
+    let data = demo_attention(&projects(), params.mine);
+    Ok(Json(fabro_api::types::AttentionListResponse { data }).into_response())
+}

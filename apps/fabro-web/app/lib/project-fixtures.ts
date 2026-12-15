@@ -1,4 +1,5 @@
 import type {
+  AttentionItem,
   PaginatedRunList,
   Project,
   ProjectWorkflowCatalog,
@@ -90,6 +91,20 @@ export function makeCatalog(overrides: Partial<ProjectWorkflowCatalog> = {}): Pr
       { slug: "deliver", description: "Ship a change", inputs: [] },
       { slug: "explore", description: "Compare options", inputs: requestInputs },
     ],
+    ...overrides,
+  };
+}
+
+/** An attention item on the `web-app` project, for tests. */
+export function makeAttentionItem(overrides: Partial<AttentionItem> = {}): AttentionItem {
+  return {
+    run_id: "run-1",
+    project_id: "web-app",
+    kind: "question",
+    title: "Investigate login",
+    workflow: "brief",
+    summary: "Known enough to build?",
+    at: "2026-12-01T12:04:00Z",
     ...overrides,
   };
 }

@@ -7,11 +7,14 @@ use std::sync::Arc;
 use axum::http::HeaderMap;
 use axum_extra::extract::Query as ExtraQuery;
 use chrono::Utc;
-use fabro_api::types::{CreateProjectRunRequest, ProjectRunTrigger, ProjectWorkflowCatalog};
+use fabro_api::types::{
+    AttentionItem, AttentionListResponse, CreateProjectRunRequest, ProjectRunTrigger,
+    ProjectWorkflowCatalog,
+};
 use fabro_project::{
     Project, ProjectDraft, ProjectId, ProjectReplace, ProjectRevision, ProjectStoreError,
 };
-use fabro_store::RunSummaryListQuery;
+use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
 use fabro_types::{GitHubRepositorySlug, GitRunTarget, RunId, RunIntent, RunIntentArgs};
 use fabro_util::error as error_util;
 use serde::Serialize;
@@ -26,7 +29,7 @@ use super::project_setup::github_host;
 use super::{json_with_etag_response, lifecycle, parse_required_if_match, runs};
 use crate::automation_materializer::{AutomationRunMaterializeInput, RunMaterializeError};
 use crate::principal_middleware::RequiredRunManagementActor;
-use crate::project_catalog;
+use crate::{project_attention, project_catalog};
 
 #[derive(Serialize)]
 struct ProjectListResponse {
@@ -57,6 +60,84 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             get(list_project_runs).post(create_project_run),
         )
         .route("/projects/{id}/workflows", get(list_project_workflows))
+        .route("/projects/{id}/attention", get(list_project_attention))
+        .route("/attention", get(list_attention))
+}
+
+#[derive(serde::Deserialize)]
+struct AttentionParams {
+    #[serde(default)]
+    mine: bool,
+}
+
+async fn list_project_attention(
+    RequiredRunManagementActor(actor): RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    ExtraQuery(params): ExtraQuery<AttentionParams>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let repository = project.repository.clone();
+    let data = attention(&state, &[project], Some(repository), &actor, params.mine).await?;
+    Ok(Json(AttentionListResponse { data }).into_response())
+}
+
+async fn list_attention(
+    RequiredRunManagementActor(actor): RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    ExtraQuery(params): ExtraQuery<AttentionParams>,
+) -> Result<Response, ApiError> {
+    let projects = state.project_store().list().await?;
+    let data = attention(&state, &projects, None, &actor, params.mine).await?;
+    Ok(Json(AttentionListResponse { data }).into_response())
+}
+
+/// Bounds the runs read for attention; newest first, so only runs created
+/// long ago past this many waiting runs could be missed.
+const ATTENTION_SCAN_LIMIT: u32 = 1000;
+
+/// The attention items on `projects`, from runs on `repository` when given.
+pub(in crate::server) async fn attention(
+    state: &AppState,
+    projects: &[Project],
+    repository: Option<String>,
+    actor: &fabro_types::Principal,
+    mine: bool,
+) -> Result<Vec<AttentionItem>, ApiError> {
+    if projects.is_empty() {
+        return Ok(Vec::new());
+    }
+    let identity = match (mine, actor) {
+        (false, _) => None,
+        (true, fabro_types::Principal::User(user)) => Some(&user.identity),
+        // Only a person has runs of their own.
+        (true, _) => return Ok(Vec::new()),
+    };
+    let query = RunSummaryListQuery {
+        repository,
+        visibility: RunSummaryVisibility::Selected {
+            statuses: project_attention::ATTENTION_STATUSES.to_vec(),
+            archived: false,
+        },
+        limit: ATTENTION_SCAN_LIMIT,
+        ..RunSummaryListQuery::default()
+    };
+    let now = Utc::now();
+    let page = state
+        .stores
+        .run_summaries
+        .list(&query, now)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "Listing runs for attention failed");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "runs could not be listed",
+            )
+        })?;
+    Ok(project_attention::attention_items(
+        &page.data, projects, identity, now,
+    ))
 }
 
 async fn list_projects(

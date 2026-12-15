@@ -22,6 +22,8 @@ import { DUMMY_BASE_URL, assertParamExists, setApiKeyToObject, setBasicAuthToObj
 // @ts-ignore
 import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError, operationServerMap } from '../base';
 // @ts-ignore
+import type { AttentionListResponse } from '../models';
+// @ts-ignore
 import type { BoardColumn } from '../models';
 // @ts-ignore
 import type { CreateProjectRequest } from '../models';
@@ -169,6 +171,92 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
             if (ifMatch != null) {
                 localVarHeaderParameter['If-Match'] = String(ifMatch);
             }
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first. Only runs on a project\'s repository are included.
+         * @summary List what needs a response across projects
+         * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAttention: async (mine?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/attention`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (mine !== undefined) {
+                localVarQueryParameter['mine'] = mine;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first.
+         * @summary List what needs a response on a project
+         * @param {string} id Unique project identifier.
+         * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listProjectAttention: async (id: string, mine?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('listProjectAttention', 'id', id)
+            const localVarPath = `/api/v1/projects/{id}/attention`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (mine !== undefined) {
+                localVarQueryParameter['mine'] = mine;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
@@ -476,6 +564,33 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first. Only runs on a project\'s repository are included.
+         * @summary List what needs a response across projects
+         * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listAttention(mine?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AttentionListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listAttention(mine, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ProjectsApi.listAttention']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first.
+         * @summary List what needs a response on a project
+         * @param {string} id Unique project identifier.
+         * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listProjectAttention(id: string, mine?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AttentionListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listProjectAttention(id, mine, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ProjectsApi.listProjectAttention']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The runs on the project\'s repository, from every entry point: the same list as `GET /runs?project={id}`. A run belongs to a project when its repository is GitHub and its `owner/name` is the project\'s, in any letter case.
          * @summary List project runs
          * @param {string} id Unique project identifier.
@@ -591,6 +706,27 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.deleteProject(id, ifMatch, options).then((request) => request(axios, basePath));
         },
         /**
+         * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first. Only runs on a project\'s repository are included.
+         * @summary List what needs a response across projects
+         * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAttention(mine?: boolean, options?: RawAxiosRequestConfig): AxiosPromise<AttentionListResponse> {
+            return localVarFp.listAttention(mine, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first.
+         * @summary List what needs a response on a project
+         * @param {string} id Unique project identifier.
+         * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listProjectAttention(id: string, mine?: boolean, options?: RawAxiosRequestConfig): AxiosPromise<AttentionListResponse> {
+            return localVarFp.listProjectAttention(id, mine, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The runs on the project\'s repository, from every entry point: the same list as `GET /runs?project={id}`. A run belongs to a project when its repository is GitHub and its `owner/name` is the project\'s, in any letter case.
          * @summary List project runs
          * @param {string} id Unique project identifier.
@@ -689,6 +825,29 @@ export class ProjectsApi extends BaseAPI {
      */
     public deleteProject(id: string, ifMatch: string, options?: RawAxiosRequestConfig) {
         return ProjectsApiFp(this.configuration).deleteProject(id, ifMatch, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first. Only runs on a project\'s repository are included.
+     * @summary List what needs a response across projects
+     * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listAttention(mine?: boolean, options?: RawAxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).listAttention(mine, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first.
+     * @summary List what needs a response on a project
+     * @param {string} id Unique project identifier.
+     * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listProjectAttention(id: string, mine?: boolean, options?: RawAxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).listProjectAttention(id, mine, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

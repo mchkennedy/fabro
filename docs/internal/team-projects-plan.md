@@ -652,6 +652,15 @@ Not adopted:
   sub-millisecond timestamps that the store does not keep. Left for later:
   refreshing the catalog when a default-branch push is seen (phase 4 brings
   the webhook).
+- **Phase 3, attention.** `GET /projects/{id}/attention` and
+  `GET /attention` (with `?mine=true`) derive questions, approvals and recent
+  failures from run summaries (`fabro-server/src/project_attention.rs`): the
+  store is asked for blocked, pending and failed runs (non-archived, newest
+  1,000), each run is matched to a project by GitHub repository, and D5's
+  rules are applied. `mine` keeps runs whose creator is the calling user; a
+  non-user caller gets an empty list. Demo stubs. Web: a "Needs a response"
+  panel on the overview (Everyone / Mine, refreshed every 10 seconds) and a
+  count per project card on the list, from one `GET /attention`.
 
 ## Departures
 

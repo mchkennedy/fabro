@@ -2,14 +2,27 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createElement } from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { MemoryRouter, Route, Routes } from "react-router";
-import type { PaginatedRunList, Project, ProjectWorkflowCatalog } from "@qltysh/fabro-api-client";
+import type {
+  AttentionItem,
+  PaginatedRunList,
+  Project,
+  ProjectWorkflowCatalog,
+} from "@qltysh/fabro-api-client";
 
-import { makeCatalog, makeProject, makeProjectRun, runPage } from "../lib/project-fixtures";
+import {
+  makeAttentionItem,
+  makeCatalog,
+  makeProject,
+  makeProjectRun,
+  runPage,
+} from "../lib/project-fixtures";
 import { setupReactTestEnv, textContent } from "../lib/test-utils";
 
 let project: Project | null = makeProject();
 let runs: PaginatedRunList = runPage([]);
 let catalog: ProjectWorkflowCatalog | null = makeCatalog();
+let attention: AttentionItem[] = [];
+let attentionMine: boolean[] = [];
 let renderer: TestRenderer.ReactTestRenderer;
 let teardown: () => void;
 
@@ -22,6 +35,10 @@ mock.module("../lib/queries", () => ({
     error: undefined,
     mutate: () => Promise.resolve(),
   }),
+  useProjectAttention: (_id: string, opts: { mine?: boolean }) => {
+    attentionMine.push(opts.mine ?? false);
+    return { data: { data: attention }, isLoading: false, error: undefined };
+  },
   useProjectWorkflows: () => ({
     data: catalog,
     isLoading: false,
@@ -61,6 +78,8 @@ describe("Project overview", () => {
     teardown = setupReactTestEnv();
     project = makeProject();
     catalog = makeCatalog();
+    attention = [];
+    attentionMine = [];
   });
 
   afterEach(() => {
@@ -110,6 +129,30 @@ describe("Project overview", () => {
     const text = render();
     expect(text).toContain("has no .fabro/workflows yet.");
     expect(renderer.root.findAll((node) => node.props.to === "/repositories/setup").length).toBe(1);
+  });
+
+  test("lists what needs a response and can narrow it to mine", () => {
+    attention = [
+      makeAttentionItem(),
+      makeAttentionItem({ run_id: "run-2", kind: "failed", title: "Fix flaky test", summary: "the checks failed" }),
+    ];
+    const text = render();
+    expect(text).toContain("Needs a response");
+    expect(text).toContain("Question");
+    expect(text).toContain("Known enough to build?");
+    expect(text).toContain("Failed");
+    expect(text).toContain("the checks failed");
+    expect(renderer.root.findAll((node) => node.props.to === "/runs/run-2").length).toBe(1);
+
+    const mine = renderer.root.find(
+      (node) => node.type === "button" && node.props["aria-pressed"] === false && textContent(node) === "Mine",
+    );
+    act(() => mine.props.onClick());
+    expect(attentionMine.at(-1)).toBe(true);
+  });
+
+  test("says when nothing needs a response", () => {
+    expect(render()).toContain("Nothing needs a response.");
   });
 
   test("reports a missing project", () => {

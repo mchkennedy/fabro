@@ -267,3 +267,35 @@ async fn project_runs_list_and_the_runs_filter_need_a_known_project() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn attention_lists_are_empty_without_waiting_runs_and_need_a_known_project() {
+    let (app, _temp_dir) = project_app();
+    create(&app, "acme/web-app").await;
+
+    for path in [
+        "/projects/web-app/attention",
+        "/projects/web-app/attention?mine=true",
+        "/attention",
+        "/attention?mine=true",
+    ] {
+        let body = response_json(
+            send(&app, request(Method::GET, path, None, None)).await,
+            StatusCode::OK,
+            path,
+        )
+        .await;
+        assert_eq!(body, json!({"data": []}), "{path}");
+    }
+
+    response_status(
+        send(
+            &app,
+            request(Method::GET, "/projects/missing/attention", None, None),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "GET /api/v1/projects/missing/attention",
+    )
+    .await;
+}

@@ -28,6 +28,7 @@ import type {
   Project,
   ProjectListResponse,
   ProjectWorkflowCatalog,
+  AttentionListResponse,
   RepoHostList,
   ProviderList,
   PullRequestResponse,
@@ -520,6 +521,31 @@ export function useProject(id: string | undefined) {
   return useSWR<Project | null>(
     id ? queryKeys.projects.detail(id) : null,
     () => apiNullableData(() => projectsApi.retrieveProject(id!)),
+  );
+}
+
+export interface AttentionOptions {
+  mine?: boolean;
+  refreshInterval?: number;
+}
+
+/** What needs a response on one project. */
+export function useProjectAttention(id: string | undefined, opts: AttentionOptions = {}) {
+  const mine = opts.mine ?? false;
+  return useSWR<AttentionListResponse | null>(
+    id ? queryKeys.projects.attention(id, mine) : null,
+    () => apiNullableData(() => projectsApi.listProjectAttention(id!, mine)),
+    { keepPreviousData: true, refreshInterval: opts.refreshInterval },
+  );
+}
+
+/** What needs a response across every project. */
+export function useAttention(opts: AttentionOptions = {}) {
+  const mine = opts.mine ?? false;
+  return useSWR<AttentionListResponse>(
+    queryKeys.projects.allAttention(mine),
+    () => apiData(() => projectsApi.listAttention(mine)),
+    { refreshInterval: opts.refreshInterval },
   );
 }
 

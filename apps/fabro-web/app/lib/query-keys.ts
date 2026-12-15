@@ -102,6 +102,8 @@ export const queryKeys = {
     detail: (id: string) => ["projects", "detail", id] as const,
     runs: (id: string, opts: object = {}) => ["projects", "runs", id, opts] as const,
     workflows: (id: string) => ["projects", "workflows", id] as const,
+    attention: (id: string, mine: boolean) => ["projects", "attention", id, { mine }] as const,
+    allAttention: (mine: boolean) => ["projects", "attention", "all", { mine }] as const,
   },
   automations: {
     list: () => ["automations", "list"] as const,

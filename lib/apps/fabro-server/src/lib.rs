@@ -35,6 +35,7 @@ pub mod manifest_validation;
 mod petri_check;
 mod petri_runs;
 mod principal_middleware;
+mod project_attention;
 mod project_catalog;
 pub mod project_setup;
 mod repo_host;
