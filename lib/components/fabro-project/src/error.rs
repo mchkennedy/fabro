@@ -62,6 +62,10 @@ pub enum ProjectStoreError {
     },
     #[error("stored project {id} has an invalid timestamp")]
     StoredTimestamp { id: ProjectId },
+    #[error("stored trigger event has an invalid timestamp {value}")]
+    StoredEventTimestamp { value: i64 },
+    #[error("stored trigger event has an invalid outcome {value:?}")]
+    StoredOutcome { value: String },
     #[error("failed to serialize project")]
     Serialize {
         #[source]

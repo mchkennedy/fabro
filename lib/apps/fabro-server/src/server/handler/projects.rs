@@ -324,7 +324,9 @@ async fn create_project_run(
         branch: request.branch,
         trigger,
     };
-    Ok(launch_project_run(state, &project, launch, actor, headers).await)
+    Ok(launch_project_run(state, &project, launch, actor, headers)
+        .await
+        .1)
 }
 
 /// What to start on a project, from any entry point.
@@ -348,7 +350,7 @@ pub(in crate::server) async fn launch_project_run(
     launch: ProjectLaunch,
     actor: fabro_types::Principal,
     headers: HeaderMap,
-) -> Response {
+) -> (Option<RunId>, Response) {
     match prepare_project_run(&state, project, launch).await {
         Ok((run_id, intent)) => {
             let response = Box::pin(runs::create_run_from_intent(
@@ -375,10 +377,11 @@ pub(in crate::server) async fn launch_project_run(
                 } else {
                     tracing::info!(%run_id, project = %project.id, "Project run started");
                 }
+                return (Some(run_id), response);
             }
-            response
+            (None, response)
         }
-        Err(err) => err.into_response(),
+        Err(err) => (None, err.into_response()),
     }
 }
 

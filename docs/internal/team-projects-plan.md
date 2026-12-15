@@ -661,6 +661,27 @@ Not adopted:
   non-user caller gets an empty list. Demo stubs. Web: a "Needs a response"
   panel on the overview (Everyone / Mine, refreshed every 10 seconds) and a
   count per project card on the list, from one `GET /attention`.
+- **Phase 4, GitHub triggers by webhook.** `fabro-server/src/server/github_triggers.rs`
+  normalizes `issue_comment` (created), `issues` (labeled) and `push`, and
+  routes triggers: project lookup by repository, dedupe in the new
+  `github_trigger_events` table (migration `2026121502`, `TriggerEventStore`
+  in `fabro-project`, pruned after 7 days), the comment/label switches, bot
+  senders ignored, the sender's permission checked through GitHub (write,
+  maintain or admin), the `trigger_workflows` allowlist, the catalog, the
+  `max_active_triggered_runs` cap, and the D4 launch with `issue_number`,
+  `issue_url`, `request` and `trigger_user`, labelled `fabro.trigger=github`.
+  One comment is written back (the run link, or why nothing started).
+  `/api/v1/webhooks/github` is always mounted and reads the secret from the
+  vault per delivery (404 when absent); a trigger is handled in the
+  background, a push to the default branch drops the cached catalog. New
+  `fabro_github::issues` (permission, comment); `AppInfo.events`. Both App
+  manifests subscribe to `issue_comment`, `issues`, `push` and set the hook
+  URL only for HTTPS. Tests cover the plan's list (bad signature, missing
+  secret, duplicate, sender without write access, bot, untracked repository,
+  workflow outside the allowlist, cap) plus labels and the signed-delivery
+  path, against a fake GitHub host; the cascade test is in `fabro-project`.
+  Not verified against GitHub itself: that a manifest with events and no
+  hook URL is accepted.
 
 ## Departures
 
@@ -707,3 +728,19 @@ Not adopted:
   output, and four `scenario::petri` Docker tests fail because the test
   process cannot reach a Docker daemon on this machine. None involve
   projects.
+- **Trigger router location.** The router is
+  `fabro-server/src/server/github_triggers.rs`, not `src/github_triggers.rs`,
+  so it can call the project launch and catalog functions, which are
+  private to the server module.
+- **Authorization comes first.** The sender's permission is checked before
+  the allowlist, catalog and cap, not after the allowlist, so a person
+  without write access never gets a reply of any kind (a reply to "workflow
+  not allowed" would let anyone make the bot post).
+- **Empty request.** `/fabro brief` with no text, and a `fabro:<workflow>`
+  label, use the issue title as `request`, since `request` is required by
+  `brief` and `explore`.
+- **Event key and outcome.** Webhook keys are `delivery:<id>`, leaving room
+  for polled keys. A claimed row starts as `received` and is updated to
+  `started`, `ignored` or `refused`; the table's `outcome` check allows the
+  four values. Comments that are not commands are recorded as `ignored`, so
+  "last delivery" shows that deliveries arrive.

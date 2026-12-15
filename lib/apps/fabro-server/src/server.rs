@@ -65,7 +65,7 @@ use fabro_petri::controls::{RunControls, SteerError};
 use fabro_petri::projector::Projector;
 use fabro_petri::providers::SandboxProviderConfig;
 use fabro_petri::prune::{self, PruneError, PruneRequest};
-use fabro_project::ProjectStore;
+use fabro_project::{ProjectStore, TriggerEventStore};
 use fabro_redact::redact_jsonl_line;
 use fabro_slack::client::{PostedMessage as SlackPostedMessage, SlackClient};
 use fabro_slack::config::{
@@ -168,6 +168,7 @@ use crate::{
 };
 
 mod automation_scheduler;
+pub(crate) mod github_triggers;
 mod handler;
 pub(crate) mod petri_runs;
 mod pull_request_supervisor;
@@ -1132,6 +1133,9 @@ pub struct AppState {
     project_repo_cache: Arc<GitRepoCache>,
     /// The last workflow catalog read for each project.
     pub(crate) project_catalogs: ProjectCatalogCache,
+    /// The GitHub calls of project triggers, replaced in tests.
+    #[cfg(test)]
+    pub(crate) github_trigger_host: std::sync::Mutex<Option<Arc<dyn github_triggers::TriggerHost>>>,
     /// Analysis jobs and the clone cache of web project setup.
     pub(crate) project_setup: Arc<ProjectSetup>,
     #[cfg(any(test, feature = "test-support"))]
@@ -1187,7 +1191,6 @@ pub struct AppState {
     execute_in_process: bool,
     slack_service: Option<Arc<SlackService>>,
     slack_started: AtomicBool,
-    github_webhook_secret: Option<String>,
 }
 
 pub(crate) struct AppStores {
@@ -1201,6 +1204,7 @@ pub(crate) struct AppStores {
     pub(crate) auth_sessions:   Arc<AuthSessionStore>,
     pub(crate) automations:     Arc<AutomationStore>,
     pub(crate) projects:        Arc<ProjectStore>,
+    pub(crate) trigger_events:  Arc<TriggerEventStore>,
     pub(crate) environments:    Arc<EnvironmentStore>,
     pub(crate) mcp_servers:     Arc<McpServerStore>,
     pub(crate) vault:           Arc<SecretStore>,
@@ -1270,6 +1274,10 @@ impl AppState {
 
     pub(crate) fn project_store(&self) -> &ProjectStore {
         &self.stores.projects
+    }
+
+    pub(crate) fn trigger_event_store(&self) -> &TriggerEventStore {
+        &self.stores.trigger_events
     }
 
     pub(crate) fn environment_store(&self) -> &EnvironmentStore {
@@ -1969,7 +1977,7 @@ pub fn build_router_with_options(
     let state_for_canonical_host = Arc::clone(&state);
     let github_endpoints =
         github_endpoints.unwrap_or_else(|| Arc::new(GithubEndpoints::production_defaults()));
-    let webhook_secret = state.github_webhook_secret.clone();
+    let webhook_state = Arc::clone(&state);
     let principal_layer = middleware::from_fn_with_state(Arc::clone(&state), principal_middleware);
     let api_common = if web_enabled {
         Router::new()
@@ -2072,10 +2080,7 @@ pub fn build_router_with_options(
     app_router = app_router.layer(axum::Extension(auth_mode.clone()));
 
     let mut router = app_router;
-    if let Some(secret) = webhook_secret {
-        let secret: Arc<[u8]> = Arc::from(secret.into_bytes().into_boxed_slice());
-        router = github_webhook_routes(secret).merge(router);
-    }
+    router = github_webhook_routes(webhook_state).merge(router);
 
     router
         // Innermost of the outer layers so every response body — static SPA
@@ -2212,22 +2217,35 @@ async fn http_log_middleware(mut req: axum_extract::Request, next: Next) -> Resp
     response
 }
 
-fn github_webhook_routes(secret: Arc<[u8]>) -> Router {
+fn github_webhook_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(WEBHOOK_ROUTE, post(github_webhook))
-        .with_state(secret)
+        .with_state(state)
 }
 
+/// GitHub App webhook deliveries. Always mounted; the secret is read from the
+/// vault on each delivery, so setting or rotating it needs no restart, and
+/// with no secret stored every delivery is a 404. A verified trigger is
+/// handled in the background: GitHub waits only ten seconds for an answer.
 async fn github_webhook(
-    State(secret): State<Arc<[u8]>>,
+    State(state): State<Arc<AppState>>,
     RequestAuth(auth_slot): RequestAuth,
     headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
+    let secret = match state.vault_secret(WEBHOOK_SECRET_ENV).await {
+        Ok(Some(secret)) if !secret.is_empty() => secret,
+        Ok(_) => return StatusCode::NOT_FOUND,
+        Err(err) => {
+            error!(error = %err, "Reading the GitHub webhook secret failed");
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    };
     let delivery_id = headers
         .get("x-github-delivery")
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("unknown");
+        .unwrap_or("unknown")
+        .to_string();
 
     let Some(signature) = headers
         .get("x-hub-signature-256")
@@ -2238,23 +2256,22 @@ async fn github_webhook(
         return StatusCode::UNAUTHORIZED;
     };
 
-    if !verify_signature(&secret, &body, signature) {
+    if !verify_signature(secret.as_bytes(), &body, signature) {
         auth_slot.replace(RequestAuthContext::invalid());
         warn!(delivery = %delivery_id, "Webhook HMAC signature mismatch");
         return StatusCode::UNAUTHORIZED;
     }
 
-    auth_slot.replace(RequestAuthContext::authenticated(
-        Principal::Webhook {
-            delivery_id: delivery_id.to_string(),
-        },
-        None,
-    ));
+    let actor = Principal::Webhook {
+        delivery_id: delivery_id.clone(),
+    };
+    auth_slot.replace(RequestAuthContext::authenticated(actor.clone(), None));
 
     let event_type = headers
         .get("x-github-event")
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("unknown");
+        .unwrap_or("unknown")
+        .to_string();
 
     if tracing::enabled!(tracing::Level::DEBUG) {
         let (repo, action) = parse_event_metadata(&body);
@@ -2273,6 +2290,17 @@ async fn github_webhook(
         );
     }
 
+    match github_triggers::normalize_webhook(&event_type, &delivery_id, &body) {
+        github_triggers::WebhookEvent::Trigger(event) => {
+            tokio::spawn(async move {
+                github_triggers::handle(state, event, actor).await;
+            });
+        }
+        github_triggers::WebhookEvent::Push { repository, branch } => {
+            github_triggers::handle_push(&state, &repository, &branch).await;
+        }
+        github_triggers::WebhookEvent::Other => {}
+    }
     StatusCode::OK
 }
 
@@ -2608,6 +2636,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     .context("backfill automation environment selectors")?;
     let automation_store = Arc::new(AutomationStore::new(db_pool.clone()));
     let project_store = Arc::new(ProjectStore::new(db_pool.clone()));
+    let trigger_event_store = Arc::new(TriggerEventStore::new(db_pool.clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
         .server
@@ -2763,6 +2792,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             auth_sessions,
             automations: automation_store,
             projects: project_store,
+            trigger_events: trigger_event_store,
             environments: environment_store,
             mcp_servers: mcp_server_store,
             vault: secret_store,
@@ -2773,6 +2803,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         automation_repo_cache,
         project_repo_cache,
         project_catalogs: ProjectCatalogCache::default(),
+        #[cfg(test)]
+        github_trigger_host: std::sync::Mutex::new(None),
         project_setup,
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override,
@@ -2816,9 +2848,6 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         execute_in_process,
         slack_service,
         slack_started: AtomicBool::new(false),
-        // Startup snapshot for the sync router build; rotating the webhook
-        // secret requires a server restart.
-        github_webhook_secret: vault.get(WEBHOOK_SECRET_ENV).map(str::to_string),
     }))
 }
 

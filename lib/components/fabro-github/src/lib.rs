@@ -13,6 +13,7 @@ use crate::token_source::SecretString;
 
 pub mod access;
 pub mod identity;
+pub mod issues;
 pub mod repositories;
 pub mod token_source;
 
@@ -126,8 +127,12 @@ pub struct AppOwner {
 /// Information about a GitHub App from the authenticated `/app` endpoint.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppInfo {
-    pub slug:  String,
-    pub owner: AppOwner,
+    pub slug:   String,
+    pub owner:  AppOwner,
+    /// The webhook events the App subscribes to. Changing them needs the
+    /// App's settings page; the API cannot.
+    #[serde(default)]
+    pub events: Vec<String>,
 }
 
 /// Credentials for authenticating as a GitHub App.

@@ -6,6 +6,7 @@ mod error;
 mod id;
 mod model;
 mod store;
+mod trigger_events;
 
 pub use error::{ProjectStoreError, ProjectValidationError};
 pub use id::{ProjectId, ProjectRevision, ProjectRevisionParseError};
@@ -15,3 +16,6 @@ pub use model::{
     canonical_repository, default_project_id, is_valid_workflow_slug,
 };
 pub use store::ProjectStore;
+pub use trigger_events::{
+    TRIGGER_EVENT_RETENTION_DAYS, TriggerEvent, TriggerEventStore, TriggerOutcome,
+};

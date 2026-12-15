@@ -922,8 +922,17 @@ struct CallbackParams {
     code: String,
 }
 
+/// The events team projects react to: `/fabro` comments, `fabro:` labels,
+/// and pushes that change a project's workflows.
+const GITHUB_APP_EVENTS: [&str; 3] = ["issue_comment", "issues", "push"];
+
+/// Where the server receives GitHub App webhook deliveries.
+const GITHUB_WEBHOOK_PATH: &str = "/api/v1/webhooks/github";
+
+/// The App manifest. GitHub delivers webhooks only to a public HTTPS URL, so
+/// the hook is set only when `web_url` is HTTPS; otherwise the server polls.
 fn build_github_app_manifest(app_name: &str, port: u16, web_url: &str) -> serde_json::Value {
-    serde_json::json!({
+    let mut manifest = serde_json::json!({
         "name": app_name,
         "url": "https://fabro.sh",
         "redirect_url": format!("http://127.0.0.1:{port}/callback"),
@@ -941,8 +950,15 @@ fn build_github_app_manifest(app_name: &str, port: u16, web_url: &str) -> serde_
             "organization_projects": "write",
             "packages": "read"
         },
-        "default_events": []
-    })
+        "default_events": GITHUB_APP_EVENTS
+    });
+    if web_url.starts_with("https://") {
+        manifest["hook_attributes"] = serde_json::json!({
+            "url": format!("{}{GITHUB_WEBHOOK_PATH}", web_url.trim_end_matches('/')),
+            "active": true,
+        });
+    }
+    manifest
 }
 
 /// Run the GitHub App manifest registration flow via a temporary local server.
@@ -2675,6 +2691,23 @@ client_id = "client-id"
             manifest["default_permissions"]["packages"],
             serde_json::json!("read"),
         );
+    }
+
+    #[test]
+    fn manifest_subscribes_to_project_trigger_events_and_hooks_only_https() {
+        let https = build_github_app_manifest("Fabro-test", 12345, "https://app.example.com/");
+        assert_eq!(
+            https["default_events"],
+            serde_json::json!(["issue_comment", "issues", "push"]),
+        );
+        assert_eq!(
+            https["hook_attributes"]["url"],
+            serde_json::json!("https://app.example.com/api/v1/webhooks/github"),
+        );
+
+        let local = build_github_app_manifest("Fabro-test", 12345, "http://localhost:3000");
+        assert_eq!(local["default_events"], https["default_events"]);
+        assert!(local.get("hook_attributes").is_none());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use chrono::{TimeZone as _, Utc};
 use fabro_db::Database;
 use fabro_project::{
     ProjectDraft, ProjectId, ProjectReplace, ProjectRevision, ProjectSettings, ProjectStore,
-    ProjectStoreError,
+    ProjectStoreError, TriggerEventStore, TriggerOutcome,
 };
 use fabro_types::{Principal, SystemActorKind};
 
@@ -160,4 +160,59 @@ async fn delete_needs_the_current_revision_and_reports_missing() {
         .await
         .unwrap_err();
     assert!(matches!(err, ProjectStoreError::NotFound { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_trigger_event_is_claimed_once_and_its_outcome_kept() {
+    let (_dir, database, store) = test_store().await;
+    let project = store
+        .create(draft("acme/app"), creator(), now())
+        .await
+        .unwrap();
+    let events = TriggerEventStore::new(database.clone_pool());
+
+    assert!(
+        events
+            .claim("delivery-1", &project.id, "issue_comment", now())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !events
+            .claim("delivery-1", &project.id, "issue_comment", now())
+            .await
+            .unwrap()
+    );
+    events
+        .finish("delivery-1", TriggerOutcome::Started, Some("run-1"))
+        .await
+        .unwrap();
+
+    let latest = events.latest(&project.id).await.unwrap().unwrap();
+    assert_eq!(latest.event_key, "delivery-1");
+    assert_eq!(latest.outcome, TriggerOutcome::Started);
+    assert_eq!(latest.detail.as_deref(), Some("run-1"));
+    assert_eq!(latest.received_at, now());
+
+    let later = now() + chrono::Duration::days(8);
+    assert_eq!(events.prune(later).await.unwrap(), 1);
+    assert!(events.get("delivery-1").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn deleting_a_project_deletes_its_trigger_events() {
+    let (_dir, database, store) = test_store().await;
+    let project = store
+        .create(draft("acme/app"), creator(), now())
+        .await
+        .unwrap();
+    let events = TriggerEventStore::new(database.clone_pool());
+    events
+        .claim("delivery-1", &project.id, "issues", now())
+        .await
+        .unwrap();
+
+    store.delete(&project.id, &project.revision).await.unwrap();
+
+    assert!(events.get("delivery-1").await.unwrap().is_none());
 }
