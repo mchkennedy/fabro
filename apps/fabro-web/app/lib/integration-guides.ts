@@ -47,8 +47,8 @@ export function githubGuide(workflows: string[]): Guide {
         title: "Start a workflow from an issue or pull request",
         lines: [
           `Comment \`/fabro <workflow> <request>\` on an issue or pull request. Workflows GitHub may start: ${listOrNone(workflows)}.`,
-          "Only people with write access to the repository can start runs. Others get a reply saying so.",
-          "Fabro replies in the same thread with a link to the run, and again when it finishes.",
+          "Only people with write access to the repository can start runs. Comments from others, and from bots, get no reply; the project's last delivery shows why.",
+          "Fabro replies once in the same thread, with a link to the run or the reason nothing started. Follow the run from the link or the project page.",
         ],
         examples: [
           "/fabro brief why does login take five seconds?",

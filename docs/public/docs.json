@@ -32,6 +32,7 @@
               "core-concepts/how-fabro-works",
               "getting-started/dark-factory",
               "core-concepts/workflows",
+              "core-concepts/projects",
               "core-concepts/agents",
               "core-concepts/models"
             ]
@@ -306,6 +307,13 @@
         "tab": "Changelog",
         "icon": "clock-rotate-left",
         "groups": [
+          {
+            "group": "December 2026",
+            "icon": "clock-rotate-left",
+            "pages": [
+              "changelog/2026-12-15"
+            ]
+          },
           {
             "group": "September 2026",
             "icon": "clock-rotate-left",

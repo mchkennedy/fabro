@@ -160,7 +160,8 @@ strategy = "server_url"
 
 - `server_url`: recommended for production. Fabro assumes `server.api.url` is already publicly reachable and best-effort updates the GitHub App webhook URL to `<server.api.url>/api/v1/webhooks/github` each time `fabro server start` runs.
 - `tailscale_funnel`: opt-in for machines reachable through Tailscale but not through a stable public URL. Fabro runs `tailscale funnel` against the main server port and best-effort updates the GitHub App webhook URL to the resulting Funnel origin.
-- Unset `strategy`: Fabro still serves the webhook route if the secret is present, but it does not expose the route for you and does not mutate the GitHub App webhook URL.
+- `poll`: for a server GitHub cannot reach. Fabro does not use webhooks for [project triggers](#project-triggers); instead, every minute it lists each project's new issue comments (and, with label triggers on, issue events) with conditional requests, so an unchanged poll costs no rate limit. Replies can take up to a minute.
+- Unset `strategy`: Fabro still serves the webhook route if the secret is present, but it does not expose the route for you and does not mutate the GitHub App webhook URL. Project triggers arrive by webhook when the server's public URL is HTTPS, and by polling otherwise.
 
 `tailscale_funnel` has host-wide side effects: it changes Tailscale Funnel state on the server and rewrites the GitHub App webhook URL on startup. Use `server_url` when you already have HTTPS and a stable hostname.
 
@@ -173,6 +174,17 @@ fabro install github
 ```
 
 This walks through just the GitHub setup steps — choosing a strategy, registering an app, or storing a token — and restarts the server when done. Stale settings and secrets from the previous strategy are cleaned up automatically.
+
+## Project triggers
+
+When a repository is a [project](/core-concepts/projects), people can start its workflows from GitHub:
+
+- **Comment commands** (on by default): comment `/fabro <workflow> <request>` on an issue or pull request, such as `/fabro brief why does login take five seconds?`. The issue or pull request becomes part of the request.
+- **Label triggers** (off by default): label an issue `fabro:<workflow>`, such as `fabro:explore`, to start that workflow with the issue as the request.
+
+Only workflows the project allows (its settings' **Workflows** panel) can be started this way, and only by people with write, maintain or admin access to the repository. Comments from other people and from bots get no reply, so nobody can make the bot post. Fabro replies once in the same thread: with a link to the run, or with the reason nothing started, for example a workflow that is not allowed or the project's limit on active runs started from GitHub (3 by default). Each event acts once, even if GitHub delivers it twice.
+
+The App needs these repository permissions: **Contents** (read and write), **Issues** (read and write), **Pull requests** (read and write) and **Metadata** (read), and, for webhook delivery, the **Issue comment**, **Issues** and **Push** events. The project's GitHub settings panel names anything missing and links to the App's settings; after changing permissions, an organization owner must accept them on the installation. It also shows how events reach the server and the last event received, with what came of it.
 
 ## `token` mode
 

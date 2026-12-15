@@ -795,6 +795,18 @@ Not adopted:
   the tool sets, resolution by repository with an unreadable catalog, an
   unregistered repository, and the stdio server's tool list.
 
+- **Phase 11, docs.** New `core-concepts/projects.mdx` (what a project is,
+  the onboarding wizard, the settings panels, the run labels, and starting
+  workflows from the web, GitHub, Slack, a coding agent and the API). `integrations/github.mdx` gains the `poll` strategy and a
+  "Project triggers" section (commands, labels, who may start a run, the
+  single reply); `integrations/slack.mdx` gains setup from the web UI, the
+  scopes and `app_mention` event the commands need, and a "Projects"
+  section with the commands; `agents/mcp.mdx` lists the project tools and
+  notes they are served only by `fabro mcp start` without `--run`.
+  Changelog entry `changelog/2026-12-15.mdx`; `docs.json` adds the page and
+  a December 2026 changelog group. The in-product GitHub guide was corrected
+  to match the code (see Departures).
+
 ## Departures
 
 - **Environment check.** `resolve_automation_environment` is now a wrapper
@@ -933,3 +945,9 @@ Not adopted:
 - **`fabro_run_search` with a project and a parent.** The project's runs are
   listed, then the parent filter applies, rather than one replacing the
   other.
+- **GitHub guide text.** Phase 8's in-product GitHub guide said people
+  without write access get a reply and that Fabro replies again when a run
+  finishes. The trigger router (authorization first, one reply per D6.8)
+  does neither, so the guide and the docs say that such comments get no
+  reply and that Fabro replies once, with the run link or the reason
+  nothing started.
