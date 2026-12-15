@@ -22,6 +22,8 @@ export interface CheckRun {
 export interface RunItem {
   id: string;
   repo: string;
+  /** GitHub `owner/name`, lowercase; absent for runs on other hosts. */
+  githubRepository?: string;
   title: string;
   workflow: string;
   column?: BoardColumn;
@@ -97,6 +99,8 @@ export function mapRunListItem(item: Run): RunItem {
   return {
     id: item.id,
     repo: displayRepoName(item.repository?.name ?? "unknown"),
+    githubRepository:
+      item.repository?.provider === "github" ? item.repository.name.toLowerCase() : undefined,
     title: displayRunTitle(item.title),
     workflow: item.workflow.name ?? item.workflow.graph_name ?? item.workflow.slug ?? "unknown",
     column: columnForRun(item) ?? undefined,

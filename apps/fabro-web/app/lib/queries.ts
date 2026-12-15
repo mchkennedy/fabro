@@ -25,6 +25,13 @@ import type {
   ProjectSetupAnalysis,
   ProjectSetupPreview,
   ProjectSetupPreviewRequest,
+  Project,
+  ProjectListResponse,
+  ProjectWorkflowCatalog,
+  ProjectIntegrations,
+  SlackChannelListResponse,
+  SlackAppManifest,
+  AttentionListResponse,
   RepoHostList,
   ProviderList,
   PullRequestResponse,
@@ -63,6 +70,7 @@ import {
   mcpServersApi,
   modelsApi,
   projectSetupApi,
+  projectsApi,
   reposApi,
   runInternalsApi,
   runOutputsApi,
@@ -99,6 +107,8 @@ export interface RunsPageOptions extends RunsListFilters {
   limit?: number;
   offset?: number;
   parentId?: string;
+  /** A project id: only that project's runs. */
+  project?: string;
 }
 
 export function useAuthConfig() {
@@ -137,6 +147,24 @@ export function useSystemIntegrations() {
     queryKeys.system.integrations(),
     () => apiData(() => systemApi.getSystemIntegrations()),
     { refreshInterval: 5_000 },
+  );
+}
+
+/** The channels the Slack bot is a member of; only fetched when `enabled`. */
+export function useSlackChannels(enabled: boolean) {
+  return useSWR<SlackChannelListResponse>(
+    enabled ? queryKeys.system.slackChannels() : null,
+    () => apiData(() => systemApi.listSlackChannels()),
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  );
+}
+
+/** The Slack app manifest and its "create app" link. */
+export function useSlackAppManifest() {
+  return useSWR<SlackAppManifest>(
+    queryKeys.system.slackManifest(),
+    () => apiData(() => systemApi.getSlackAppManifest()),
+    { revalidateOnFocus: false },
   );
 }
 
@@ -244,6 +272,7 @@ export function useRunsPage(opts: RunsPageOptions = {}, enabled = true) {
           opts.status,
           opts.sort,
           opts.direction,
+          opts.project,
         ),
       ),
     { keepPreviousData: true },
@@ -499,6 +528,93 @@ export function useRunStageLog(
   return useSWR<CommandLogResponse>(
     enabled && id && stageId ? queryKeys.runs.stageLog(id, stageId) : null,
     () => apiData(() => runInternalsApi.getRunStageCommandLog(id!, stageId!)),
+  );
+}
+
+export function useProjects() {
+  return useSWR<ProjectListResponse>(
+    queryKeys.projects.list(),
+    () => apiData(() => projectsApi.listProjects()),
+  );
+}
+
+export function useProject(id: string | undefined) {
+  return useSWR<Project | null>(
+    id ? queryKeys.projects.detail(id) : null,
+    () => apiNullableData(() => projectsApi.retrieveProject(id!)),
+  );
+}
+
+export interface AttentionOptions {
+  mine?: boolean;
+  refreshInterval?: number;
+}
+
+/** What needs a response on one project. */
+export function useProjectAttention(id: string | undefined, opts: AttentionOptions = {}) {
+  const mine = opts.mine ?? false;
+  return useSWR<AttentionListResponse | null>(
+    id ? queryKeys.projects.attention(id, mine) : null,
+    () => apiNullableData(() => projectsApi.listProjectAttention(id!, mine)),
+    { keepPreviousData: true, refreshInterval: opts.refreshInterval },
+  );
+}
+
+/** What needs a response across every project. */
+export function useAttention(opts: AttentionOptions = {}) {
+  const mine = opts.mine ?? false;
+  return useSWR<AttentionListResponse>(
+    queryKeys.projects.allAttention(mine),
+    () => apiData(() => projectsApi.listAttention(mine)),
+    { refreshInterval: opts.refreshInterval },
+  );
+}
+
+/** Everything a project's integration panels show. */
+export function useProjectIntegrations(id: string | undefined) {
+  return useSWR<ProjectIntegrations | null>(
+    id ? queryKeys.projects.integrations(id) : null,
+    () => apiNullableData(() => projectsApi.getProjectIntegrations(id!)),
+    { revalidateOnFocus: false },
+  );
+}
+
+/** The workflows on the project's default branch. */
+export function useProjectWorkflows(id: string | undefined) {
+  return useSWR<ProjectWorkflowCatalog | null>(
+    id ? queryKeys.projects.workflows(id) : null,
+    () => apiNullableData(() => projectsApi.listProjectWorkflows(id!)),
+    { revalidateOnFocus: false },
+  );
+}
+
+export interface ProjectRunsOptions {
+  limit?: number;
+  offset?: number;
+  status?: BoardColumn[];
+  sort?: ListRunsSortEnum;
+  direction?: ListRunsDirectionEnum;
+  refreshInterval?: number;
+}
+
+/** A page of the runs on a project's repository. */
+export function useProjectRuns(id: string | undefined, opts: ProjectRunsOptions = {}) {
+  const { refreshInterval, ...key } = opts;
+  return useSWR<PaginatedRunList | null>(
+    id ? queryKeys.projects.runs(id, key) : null,
+    () =>
+      apiNullableData(() =>
+        projectsApi.listProjectRuns(
+          id!,
+          opts.limit,
+          opts.offset,
+          false,
+          opts.status,
+          opts.sort,
+          opts.direction,
+        ),
+      ),
+    { keepPreviousData: true, refreshInterval },
   );
 }
 

@@ -2018,6 +2018,7 @@ dependencies = [
  "fabro-automation",
  "fabro-config",
  "fabro-environment",
+ "fabro-project",
  "fabro-scaffold",
  "fabro-types",
  "jsonschema",
@@ -2609,6 +2610,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabro-project"
+version = "0.442.0-nightly.0"
+dependencies = [
+ "chrono",
+ "fabro-db",
+ "fabro-types",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "strum 0.28.0",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "fabro-redact"
 version = "0.442.0-nightly.0"
 dependencies = [
@@ -2679,6 +2698,7 @@ dependencies = [
  "fabro-mcp-store",
  "fabro-petri",
  "fabro-proc",
+ "fabro-project",
  "fabro-redact",
  "fabro-scaffold",
  "fabro-slack",
@@ -2756,9 +2776,11 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite 0.26.2",
+ "tokio-util",
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

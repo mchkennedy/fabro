@@ -63,6 +63,7 @@ mock.module("../lib/queries", () => ({
   useRunsPage: () => ({ data: null, isLoading: false }),
   useAuthConfig: () => ({ data: { methods: [] } }),
   useSystemInfo: () => ({ data: null }),
+  useProjects: () => ({ data: { data: [] }, isLoading: false }),
   useRun: () => ({
     data:      currentRunSummary,
     isLoading: false,

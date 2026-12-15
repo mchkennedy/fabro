@@ -25,6 +25,8 @@ use fabro_api::types::{
 use serde_json::json;
 
 pub(crate) mod project_setup;
+pub(crate) mod projects;
+pub(crate) mod slack;
 
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
@@ -1048,7 +1050,7 @@ fn ts(s: &str) -> DateTime<Utc> {
     s.parse().expect("hardcoded demo timestamp should parse")
 }
 
-mod runs {
+pub(crate) mod runs {
     use std::collections::HashMap;
     use std::sync::{LazyLock, OnceLock};
     use std::time::Duration;
@@ -1290,7 +1292,7 @@ mod runs {
         duration.as_millis().try_into().ok()
     }
 
-    pub(super) fn summaries() -> Vec<Run> {
+    pub(crate) fn summaries() -> Vec<Run> {
         vec![
             summary(
                 1,

@@ -51,6 +51,14 @@ mock.module("@headlessui/react", () => ({
   Dialog: () => null,
   DialogPanel: ({ children }: any) => children,
   DialogTitle: ({ children }: any) => children,
+  Switch: ({ checked, onChange, ...props }: any) =>
+    createElement("button", {
+      ...props,
+      type: "button",
+      role: "switch",
+      "aria-checked": checked,
+      onClick: () => onChange?.(!checked),
+    }),
 }));
 
 const { default: Automations } = await import("./automations");

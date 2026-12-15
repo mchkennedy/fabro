@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::{HeaderMap, HeaderValue, header};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde::Serialize;
 
 use super::{ApiError, AppState, IntoResponse, Json, Response, StatusCode, demo};
@@ -21,6 +21,7 @@ mod models;
 mod pair;
 mod petri;
 mod project_setup;
+pub(in crate::server) mod projects;
 pub(in crate::server) mod pull_requests;
 pub(crate) mod run_mcp;
 pub(in crate::server) mod runs;
@@ -28,6 +29,7 @@ mod sandbox;
 mod sandboxes;
 mod secrets;
 mod sessions;
+mod slack;
 mod steer;
 pub(in crate::server) mod system;
 mod usage;
@@ -181,10 +183,53 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
         )
         .route("/project-setup/preview", post(demo::project_setup::preview))
         .route("/project-setup/apply", post(demo::project_setup::apply))
+        .route(
+            "/projects",
+            get(demo::projects::list_projects).post(demo::projects::create_project),
+        )
+        .route(
+            "/projects/{id}",
+            get(demo::projects::get_project)
+                .put(demo::projects::replace_project)
+                .delete(demo::projects::delete_project),
+        )
+        .route(
+            "/projects/{id}/runs",
+            get(demo::projects::list_project_runs).post(demo::projects::create_project_run),
+        )
+        .route(
+            "/projects/{id}/workflows",
+            get(demo::projects::list_project_workflows),
+        )
+        .route(
+            "/projects/{id}/attention",
+            get(demo::projects::list_project_attention),
+        )
+        .route(
+            "/projects/{id}/integrations",
+            get(demo::slack::get_project_integrations),
+        )
+        .route("/attention", get(demo::projects::list_attention))
         .route("/health/diagnostics", post(demo::run_diagnostics))
         .route("/settings", get(demo::get_server_settings))
         .route("/system/info", get(demo::get_system_info))
         .route("/system/integrations", get(demo::get_system_integrations))
+        .route(
+            "/system/integrations/slack",
+            put(demo::slack::update_slack_integration),
+        )
+        .route(
+            "/system/integrations/slack/channels",
+            get(demo::slack::list_slack_channels),
+        )
+        .route(
+            "/system/integrations/slack/manifest",
+            get(demo::slack::get_slack_app_manifest),
+        )
+        .route(
+            "/projects/{id}/integrations/slack/test",
+            post(demo::slack::test_project_slack_channel),
+        )
         .route("/system/resources", get(demo::get_system_resources))
         .route("/system/df", get(demo::get_system_disk_usage))
         .route("/system/repair/runs", get(demo::get_system_repair_runs))
@@ -224,6 +269,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(project_setup::routes())
         .merge(artifacts::routes())
         .merge(automations::routes())
+        .merge(projects::routes())
         .merge(mcp_servers::routes())
         .merge(environments::routes())
         .merge(sandbox::routes())
@@ -243,5 +289,6 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(sessions::routes())
         .merge(run_mcp::routes())
         .merge(system::routes())
+        .merge(slack::routes())
         .merge(completions::routes())
 }

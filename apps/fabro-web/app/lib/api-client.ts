@@ -15,6 +15,7 @@ import {
   MCPServersApi,
   ModelsApi,
   ProjectSetupApi,
+  ProjectsApi,
   ReposApi,
   RunInternalsApi,
   RunOutputsApi,
@@ -116,6 +117,11 @@ export const modelsApi = new ModelsApi(
   generatedAxios,
 );
 export const projectSetupApi = new ProjectSetupApi(
+  generatedApiConfiguration,
+  "",
+  generatedAxios,
+);
+export const projectsApi = new ProjectsApi(
   generatedApiConfiguration,
   "",
   generatedAxios,

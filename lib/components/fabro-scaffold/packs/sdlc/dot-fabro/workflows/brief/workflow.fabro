@@ -1,0 +1,47 @@
+// Investigates a request and reports what is known, what was assumed and what
+// is still unknown, then asks whether it is known enough to build.
+//   fabro run brief -I request="<the question>"
+digraph Brief {
+    graph [goal="Investigate the request and report what is known about it", rankdir=LR, max_node_visits=12]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    investigate [label="Investigate",
+        prompt="Investigate the request below. Do not change any file.
+
+Request:
+{{ inputs.request }}
+
+GitHub issue it came from, if any: {{ inputs.issue_number }}
+
+Read AGENTS.md, CONTRIBUTING.md and README.md if they exist. Then read the code, configuration, tests and documentation the request touches. Check each claim you will make against the repository. Note where the code and the request disagree."]
+
+    report [label="Write the brief",
+        prompt="Write the brief for the request you investigated. Do not change any file.
+
+Use these sections, in this order:
+1. Summary: the answer in two or three sentences.
+2. Findings: what the repository shows, each with the file it comes from.
+3. Assumptions: what you took to be true without being able to check it.
+4. Unknowns: what only a person or a running system can answer.
+5. Recommendation: build, explore or drop, and why. Recommend explore when there are options to compare before anyone builds."]
+
+    gate [shape=hexagon, label="Known enough to build? Build, explore the options first, drop it, or type an answer to the unknowns."]
+    answer [label="Revise the brief", fidelity="summary:high", max_visits=5,
+        prompt="A reviewer answered some of the brief's unknowns or asked for more. Their answer is the latest human answer in the context (key human.gate.text). Investigate further where it asks, then write the brief again with the same sections. Do not change any file."]
+
+    build   [label="Build", shape=diamond]
+    explore [label="Explore", shape=diamond]
+    drop    [label="Drop", shape=diamond]
+
+    start -> investigate -> report -> gate
+    gate -> build   [label="[B] Build"]
+    gate -> explore [label="[E] Explore"]
+    gate -> drop    [label="[D] Drop"]
+    gate -> answer  [freeform=true]
+    answer -> gate
+    build -> exit
+    explore -> exit
+    drop -> exit
+}

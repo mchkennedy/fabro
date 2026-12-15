@@ -8,6 +8,7 @@ mod install;
 mod install_openai_compatible;
 mod mcp_servers;
 mod petri_store;
+mod projects;
 mod routing;
 mod run_files;
 mod runs;

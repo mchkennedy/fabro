@@ -6,7 +6,7 @@
 use fabro_types::SandboxProviderKind;
 use fabro_types::settings::server::{
     GithubIntegrationStrategy, LogDestination, ObjectStoreSettings, ServerAuthMethod,
-    ServerListenSettings, ServerNamespace,
+    ServerListenSettings, ServerNamespace, WebhookStrategy,
 };
 use fabro_util::Home;
 use temp_env::with_var;
@@ -581,6 +581,33 @@ strategy = "server_url"
     );
 
     assert!(rendered.contains("server.api.url"));
+}
+
+#[test]
+fn resolves_the_poll_webhook_strategy_without_a_server_api_url() {
+    let file = parse(
+        r#"
+_version = 1
+
+[server.integrations.github]
+strategy = "app"
+app_id = "123"
+
+[server.integrations.github.webhooks]
+strategy = "poll"
+"#,
+    );
+
+    let settings = resolve_server(&file);
+
+    assert_eq!(
+        settings
+            .integrations
+            .github
+            .webhooks
+            .and_then(|webhooks| webhooks.strategy),
+        Some(WebhookStrategy::Poll)
+    );
 }
 
 #[test]

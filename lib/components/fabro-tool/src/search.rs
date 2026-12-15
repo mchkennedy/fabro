@@ -23,6 +23,8 @@ pub struct FabroRunSearchParams {
     pub first:          Option<usize>,
     pub after:          Option<String>,
     pub parent_id:      Option<String>,
+    /// A project id: only that project's runs.
+    pub project:        Option<String>,
 }
 
 #[derive(Debug)]
@@ -67,6 +69,13 @@ impl TryFrom<FabroRunSearchParams> for ValidatedSearchRuns {
                 return Err(ToolError::message("parent_id must not be blank"));
             }
             params.parent_id = Some(parent_id);
+        }
+        if let Some(project) = params.project.take() {
+            let project = project.trim().to_string();
+            if project.is_empty() {
+                return Err(ToolError::message("project must not be blank"));
+            }
+            params.project = Some(project);
         }
         Ok(Self {
             raw: params,
@@ -120,6 +129,12 @@ pub async fn search_runs(
     };
     let runs = if let Some(run_ids) = raw.run_ids.as_ref() {
         resolve_requested_runs(&backend, run_ids).await?
+    } else if let Some(project) = raw.project.as_deref() {
+        // The parent filter, if any, applies below.
+        backend
+            .list_store_runs_by_project(project)
+            .await
+            .map_err(|err| ToolError::from_anyhow(&err))?
     } else if let Some(parent_id) = parent_id {
         backend
             .list_store_runs_by_parent(parent_id)
@@ -323,6 +338,7 @@ mod tests {
                 first:          Some(10),
                 after:          Some(unrelated_cursor.id.to_string()),
                 parent_id:      None,
+                project:        None,
             },
             None,
             None,
@@ -351,6 +367,7 @@ mod tests {
                 first:          Some(10),
                 after:          None,
                 parent_id:      None,
+                project:        None,
             },
             None,
             None,
@@ -408,6 +425,7 @@ mod tests {
                 first:          Some(10),
                 after:          None,
                 parent_id:      Some("nightly-parent".to_string()),
+                project:        None,
             },
             None,
             Some(parent_id),

@@ -1,0 +1,27 @@
+---
+title: "Team projects"
+date: "2026-12-15"
+---
+
+Register a GitHub repository as a [project](/core-concepts/projects) and your
+team can start briefs and explorations, and answer what runs ask, from the web,
+GitHub, Slack and coding agents.
+
+- **Onboarding wizard.** **Projects → New project** picks the repository and
+  environment, chooses which workflows GitHub and Slack may start, and checks
+  the GitHub App, Slack and MCP setup along the way.
+- **Project settings.** One page per project for its workflows, GitHub
+  triggers, Slack channel and notifications, and coding agent setup, each with
+  a "How to use this" guide.
+- **GitHub triggers.** Comment `/fabro brief <question>` on an issue or pull
+  request, or label an issue `fabro:<workflow>`. Servers GitHub cannot reach
+  poll for new comments every minute; set
+  `[server.integrations.github.webhooks] strategy = "poll"` to choose it.
+- **Slack.** Connect a workspace from **Settings → Integrations** with an app
+  manifest, without a restart. In a project's channel, `@Fabro status`,
+  `@Fabro waiting` and `@Fabro brief <request>` work, and runs started there
+  keep their updates in the thread.
+- **MCP.** `fabro mcp start` offers `fabro_project_list`, `fabro_project_get`
+  and `fabro_project_run_create`, and `fabro_run_search` takes a `project`.
+- **API.** New `/api/v1/projects` endpoints, including
+  `GET /api/v1/projects/{id}/integrations` and `GET /api/v1/attention`.

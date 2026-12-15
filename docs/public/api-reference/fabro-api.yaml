@@ -51,6 +51,8 @@ tags:
     description: Repository hosts and the repositories their credentials reach
   - name: Project Setup
     description: Analyze an existing repository and commit Fabro's workflow files to it
+  - name: Projects
+    description: Repositories a team tracks on the server, their runs and integrations
 
 security:
   - BearerAuth: []
@@ -1178,6 +1180,7 @@ paths:
         - $ref: "#/components/parameters/RunStatusFilter"
         - $ref: "#/components/parameters/RunsSort"
         - $ref: "#/components/parameters/RunsSortDirection"
+        - $ref: "#/components/parameters/ProjectFilter"
       responses:
         "200":
           description: Paginated durable run summaries
@@ -4623,6 +4626,12 @@ paths:
       description: Creates a new run by firing the automation's enabled API trigger.
       parameters:
         - $ref: "#/components/parameters/AutomationId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAutomationRunRequest"
       responses:
         "201":
           description: Run created
@@ -5534,6 +5543,102 @@ paths:
               schema:
                 $ref: "#/components/schemas/SystemIntegrationsResponse"
 
+  /api/v1/system/integrations/slack:
+    put:
+      operationId: updateSlackIntegration
+      tags: [System]
+      summary: Update the Slack Integration
+      description: |
+        Saves Slack's settings and restarts only the Slack service. New tokens
+        are checked against Slack first: the bot token with `auth.test`, the
+        app-level token by opening a Socket Mode connection. They are written
+        to the vault as `FABRO_SLACK_BOT_TOKEN` and `FABRO_SLACK_APP_TOKEN`
+        and are never returned. A token left out keeps the stored one. Once
+        saved, these settings replace `[server.integrations.slack]` in
+        `settings.toml`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSlackIntegrationRequest"
+      responses:
+        "200":
+          description: Slack's status after the restart
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemIntegrationStatus"
+        "400":
+          description: Invalid default channel id (`invalid_channel`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A token Slack refused (`invalid_bot_token`, `invalid_app_token`), or Slack enabled without both tokens (`missing_credentials`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/system/integrations/slack/channels:
+    get:
+      operationId: listSlackChannels
+      tags: [System]
+      summary: List Slack Channels
+      description: |
+        The public and private channels the Slack bot is a member of, for the
+        channel pickers. Invite the bot to a channel to list it.
+      responses:
+        "200":
+          description: Channels the bot is in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackChannelListResponse"
+        "409":
+          description: No Slack bot token is configured (`slack_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Slack refused the call (`slack_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/system/integrations/slack/manifest:
+    get:
+      operationId: getSlackAppManifest
+      tags: [System]
+      summary: Retrieve the Slack App Manifest
+      description: |
+        The Slack app manifest Fabro needs (Socket Mode and interactivity on,
+        its bot scopes and events), and a link that opens Slack's "create an
+        app" page with it filled in.
+      responses:
+        "200":
+          description: The manifest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackAppManifest"
+
   /api/v1/system/df:
     get:
       operationId: getSystemDiskUsage
@@ -5877,6 +5982,535 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RepoCheckResponse"
+
+  # ── Projects ─────────────────────────────────────────────────────────
+  /api/v1/projects:
+    get:
+      operationId: listProjects
+      tags: [Projects]
+      summary: List projects
+      description: |
+        Returns every project registered with the server, by name. With
+        `repository`, returns at most the one project for that GitHub
+        `owner/name` (matched in any letter case), which is how a coding agent
+        finds the project for the repository it is working in.
+      parameters:
+        - name: repository
+          in: query
+          required: false
+          description: A GitHub `owner/name`.
+          schema:
+            type: string
+          example: acme/app
+      responses:
+        "200":
+          description: Projects
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectListResponse"
+    post:
+      operationId: createProject
+      tags: [Projects]
+      summary: Create project
+      description: |
+        Registers a GitHub repository as a project. The id defaults to a slug
+        of the repository name and the name to the repository name. The
+        environment must be an enabled Docker or Daytona environment. Fails
+        with `409` when the id or the repository is already a project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProjectRequest"
+      responses:
+        "201":
+          description: Project created
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The id or the repository is already a project
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The project failed validation
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}:
+    get:
+      operationId: retrieveProject
+      tags: [Projects]
+      summary: Retrieve project
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: Project
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: replaceProject
+      tags: [Projects]
+      summary: Replace project
+      description: |
+        Replaces a project's name, default branch, environment and settings
+        when `If-Match` matches its revision. The repository cannot change.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceProjectRequest"
+      responses:
+        "200":
+          description: Project replaced
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          description: Malformed JSON request body or invalid revision header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Project revision mismatch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The project failed validation
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: If-Match header is required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteProject
+      tags: [Projects]
+      summary: Delete project
+      description: |
+        Deletes the project record and its integration state when `If-Match`
+        matches its revision. Its runs and its repository are untouched.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Project deleted
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Project revision mismatch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: If-Match header is required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/runs:
+    get:
+      operationId: listProjectRuns
+      tags: [Projects]
+      summary: List project runs
+      description: |
+        The runs on the project's repository, from every entry point: the
+        same list as `GET /runs?project={id}`. A run belongs to a project when
+        its repository is GitHub and its `owner/name` is the project's, in any
+        letter case.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageOffset"
+        - $ref: "#/components/parameters/IncludeArchived"
+        - $ref: "#/components/parameters/RunStatusFilter"
+        - $ref: "#/components/parameters/RunsSort"
+        - $ref: "#/components/parameters/RunsSortDirection"
+      responses:
+        "200":
+          description: Paginated run summaries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedRunList"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    post:
+      operationId: createProjectRun
+      tags: [Projects]
+      summary: Start a project run
+      description: |
+        Starts a workflow from the project's catalog. The run's target is the
+        project repository at `branch` (default: the default branch). The
+        workflow files always come from the default branch, even when
+        `branch` names another one, so a run never executes workflow files
+        from an unreviewed branch. The run is created and queued to start.
+        Unknown workflows are a 404 with code `workflow_not_found`; a
+        required input that is absent is a 422 with code `missing_input`.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProjectRunRequest"
+      responses:
+        "201":
+          description: Run created and queued to start
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400":
+          description: Invalid request
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or workflow not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The project's environment cannot run it
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A required input is missing, or the workflow could not be packaged
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The repository could not be fetched
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/workflows:
+    get:
+      operationId: listProjectWorkflows
+      tags: [Projects]
+      summary: List project workflows
+      description: |
+        The workflows in the project's repository, read from
+        `.fabro/workflows/*/workflow.toml` at the head of the default branch.
+        Directories whose name starts with `_` are skipped. An input is
+        `required` when the workflow reads it and has no default for it. The
+        catalog is cached per project and read again after a minute, when
+        the branch head moves, or on `refresh=true`. `setup` is `not_set_up`
+        when the branch has no `.fabro/workflows`.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - name: refresh
+          in: query
+          required: false
+          description: Read the branch again instead of using the cached catalog.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: The project's workflow catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectWorkflowCatalog"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The repository could not be fetched
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/attention:
+    get:
+      operationId: listProjectAttention
+      tags: [Projects]
+      summary: List what needs a response on a project
+      description: |
+        Runs waiting on a person, derived from run summaries: a `question`
+        (blocked on a human answer), an `approval` (waiting for approval to
+        start), or a `failed` run that completed in the last 7 days, was not
+        retried and is not archived. Newest first.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - name: mine
+          in: query
+          required: false
+          description: |
+            Keep only runs the caller started as a user. Runs started by a
+            GitHub or Slack trigger are never the caller's.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Attention items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttentionListResponse"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/integrations:
+    get:
+      operationId: getProjectIntegrations
+      tags: [Projects]
+      summary: Retrieve a project's integration status
+      description: |
+        Everything the project's GitHub, Slack and MCP panels show, computed
+        on the server: whether the GitHub App reaches the repository and what
+        it lacks, how GitHub events arrive and the last one, the Slack
+        workspace and channel, and the server URL coding agents connect to.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: Integration status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectIntegrations"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/integrations/slack/test:
+    post:
+      operationId: testProjectSlackChannel
+      tags: [Projects]
+      summary: Post a test message to a project's Slack channel
+      description: |
+        Posts a short test message to the project's bound channel, to check
+        that the bot can post there.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: The message was posted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackTestMessageResult"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Slack is not running (`slack_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The project has no channel (`no_project_channel`), or the bot is not a member of it (`not_in_channel`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Slack refused the message (`slack_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/attention:
+    get:
+      operationId: listAttention
+      tags: [Projects]
+      summary: List what needs a response across projects
+      description: |
+        Runs waiting on a person, derived from run summaries: a `question`
+        (blocked on a human answer), an `approval` (waiting for approval to
+        start), or a `failed` run that completed in the last 7 days, was not
+        retried and is not archived. Newest first.
+        Only runs on a project's repository are included.
+      parameters:
+        - name: mine
+          in: query
+          required: false
+          description: |
+            Keep only runs the caller started as a user. Runs started by a
+            GitHub or Slack trigger are never the caller's.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Attention items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttentionListResponse"
 
   /api/v1/repo-hosts:
     get:
@@ -6419,6 +7053,27 @@ components:
       schema:
         type: string
       example: 01JNQVR7M0EJ5GKAT2SC4ERS1Z
+
+    ProjectId:
+      name: id
+      in: path
+      required: true
+      description: Unique project identifier.
+      schema:
+        type: string
+        pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+      example: web-app
+
+    ProjectFilter:
+      name: project
+      in: query
+      required: false
+      description: |
+        Return only the runs of this project (a project id). An unknown
+        project is a `404`.
+      schema:
+        type: string
+      example: web-app
 
     AutomationId:
       name: id
@@ -7517,6 +8172,354 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AutomationTrigger"
+
+    Project:
+      description: A GitHub repository a team tracks on this server.
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - revision
+        - name
+        - repository
+        - default_branch
+        - environment_id
+        - settings
+        - created_by
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+          example: web-app
+        revision:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Stable revision used with `If-Match` for optimistic concurrency.
+        name:
+          type: string
+          example: Web app
+        repository:
+          type: string
+          description: GitHub `owner/name`, lowercase.
+          example: acme/web-app
+        default_branch:
+          type: string
+          example: main
+        environment_id:
+          type: string
+          description: The Docker or Daytona environment the project's runs use.
+          example: default
+        settings:
+          $ref: "#/components/schemas/ProjectSettings"
+        created_by:
+          $ref: "#/components/schemas/Principal"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ProjectSettings:
+      description: |
+        What a project's integrations may do. Every field has a default, so a
+        request may send only the fields it changes.
+      type: object
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          format: uint32
+          minimum: 1
+          maximum: 1
+          default: 1
+        trigger_workflows:
+          type: array
+          description: The workflows GitHub comments, labels and Slack may start.
+          default: [brief, explore]
+          items:
+            type: string
+        github:
+          $ref: "#/components/schemas/GithubProjectSettings"
+        slack:
+          $ref: "#/components/schemas/SlackProjectSettings"
+
+    GithubProjectSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        comment_commands:
+          type: boolean
+          default: true
+          description: Start workflows from `/fabro <workflow>` issue and pull request comments.
+        label_triggers:
+          type: boolean
+          default: false
+          description: Start workflows when an issue is labeled `fabro:<workflow>`.
+        max_active_triggered_runs:
+          type: integer
+          format: uint32
+          minimum: 1
+          maximum: 20
+          default: 3
+          description: The most runs GitHub triggers may have active at once.
+
+    SlackProjectSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        channel_id:
+          type: ["string", "null"]
+          description: The Slack channel bound to the project.
+          example: C0123ABCD
+        channel_name:
+          type: ["string", "null"]
+          description: The channel's name, for display only.
+          example: web-app
+        allow_start:
+          type: boolean
+          default: true
+          description: Whether members of the bound channel may start workflows.
+        notify:
+          type: array
+          description: The run lifecycle events posted to the channel.
+          items:
+            $ref: "#/components/schemas/ProjectNotifyEvent"
+
+    ProjectNotifyEvent:
+      type: string
+      enum: [run.started, run.completed, run.failed]
+
+    CreateProjectRequest:
+      description: Request body for registering a project.
+      type: object
+      additionalProperties: false
+      required:
+        - repository
+        - default_branch
+        - environment_id
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+          description: Defaults to a slug of the repository name.
+        name:
+          type: string
+          description: Defaults to the repository name.
+        repository:
+          type: string
+          description: GitHub `owner/name`.
+          example: acme/web-app
+        default_branch:
+          type: string
+          example: main
+        environment_id:
+          type: string
+          example: default
+        settings:
+          $ref: "#/components/schemas/ProjectSettings"
+
+    ReplaceProjectRequest:
+      description: Request body for replacing a project.
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - default_branch
+        - environment_id
+        - settings
+      properties:
+        name:
+          type: string
+        default_branch:
+          type: string
+        environment_id:
+          type: string
+        settings:
+          $ref: "#/components/schemas/ProjectSettings"
+
+    ProjectListResponse:
+      description: List envelope for projects.
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Project"
+
+    ProjectWorkflowCatalog:
+      description: The workflows on a project's default branch.
+      type: object
+      additionalProperties: false
+      required:
+        - setup
+        - branch
+        - commit
+        - workflows
+      properties:
+        setup:
+          $ref: "#/components/schemas/ProjectWorkflowSetup"
+        branch:
+          type: string
+          description: The branch read, the project's default branch.
+        commit:
+          type: string
+          description: The commit the catalog was read at.
+        workflows:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectWorkflow"
+
+    ProjectWorkflowSetup:
+      description: |
+        `ready` when the branch has `.fabro/workflows`, `not_set_up` when it
+        does not.
+      type: string
+      enum:
+        - ready
+        - not_set_up
+
+    ProjectWorkflow:
+      description: One workflow in a project's catalog.
+      type: object
+      additionalProperties: false
+      required:
+        - slug
+        - description
+        - inputs
+      properties:
+        slug:
+          type: string
+          description: The workflow's directory name under `.fabro/workflows`.
+        description:
+          type: ["string", "null"]
+          description: |
+            `[workflow] description`, else the graph's goal when it has no
+            template expression.
+        inputs:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectWorkflowInput"
+
+    ProjectWorkflowInput:
+      description: One input a workflow declares or reads.
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - default
+        - required
+      properties:
+        name:
+          type: string
+        default:
+          description: The value under `[run.inputs]`, or null when there is none.
+        required:
+          type: boolean
+          description: True when the workflow reads the input and has no default.
+
+    CreateProjectRunRequest:
+      description: A request to start a workflow on a project.
+      type: object
+      additionalProperties: false
+      required:
+        - workflow
+      properties:
+        workflow:
+          type: string
+          description: A workflow slug from the project's catalog.
+        inputs:
+          type: object
+          description: Values for the workflow's inputs, by name.
+          additionalProperties: true
+        goal:
+          type: ["string", "null"]
+          description: Replaces the workflow's goal for this run.
+        title:
+          type: ["string", "null"]
+        branch:
+          type: ["string", "null"]
+          description: The branch the run works on. Defaults to the project's default branch.
+        trigger:
+          $ref: "#/components/schemas/ProjectRunTrigger"
+
+    ProjectRunTrigger:
+      description: |
+        Where a project run was started from, recorded as the run's
+        `fabro.trigger` label. A request names `web`, `api` (the default) or
+        `mcp`; the server sets `github` and `slack` itself.
+      type: string
+      enum:
+        - web
+        - api
+        - mcp
+
+    CreateAutomationRunRequest:
+      description: Optional values for an API-triggered automation run.
+      type: object
+      additionalProperties: false
+      properties:
+        inputs:
+          type: object
+          description: Values for the workflow's inputs, by name.
+          additionalProperties: true
+
+    AttentionKind:
+      description: Why a run needs a response.
+      type: string
+      enum:
+        - question
+        - approval
+        - failed
+
+    AttentionItem:
+      description: A run waiting on a person.
+      type: object
+      additionalProperties: false
+      required:
+        - run_id
+        - project_id
+        - kind
+        - title
+        - workflow
+        - summary
+        - at
+      properties:
+        run_id:
+          type: string
+        project_id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/AttentionKind"
+        title:
+          type: string
+        workflow:
+          type: string
+          description: The workflow's slug, or its name when it has no slug.
+        summary:
+          type: string
+          description: One line, the question text or the failure reason.
+        at:
+          type: string
+          format: date-time
+          description: When the run started waiting, or when it failed.
+
+    AttentionListResponse:
+      description: Runs waiting on a person.
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttentionItem"
 
     AutomationListResponse:
       description: List envelope for automation definitions.
@@ -16145,8 +17148,12 @@ components:
             - type: "null"
 
     WebhookStrategy:
+      description: |
+        How GitHub events reach the server. `poll` lists issue comments and
+        events on a timer instead of receiving webhooks, for a server with no
+        public URL. Unset polls when the server's public URL is not HTTPS.
       type: string
-      enum: [tailscale_funnel, server_url]
+      enum: [tailscale_funnel, server_url, poll]
 
     WorkflowSettings:
       description: |
@@ -16957,6 +17964,181 @@ components:
           type: integer
           format: int64
           description: Runs currently occupying scheduler concurrency slots.
+
+    ProjectIntegrations:
+      description: A project's integration status, for its settings panels.
+      type: object
+      required: [github, slack, mcp]
+      properties:
+        github:
+          $ref: "#/components/schemas/ProjectGithubIntegration"
+        slack:
+          $ref: "#/components/schemas/ProjectSlackIntegration"
+        mcp:
+          $ref: "#/components/schemas/ProjectMcpIntegration"
+
+    ProjectGithubIntegration:
+      type: object
+      required:
+        - configured
+        - repository_access
+        - missing_permissions
+        - delivery_mode
+        - webhook_url
+        - subscribed_events
+        - missing_events
+        - last_delivery
+      properties:
+        configured:
+          type: boolean
+          description: Whether the server has GitHub credentials.
+        repository_access:
+          type: boolean
+          description: Whether the server's GitHub credentials reach the repository.
+        install_url:
+          type: ["string", "null"]
+          description: Where to install the GitHub App on the repository's owner, when it is an App.
+        missing_permissions:
+          type: array
+          description: "Repository permissions the GitHub App lacks, such as `issues: write`."
+          items:
+            type: string
+        delivery_mode:
+          $ref: "#/components/schemas/GithubDeliveryMode"
+        webhook_url:
+          type: ["string", "null"]
+          description: The URL GitHub delivers webhooks to, in `webhook` mode.
+        subscribed_events:
+          type: array
+          description: The webhook events the GitHub App subscribes to.
+          items:
+            type: string
+        missing_events:
+          type: array
+          description: Events triggers need that the App does not subscribe to. Always empty in `poll` mode.
+          items:
+            type: string
+        app_settings_url:
+          type: ["string", "null"]
+          description: The GitHub App's settings page, where its events are changed.
+        last_delivery:
+          oneOf:
+            - $ref: "#/components/schemas/GithubTriggerDelivery"
+            - type: "null"
+
+    GithubDeliveryMode:
+      description: How GitHub events reach the server.
+      type: string
+      enum: [webhook, funnel, poll]
+
+    GithubTriggerDelivery:
+      description: The newest GitHub event recorded for the project.
+      type: object
+      required: [at, event, outcome, detail]
+      properties:
+        at:
+          type: string
+          format: date-time
+        event:
+          type: string
+          description: The GitHub event, such as `issue_comment`.
+        outcome:
+          $ref: "#/components/schemas/GithubTriggerOutcome"
+        detail:
+          type: ["string", "null"]
+          description: The run started, or why nothing started.
+
+    GithubTriggerOutcome:
+      description: What a GitHub event led to.
+      type: string
+      enum: [received, started, ignored, refused]
+
+    ProjectSlackIntegration:
+      type: object
+      required: [status, team, channel_id, channel_name, channel_reachable]
+      properties:
+        status:
+          $ref: "#/components/schemas/IntegrationStatus"
+        team:
+          type: ["string", "null"]
+          description: The Slack workspace's name, when Slack is connected.
+        channel_id:
+          type: ["string", "null"]
+        channel_name:
+          type: ["string", "null"]
+        channel_reachable:
+          type: ["boolean", "null"]
+          description: Whether the bot is a member of the project's channel. Null when it cannot be checked.
+
+    ProjectMcpIntegration:
+      type: object
+      required: [server_url]
+      properties:
+        server_url:
+          type: ["string", "null"]
+          description: The server URL to log in to with `fabro auth login --server`.
+
+    UpdateSlackIntegrationRequest:
+      description: Slack's settings. Tokens are write-only.
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the Slack service runs.
+        bot_token:
+          type: string
+          description: A new bot token (`xoxb-…`). Left out, the stored one is kept.
+        app_token:
+          type: string
+          description: A new app-level token (`xapp-…`) with `connections:write`. Left out, the stored one is kept.
+        default_channel_id:
+          type: ["string", "null"]
+          description: The channel for questions and notifications that name no other, such as `C0123ABCD`. Null or left out for none.
+
+    SlackChannel:
+      description: A Slack channel the bot is a member of.
+      type: object
+      required: [id, name, is_private]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        is_private:
+          type: boolean
+
+    SlackChannelListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SlackChannel"
+
+    SlackAppManifest:
+      description: The Slack app manifest Fabro needs.
+      type: object
+      required: [manifest, create_url]
+      properties:
+        manifest:
+          type: object
+          additionalProperties: true
+          description: The manifest, as Slack's JSON manifest format.
+        create_url:
+          type: string
+          description: Slack's "create an app from a manifest" link with this manifest filled in.
+
+    SlackTestMessageResult:
+      description: A test message posted to a project's channel.
+      type: object
+      required: [channel_id, message_ts]
+      properties:
+        channel_id:
+          type: string
+        message_ts:
+          type: string
 
     SystemIntegrationsResponse:
       description: Runtime status for server integrations.

@@ -2,12 +2,13 @@ use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use axum_extra::extract::Query as ExtraQuery;
+use fabro_api::types::CreateAutomationRunRequest;
 use fabro_automation::{
     Automation, AutomationDraft, AutomationId, AutomationReplace, AutomationStoreError,
 };
 use fabro_environment::EnvironmentId;
 use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
-use fabro_types::{AutomationRef, RunId};
+use fabro_types::{AutomationRef, RunId, RunIntentArgs};
 use fabro_util::error as error_util;
 use serde::Serialize;
 
@@ -98,7 +99,11 @@ async fn create_automation_run(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    body: Option<Json<CreateAutomationRunRequest>>,
 ) -> Response {
+    let inputs = body
+        .map(|Json(body)| body.inputs.into_iter().collect())
+        .unwrap_or_default();
     let id = match parse_path_id(id) {
         Ok(id) => id,
         Err(err) => return err.into_response(),
@@ -138,7 +143,7 @@ async fn create_automation_run(
     let run_id = RunId::new();
     let materialized = match state
         .materialize_automation_run(AutomationRunMaterializeInput {
-            automation_id: automation.id.clone(),
+            label: format!("automation-{}", automation.id),
             target,
             workflow_source: automation.workflow_source.clone(),
             workflow: automation.workflow.clone(),
@@ -163,7 +168,10 @@ async fn create_automation_run(
     let response = Box::pin(runs::create_run_from_intent(
         Arc::clone(&state),
         runs::CreateRunFromIntentRequest {
-            intent: materialized.into_run_intent(environment_id),
+            intent: materialized.into_run_intent(environment_id, RunIntentArgs {
+                inputs,
+                ..RunIntentArgs::default()
+            }),
             explicit_run_id: Some(run_id),
             actor: actor.clone(),
             headers,
@@ -261,34 +269,52 @@ pub(in crate::server) fn resolve_automation_environment(
     value: Option<&str>,
     status: StatusCode,
 ) -> Result<String, ApiError> {
+    resolve_git_environment(state, value, status, "automation")
+}
+
+/// Check that `value` names an enabled Docker or Daytona environment whose
+/// provider is ready, as a Git-backed run needs. `subject` names what the
+/// environment belongs to in messages and error codes (`automation`,
+/// `project`).
+pub(in crate::server) fn resolve_git_environment(
+    state: &AppState,
+    value: Option<&str>,
+    status: StatusCode,
+    subject: &str,
+) -> Result<String, ApiError> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Err(ApiError::with_code(
             status,
-            "automation environment is required",
-            "automation_environment_required",
+            format!("{subject} environment is required"),
+            format!("{subject}_environment_required"),
         ));
     };
     let id = value.parse::<EnvironmentId>().map_err(|_| {
         ApiError::with_code(
             status,
-            "automation environment id is invalid",
-            "automation_environment_invalid",
+            format!("{subject} environment id is invalid"),
+            format!("{subject}_environment_invalid"),
         )
     })?;
     let Some(environment) = state.environment_store().get(&id) else {
         return Err(ApiError::with_code(
             status,
-            format!("automation environment not found: {id}"),
-            "automation_environment_not_found",
+            format!("{subject} environment not found: {id}"),
+            format!("{subject}_environment_not_found"),
         ));
     };
     if !environment.settings.provider.clones_workspace() {
+        let plural = if subject == "automation" {
+            "Git-backed automations"
+        } else {
+            "projects"
+        };
         return Err(ApiError::with_code(
             status,
             format!(
-                "automation environment `{id}` is incompatible; Git-backed automations require Docker or Daytona"
+                "{subject} environment `{id}` is incompatible; {plural} require Docker or Daytona"
             ),
-            "automation_environment_incompatible",
+            format!("{subject}_environment_incompatible"),
         ));
     }
     let provider = environment.settings.provider.clone();
@@ -298,7 +324,7 @@ pub(in crate::server) fn resolve_automation_environment(
         return Err(ApiError::with_code(
             status,
             message,
-            "automation_environment_provider_disabled",
+            format!("{subject}_environment_provider_disabled"),
         ));
     }
     if !state
@@ -309,7 +335,7 @@ pub(in crate::server) fn resolve_automation_environment(
         return Err(ApiError::with_code(
             status,
             format!("sandbox provider `{provider}` is not ready on this server"),
-            "automation_environment_provider_unavailable",
+            format!("{subject}_environment_provider_unavailable"),
         ));
     }
     Ok(id.to_string())

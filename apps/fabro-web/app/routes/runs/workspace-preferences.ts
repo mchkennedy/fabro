@@ -37,6 +37,7 @@ export function useRunsWorkspacePreferences() {
     [searchParams],
   );
   const query = preferences.search;
+  const projectFilter = preferences.project;
   const repoFilter = preferences.repo;
   const workflowFilter = preferences.workflow;
   const createdFilter = preferences.created;
@@ -68,6 +69,8 @@ export function useRunsWorkspacePreferences() {
 
   const setQuery = (value: string) =>
     updatePreferences((prev) => ({ ...prev, search: value }));
+  const setProjectFilter = (value: string) =>
+    updatePreferences((prev) => ({ ...prev, project: value, page: 1 }));
   const setRepoFilter = (value: string) =>
     updatePreferences((prev) => ({ ...prev, repo: value }));
   const setWorkflowFilter = (value: string) =>
@@ -106,6 +109,7 @@ export function useRunsWorkspacePreferences() {
   return {
     hydratedSearch,
     query,
+    projectFilter,
     repoFilter,
     workflowFilter,
     createdFilter,
@@ -118,6 +122,7 @@ export function useRunsWorkspacePreferences() {
     pageSize,
     hiddenColumns,
     setQuery,
+    setProjectFilter,
     setRepoFilter,
     setWorkflowFilter,
     setCreatedFilter,

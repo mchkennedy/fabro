@@ -47,6 +47,7 @@ use tracing::{error, info, warn};
 use zeroize::Zeroizing;
 
 use crate::error::ApiError;
+use crate::github_webhooks::WEBHOOK_ROUTE;
 use crate::sandbox_access::{
     DAYTONA_CREDENTIAL_PROBE_TIMEOUT, DaytonaCredentials, DaytonaKeyCheck, check_daytona_api_key,
 };
@@ -1407,6 +1408,7 @@ async fn post_install_github_app_manifest(
     let state_token = generate_ephemeral_secret();
     let manifest = build_github_app_manifest(
         input.app_name.trim(),
+        &server.canonical_url,
         &format!("{}/install/github/app/redirect", server.canonical_url),
         &format!("{}/auth/callback/github", server.canonical_url),
         &format!("{}/setup", server.canonical_url),
@@ -2021,13 +2023,21 @@ fn generate_ephemeral_secret() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
+/// The events team projects react to: `/fabro` comments, `fabro:` labels,
+/// and pushes that change a project's workflows.
+pub(crate) const GITHUB_APP_EVENTS: [&str; 3] = ["issue_comment", "issues", "push"];
+
+/// The App manifest. GitHub delivers webhooks only to a public HTTPS URL, so
+/// the hook is set only when `canonical_url` is HTTPS; otherwise the server
+/// polls and the subscription is unused until a URL is set.
 fn build_github_app_manifest(
     app_name: &str,
+    canonical_url: &str,
     redirect_url: &str,
     callback_url: &str,
     setup_url: &str,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut manifest = serde_json::json!({
         "name": app_name,
         "url": "https://fabro.sh",
         "redirect_url": redirect_url,
@@ -2045,8 +2055,15 @@ fn build_github_app_manifest(
             "organization_projects": "write",
             "packages": "read"
         },
-        "default_events": []
-    })
+        "default_events": GITHUB_APP_EVENTS
+    });
+    if canonical_url.starts_with("https://") {
+        manifest["hook_attributes"] = serde_json::json!({
+            "url": format!("{}{WEBHOOK_ROUTE}", canonical_url.trim_end_matches('/')),
+            "active": true,
+        });
+    }
+    manifest
 }
 
 #[expect(
@@ -2334,6 +2351,7 @@ mod tests {
     fn github_app_manifest_excludes_workflows_permission() {
         let manifest = build_github_app_manifest(
             "Fabro Test",
+            "https://fabro.example",
             "https://fabro.example/setup",
             "https://fabro.example/auth/callback/github",
             "https://fabro.example/setup",
@@ -2346,9 +2364,39 @@ mod tests {
     }
 
     #[test]
+    fn github_app_manifest_subscribes_to_project_trigger_events() {
+        let https = build_github_app_manifest(
+            "Fabro Test",
+            "https://fabro.example/",
+            "https://fabro.example/install/github/app/redirect",
+            "https://fabro.example/auth/callback/github",
+            "https://fabro.example/setup",
+        );
+        assert_eq!(
+            https["default_events"],
+            serde_json::json!(["issue_comment", "issues", "push"])
+        );
+        assert_eq!(
+            https["hook_attributes"]["url"],
+            "https://fabro.example/api/v1/webhooks/github"
+        );
+
+        let local = build_github_app_manifest(
+            "Fabro Test",
+            "http://localhost:3000",
+            "http://localhost:3000/install/github/app/redirect",
+            "http://localhost:3000/auth/callback/github",
+            "http://localhost:3000/setup",
+        );
+        assert_eq!(local["default_events"], https["default_events"]);
+        assert!(local.get("hook_attributes").is_none());
+    }
+
+    #[test]
     fn github_app_manifest_includes_packages_read_permission() {
         let manifest = build_github_app_manifest(
             "Fabro Test",
+            "https://fabro.example",
             "https://fabro.example/setup",
             "https://fabro.example/auth/callback/github",
             "https://fabro.example/setup",

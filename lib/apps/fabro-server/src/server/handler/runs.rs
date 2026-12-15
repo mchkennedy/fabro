@@ -105,7 +105,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 }
 
 #[derive(serde::Deserialize)]
-struct ListRunsParams {
+pub(super) struct ListRunsParams {
     #[serde(rename = "page[limit]", default = "default_page_limit")]
     limit:            u32,
     #[serde(rename = "page[offset]", default)]
@@ -120,10 +120,13 @@ struct ListRunsParams {
     sort:             RunSummarySort,
     #[serde(default)]
     direction:        RunSummarySortDirection,
+    /// A project id: keeps the project's runs.
+    #[serde(default)]
+    project:          Option<String>,
 }
 
 impl ListRunsParams {
-    fn summary_query(&self) -> RunSummaryListQuery {
+    pub(super) fn summary_query(&self) -> RunSummaryListQuery {
         RunSummaryListQuery {
             parent_id: self.parent_id,
             visibility: summary_visibility(&self.status, self.include_archived),
@@ -326,7 +329,14 @@ async fn list_runs(
     State(state): State<Arc<AppState>>,
     ExtraQuery(params): ExtraQuery<ListRunsParams>,
 ) -> Response {
-    run_summary_page_response(&state, &params.summary_query()).await
+    let mut query = params.summary_query();
+    if let Some(project) = params.project.clone() {
+        match super::projects::load_project(&state, project).await {
+            Ok(project) => query.repository = Some(project.repository),
+            Err(err) => return err.into_response(),
+        }
+    }
+    run_summary_page_response(&state, &query).await
 }
 
 /// List run summaries matching `query`, decorate them, and wrap them in the

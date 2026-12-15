@@ -21,9 +21,10 @@ use super::super::{
     Router, RunStatus, State, StatusCode, SystemInfoResponse, SystemIntegrationStatus,
     SystemIntegrationsResponse, SystemRepairRunIssue, SystemRepairRunsResponse, SystemRunCounts,
     UsageByModel, build_disk_usage_response, build_prune_plan, counts_toward_scheduler_capacity,
-    delete_run_internal, diagnostics, get, post, resource_sampler, spawn_blocking,
-    system_sandbox_provider, to_i64,
+    delete_run_internal, diagnostics, get, post, resource_sampler, slack_supervisor,
+    spawn_blocking, system_sandbox_provider, to_i64,
 };
+use crate::integration_settings::SlackRuntimeSettings;
 
 const SERVER_DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -112,15 +113,26 @@ async fn get_system_integrations(
         Ok(vault) => vault,
         Err(err) => return secret_store_failure(&err),
     };
+    let slack_settings = match slack_supervisor::effective_settings(&state).await {
+        Ok(slack_settings) => slack_settings,
+        Err(err) => {
+            tracing::error!(error = %err, "Reading Slack settings failed");
+            return ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "reading Slack settings failed",
+            )
+            .into_response();
+        }
+    };
     let github = github_integration_status(&settings.server.integrations.github, &vault);
-    let slack = slack_integration_status(state.as_ref(), &vault);
+    let slack = slack_integration_status(state.as_ref(), &vault, &slack_settings);
     let response = SystemIntegrationsResponse {
         data: vec![github, slack],
     };
     (StatusCode::OK, Json(response)).into_response()
 }
 
-fn github_integration_status(
+pub(in crate::server) fn github_integration_status(
     settings: &GithubIntegrationSettings,
     vault: &Vault,
 ) -> SystemIntegrationStatus {
@@ -190,10 +202,13 @@ fn github_integration_status(
     )
 }
 
-fn slack_integration_status(state: &AppState, vault: &Vault) -> SystemIntegrationStatus {
-    let settings = &state.server_settings().server.integrations.slack;
+pub(in crate::server) fn slack_integration_status(
+    state: &AppState,
+    vault: &Vault,
+    settings: &SlackRuntimeSettings,
+) -> SystemIntegrationStatus {
     let mut metadata = BTreeMap::new();
-    if let Some(default_channel) = settings.default_channel.as_ref() {
+    if let Some(default_channel) = settings.default_channel_id.as_ref() {
         metadata.insert("default_channel".to_string(), default_channel.clone());
     }
 
@@ -229,8 +244,7 @@ fn slack_integration_status(state: &AppState, vault: &Vault) -> SystemIntegratio
     }
 
     let connection = state
-        .slack_service
-        .as_ref()
+        .slack_service()
         .map(|service| service.connection_status());
     let status = connection
         .as_ref()

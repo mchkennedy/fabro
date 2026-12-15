@@ -86,6 +86,7 @@ pub struct RewindRunResult {
 #[derive(Default)]
 struct ListStoreRunsOptions {
     parent_id: Option<RunId>,
+    project:   Option<String>,
 }
 
 #[derive(Clone)]
@@ -1329,8 +1330,90 @@ impl Client {
     pub async fn list_store_runs_by_parent(&self, parent_id: RunId) -> Result<Vec<Run>> {
         self.list_store_runs_with_options(ListStoreRunsOptions {
             parent_id: Some(parent_id),
+            project:   None,
         })
         .await
+    }
+
+    /// Every run of a project (by project id), archived ones included.
+    pub async fn list_store_runs_by_project(&self, project: &str) -> Result<Vec<Run>> {
+        self.list_store_runs_with_options(ListStoreRunsOptions {
+            parent_id: None,
+            project:   Some(project.to_string()),
+        })
+        .await
+    }
+
+    /// The projects, or the one registered for `repository` (`owner/name`).
+    pub async fn list_projects(&self, repository: Option<&str>) -> Result<Vec<types::Project>> {
+        let response = self
+            .send_api(|client| {
+                let repository = repository.map(str::to_string);
+                async move {
+                    let mut request = client.list_projects();
+                    if let Some(repository) = repository {
+                        request = request.repository(repository);
+                    }
+                    request.send().await
+                }
+            })
+            .await?;
+        Ok(response.into_inner().data)
+    }
+
+    pub async fn retrieve_project(&self, id: &str) -> Result<types::Project> {
+        let response = self
+            .send_api(|client| {
+                let id = id.to_string();
+                async move { client.retrieve_project().id(id).send().await }
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
+    /// The workflows on a project's default branch.
+    pub async fn list_project_workflows(&self, id: &str) -> Result<types::ProjectWorkflowCatalog> {
+        let response = self
+            .send_api(|client| {
+                let id = id.to_string();
+                async move { client.list_project_workflows().id(id).send().await }
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
+    /// What needs a response on a project.
+    pub async fn list_project_attention(&self, id: &str) -> Result<Vec<types::AttentionItem>> {
+        let response = self
+            .send_api(|client| {
+                let id = id.to_string();
+                async move { client.list_project_attention().id(id).send().await }
+            })
+            .await?;
+        Ok(response.into_inner().data)
+    }
+
+    /// Start a workflow on a project.
+    pub async fn create_project_run(
+        &self,
+        id: &str,
+        request: types::CreateProjectRunRequest,
+    ) -> Result<Run> {
+        let response = self
+            .send_api(|client| {
+                let id = id.to_string();
+                let request = request.clone();
+                async move {
+                    client
+                        .create_project_run()
+                        .id(id)
+                        .body(request)
+                        .send()
+                        .await
+                }
+            })
+            .await?;
+        convert_type(response.into_inner())
     }
 
     async fn list_store_runs_with_options(
@@ -1341,11 +1424,13 @@ impl Client {
         let mut offset = 0_u64;
         let limit = 100_u64;
         let parent_id = options.parent_id.map(|run_id| run_id.to_string());
+        let project = options.project;
 
         loop {
             let response = self
                 .send_api(|client| {
                     let parent_id = parent_id.clone();
+                    let project = project.clone();
                     async move {
                         let mut request = client
                             .list_runs()
@@ -1354,6 +1439,9 @@ impl Client {
                             .include_archived(true);
                         if let Some(parent_id) = parent_id {
                             request = request.parent_id(parent_id);
+                        }
+                        if let Some(project) = project {
+                            request = request.project(project);
                         }
                         request.send().await
                     }

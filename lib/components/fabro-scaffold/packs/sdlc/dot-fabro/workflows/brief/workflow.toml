@@ -1,0 +1,23 @@
+_version = 1
+
+[workflow]
+graph = "workflow.fabro"
+description = "Investigate a request and report findings, assumptions and unknowns"
+
+# `request` has no default, so every run must give it.
+[run.inputs]
+issue_number = ""
+
+# Nothing from this workflow is merged: it opens no pull request and asks for
+# no GitHub write access. The run branch still keeps what it writes.
+[run.pull_request]
+enabled = false
+<% if exclude_globs %>
+[run.checkpoint]
+exclude_globs = [<% for glob in exclude_globs %>"<@ glob @>"<% if not loop.last %>, <% endif %><% endfor %>]
+<% endif %><% if private_registries %>
+# This repository reads from a private registry (<@ private_registries | join(", ") | oneline @>).
+# Store the credential with `fabro secret set` and pass it to the sandbox:
+# [run.environment.env]
+# NPM_TOKEN = "{{ secrets.NPM_TOKEN }}"
+<% endif %>

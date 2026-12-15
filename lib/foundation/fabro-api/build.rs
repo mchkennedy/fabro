@@ -782,6 +782,28 @@ fn main() {
         ("SandboxTimestamps", "fabro_types::SandboxTimestamps", &[]),
         ("AskFabro", "fabro_types::AskFabro", &[]),
         ("Automation", "fabro_automation::Automation", &[]),
+        // Projects reuse the `fabro-project` domain model.
+        ("Project", "fabro_project::Project", &[]),
+        ("ProjectSettings", "fabro_project::ProjectSettings", &[]),
+        (
+            "GithubProjectSettings",
+            "fabro_project::GithubProjectSettings",
+            &[],
+        ),
+        (
+            "SlackProjectSettings",
+            "fabro_project::SlackProjectSettings",
+            &[],
+        ),
+        (
+            "ProjectNotifyEvent",
+            "fabro_project::ProjectNotifyEvent",
+            &[],
+        ),
+        ("GithubTriggerOutcome", "fabro_project::TriggerOutcome", &[]),
+        ("CreateProjectRequest", "fabro_project::ProjectDraft", &[]),
+        ("ReplaceProjectRequest", "fabro_project::ProjectReplace", &[
+        ]),
         (
             "AutomationGitWorkflowSource",
             "fabro_types::GitRunTarget",

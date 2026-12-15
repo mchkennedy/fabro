@@ -360,4 +360,7 @@ pub enum GithubIntegrationStrategy {
 pub enum WebhookStrategy {
     TailscaleFunnel,
     ServerUrl,
+    /// Poll GitHub for issue comments and events instead of receiving
+    /// webhooks: for a server with no public URL.
+    Poll,
 }

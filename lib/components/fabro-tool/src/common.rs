@@ -88,6 +88,39 @@ pub trait FabroToolBackend: Send + Sync {
         body: types::SubmitAnswerRequest,
     ) -> anyhow::Result<()>;
 
+    /// The projects, or the one registered for `repository` (`owner/name`).
+    async fn list_projects(
+        &self,
+        _repository: Option<&str>,
+    ) -> anyhow::Result<Vec<types::Project>> {
+        Err(project_tools_unavailable_error())
+    }
+
+    async fn retrieve_project(&self, _id: &str) -> anyhow::Result<types::Project> {
+        Err(project_tools_unavailable_error())
+    }
+
+    async fn project_workflows(&self, _id: &str) -> anyhow::Result<types::ProjectWorkflowCatalog> {
+        Err(project_tools_unavailable_error())
+    }
+
+    async fn project_attention(&self, _id: &str) -> anyhow::Result<Vec<types::AttentionItem>> {
+        Err(project_tools_unavailable_error())
+    }
+
+    async fn create_project_run(
+        &self,
+        _id: &str,
+        _request: types::CreateProjectRunRequest,
+    ) -> anyhow::Result<Run> {
+        Err(project_tools_unavailable_error())
+    }
+
+    /// Every run of a project, by project id.
+    async fn list_store_runs_by_project(&self, _project: &str) -> anyhow::Result<Vec<Run>> {
+        Err(ToolError::message("filtering runs by project is not available here").into())
+    }
+
     async fn get_run_pair_status(&self, _run_id: &RunId) -> anyhow::Result<RunPairStatusResponse> {
         Err(pair_tool_unavailable_error())
     }
@@ -126,6 +159,10 @@ pub trait FabroToolBackend: Send + Sync {
     ) -> anyhow::Result<PairTranscriptResponse> {
         Err(pair_tool_unavailable_error())
     }
+}
+
+fn project_tools_unavailable_error() -> anyhow::Error {
+    ToolError::message("the Fabro project tools are not available here").into()
 }
 
 fn pair_tool_unavailable_error() -> anyhow::Error {
@@ -173,6 +210,9 @@ pub const FABRO_RUN_INTERACT_TOOL_NAME: &str = "fabro_run_interact";
 pub const FABRO_RUN_GATHER_TOOL_NAME: &str = "fabro_run_gather";
 pub const FABRO_RUN_EVENTS_TOOL_NAME: &str = "fabro_run_events";
 pub const FABRO_RUN_PAIR_TOOL_NAME: &str = "fabro_run_pair";
+pub const FABRO_PROJECT_LIST_TOOL_NAME: &str = "fabro_project_list";
+pub const FABRO_PROJECT_GET_TOOL_NAME: &str = "fabro_project_get";
+pub const FABRO_PROJECT_RUN_CREATE_TOOL_NAME: &str = "fabro_project_run_create";
 
 static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     vec![
@@ -207,6 +247,18 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         tool_definition::<crate::FabroRunEventsParams>(
             FABRO_RUN_EVENTS_TOOL_NAME,
             "List, inspect, or search stored events for a Fabro workflow run.",
+        ),
+        tool_definition::<crate::FabroProjectListParams>(
+            FABRO_PROJECT_LIST_TOOL_NAME,
+            "List the team's Fabro projects (GitHub repositories registered with Fabro), or find the one for a repository given as owner/name, such as the current checkout's Git remote.",
+        ),
+        tool_definition::<crate::FabroProjectGetParams>(
+            FABRO_PROJECT_GET_TOOL_NAME,
+            "Read a Fabro project by id or owner/name repository: its settings, the workflows on its default branch, and the questions, approvals and failures that need a response.",
+        ),
+        tool_definition::<crate::FabroProjectRunCreateParams>(
+            FABRO_PROJECT_RUN_CREATE_TOOL_NAME,
+            "Start a workflow from a Fabro project's catalog, such as brief or explore, with a request. The project's repository, branch and environment are used; read the catalog with fabro_project_get first.",
         ),
     ]
 });
@@ -294,7 +346,7 @@ pub(crate) fn parse_datetime_filter(name: &str, raw: &str) -> ToolResult<DateTim
     Ok(DateTime::from_naive_utc_and_offset(datetime, Utc))
 }
 
-fn format_tool_error(err: &anyhow::Error) -> String {
+pub(crate) fn format_tool_error(err: &anyhow::Error) -> String {
     let mut rendered = format!("{err:#}");
     if exit::exit_class_for(err) == Some(ExitClass::AuthRequired)
         && !rendered.contains("fabro auth login")
@@ -332,6 +384,9 @@ mod tests {
             FABRO_RUN_GATHER_TOOL_NAME,
             FABRO_RUN_PAIR_TOOL_NAME,
             FABRO_RUN_EVENTS_TOOL_NAME,
+            FABRO_PROJECT_LIST_TOOL_NAME,
+            FABRO_PROJECT_GET_TOOL_NAME,
+            FABRO_PROJECT_RUN_CREATE_TOOL_NAME,
         ]);
     }
 

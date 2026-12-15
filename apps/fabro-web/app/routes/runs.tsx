@@ -38,7 +38,7 @@ import {
 import { RunsListView } from "../components/runs-list/runs-list-view";
 import { mutateRunListCaches } from "../lib/board-cache";
 import { shouldRefreshBoardForEvent, useBoardEvents } from "../lib/board-events";
-import { useAllRuns, useAuthConfig, useRunsPage, useSystemInfo } from "../lib/queries";
+import { useAllRuns, useAuthConfig, useProjects, useRunsPage, useSystemInfo } from "../lib/queries";
 import { approveRun, archiveRuns, canArchive, mapError } from "../lib/run-actions";
 import { plural } from "../lib/plural";
 import { useToast } from "../components/toast";
@@ -748,6 +748,7 @@ export default function Runs() {
   const {
     hydratedSearch,
     query,
+    projectFilter,
     repoFilter,
     workflowFilter,
     createdFilter,
@@ -760,6 +761,7 @@ export default function Runs() {
     pageSize,
     hiddenColumns,
     setQuery,
+    setProjectFilter,
     setRepoFilter,
     setWorkflowFilter,
     setCreatedFilter,
@@ -780,9 +782,20 @@ export default function Runs() {
       direction,
       limit:  pageSize,
       offset: (page - 1) * pageSize,
+      project: projectFilter === "all" ? undefined : projectFilter,
     },
     view === "list",
   );
+  const projectsQuery = useProjects();
+  const allProjects = (projectsQuery.data?.data ?? []).map((project) => ({
+    id: project.id,
+    name: project.name,
+  }));
+  const projectRepository =
+    projectFilter === "all"
+      ? null
+      : projectsQuery.data?.data.find((project) => project.id === projectFilter)?.repository
+        ?? null;
   const authConfig = useAuthConfig();
   const systemInfo = useSystemInfo();
   const isLandingReady =
@@ -846,6 +859,7 @@ export default function Runs() {
     ...col,
     items: col.items.filter(
       (item) =>
+        (projectFilter === "all" || item.githubRepository === projectRepository) &&
         (repoFilter === "all" || item.repo === repoFilter) &&
         (workflowFilter === "all" || item.workflow === workflowFilter) &&
         (createdCutoffMs == null ||
@@ -878,6 +892,7 @@ export default function Runs() {
         <div className="flex h-full min-h-0 flex-col gap-4">
           <RunsToolbar
             query={query}
+            projectFilter={projectFilter}
             repoFilter={repoFilter}
             workflowFilter={workflowFilter}
             createdFilter={createdFilter}
@@ -885,9 +900,11 @@ export default function Runs() {
             includeArchived={includeArchived}
             view={view}
             hiddenColumns={hiddenColumns}
+            allProjects={allProjects}
             allRepos={allRepos}
             allWorkflows={allWorkflows}
             onQueryChange={setQuery}
+            onProjectFilterChange={setProjectFilter}
             onRepoFilterChange={setRepoFilter}
             onWorkflowFilterChange={setWorkflowFilter}
             onCreatedFilterChange={setCreatedFilter}

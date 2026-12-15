@@ -24,6 +24,8 @@ strum.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+url.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

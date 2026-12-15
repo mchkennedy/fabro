@@ -65,8 +65,9 @@ use fabro_petri::controls::{RunControls, SteerError};
 use fabro_petri::projector::Projector;
 use fabro_petri::providers::SandboxProviderConfig;
 use fabro_petri::prune::{self, PruneError, PruneRequest};
+use fabro_project::{PollCursorStore, ProjectStore, TriggerEventStore};
 use fabro_redact::redact_jsonl_line;
-use fabro_slack::client::{PostedMessage as SlackPostedMessage, SlackClient};
+use fabro_slack::client::{self as slack_client, PostedMessage as SlackPostedMessage, SlackClient};
 use fabro_slack::config::{
     SlackCredentialResolution,
     resolve_credentials_status_with_lookup as resolve_slack_credentials_status_with_lookup,
@@ -114,7 +115,6 @@ use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::runtime::Builder as TokioRuntimeBuilder;
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
@@ -133,10 +133,11 @@ use crate::automation_materializer::{
 };
 use crate::canonical_origin::{canonical_origin_from_effective_web_url, effective_web_url};
 use crate::error::ApiError;
-use crate::git_checkout::GitRepoCache;
+use crate::git_checkout::{GitIsolation, GitRepoCache};
 use crate::github_webhooks::{
     WEBHOOK_ROUTE, WEBHOOK_SECRET_ENV, parse_event_metadata, verify_signature,
 };
+use crate::integration_settings::IntegrationSettingsStore;
 use crate::jwt_auth::{self, AuthMode};
 use crate::petri_runs::PetriRuns;
 use crate::principal_middleware::{
@@ -144,6 +145,7 @@ use crate::principal_middleware::{
     RequireRunScoped, RequireWorkerRunScoped, RequireWorkerRunSegment, RequiredUser,
     principal_middleware,
 };
+use crate::project_catalog::ProjectCatalogCache;
 use crate::project_setup::ProjectSetup;
 use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
@@ -152,6 +154,7 @@ use crate::sandbox_access::{
     SandboxInventory,
 };
 use crate::server_secrets::ServerSecrets;
+use crate::slack_threads::SlackThreadStore;
 use crate::spawn_env::apply_render_graph_env;
 use crate::worker_control::{
     LocalWorkerControlBus, WORKER_CONTROL_ACK_WAIT, WorkerControlAcks, WorkerControlBus,
@@ -166,15 +169,21 @@ use crate::{
 };
 
 mod automation_scheduler;
+pub(crate) mod github_poller;
+pub(crate) mod github_triggers;
 mod handler;
 pub(crate) mod petri_runs;
+mod project_integrations;
 mod pull_request_supervisor;
 pub(crate) mod resource_sampler;
 pub(crate) mod run_records;
 mod session_runtime;
+pub(crate) mod slack_commands;
+pub(crate) mod slack_supervisor;
 pub(crate) mod stream_follower;
 
 pub(crate) use automation_scheduler::spawn_automation_scheduler;
+pub(crate) use github_poller::spawn_github_poller;
 pub(crate) use handler::graph::render_graph_bytes;
 #[cfg(test)]
 pub(in crate::server) use handler::graph::{
@@ -586,8 +595,23 @@ struct SlackLifecyclePullRequest {
 /// the update that closes it.
 #[derive(Debug, Clone)]
 struct SlackPostedQuestion {
-    message: SlackPostedMessage,
-    text:    String,
+    message:   SlackPostedMessage,
+    text:      String,
+    /// The thread replies to the question arrive under: the question's own
+    /// message, or the run's thread it was posted in.
+    reply_key: String,
+}
+
+/// The notification route of posts into a run's own Slack thread.
+const SLACK_THREAD_ROUTE: &str = "slack.thread";
+/// The notification route of posts to a run's project channel.
+const PROJECT_CHANNEL_ROUTE: &str = "project.slack";
+
+/// Where a run's Slack messages go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SlackDestination {
+    channel:   String,
+    thread_ts: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -614,7 +638,7 @@ fn sanitize_integration_error(error: &str) -> String {
 }
 
 #[derive(Clone)]
-struct SlackService {
+pub(crate) struct SlackService {
     client:          SlackClient,
     app_token:       String,
     default_channel: Option<String>,
@@ -624,9 +648,13 @@ struct SlackService {
 }
 
 impl SlackService {
-    fn new(bot_token: String, app_token: String, default_channel: Option<String>) -> Self {
+    fn with_client(
+        client: SlackClient,
+        app_token: String,
+        default_channel: Option<String>,
+    ) -> Self {
         Self {
-            client: SlackClient::new(bot_token),
+            client,
             app_token,
             default_channel,
             posted_messages: Arc::new(Mutex::new(HashMap::new())),
@@ -687,6 +715,7 @@ impl SlackService {
                     match record {
                         PlatformRecord::InterviewAnswered(answered) => {
                             self.finish_interview(
+                                state,
                                 run_id,
                                 &answered.question,
                                 answered.text.as_deref().unwrap_or_default(),
@@ -733,8 +762,14 @@ impl SlackService {
                                 parsed.get("question").and_then(serde_json::Value::as_str)
                             {
                                 let text = self.posted_question_text(run_id, question_id);
-                                self.finish_interview(run_id, question_id, &text, "Timed out")
-                                    .await;
+                                self.finish_interview(
+                                    state,
+                                    run_id,
+                                    question_id,
+                                    &text,
+                                    "Timed out",
+                                )
+                                .await;
                             }
                         }
                         _ => {}
@@ -744,7 +779,42 @@ impl SlackService {
         }
     }
 
-    /// Post a pending question to the default channel, once.
+    /// Where `run_id`'s questions go: the thread it was started from in
+    /// Slack, else its project's channel, else the default channel.
+    async fn destination(&self, state: &AppState, run_id: RunId) -> Option<SlackDestination> {
+        match state
+            .slack_thread_store()
+            .run_thread(&run_id.to_string())
+            .await
+        {
+            Ok(Some(thread)) => {
+                return Some(SlackDestination {
+                    channel:   thread.channel_id,
+                    thread_ts: Some(thread.thread_ts),
+                });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                warn!(run_id = %run_id, error = %err, "Reading the run's Slack thread failed");
+            }
+        }
+        if let Some(project) = slack_commands::run_project(state, &run_id).await {
+            if let Some(channel) = project.settings.slack.channel_id {
+                return Some(SlackDestination {
+                    channel,
+                    thread_ts: None,
+                });
+            }
+        }
+        self.default_channel
+            .clone()
+            .map(|channel| SlackDestination {
+                channel,
+                thread_ts: None,
+            })
+    }
+
+    /// Post a pending question where the run's messages go, once.
     async fn post_question(
         &self,
         state: &AppState,
@@ -752,9 +822,6 @@ impl SlackService {
         question_id: &str,
         run_web_url: Option<&str>,
     ) {
-        let Some(default_channel) = self.default_channel.as_deref() else {
-            return;
-        };
         let key = (run_id, question_id.to_string());
         if self
             .posted_messages
@@ -782,21 +849,46 @@ impl SlackService {
             &question,
             run_web_url,
         );
+        let Some(destination) = self.destination(state, run_id).await else {
+            return;
+        };
         if let Ok(posted) = self
             .client
-            .post_message(default_channel, &blocks, None)
+            .post_message(
+                &destination.channel,
+                &blocks,
+                destination.thread_ts.as_deref(),
+            )
             .await
         {
+            let reply_key = destination
+                .thread_ts
+                .clone()
+                .unwrap_or_else(|| posted.ts.clone());
             if question.allow_freeform || question.question_type == QuestionType::Freeform {
                 self.thread_registry
-                    .register(&posted.ts, &run_id.to_string(), question_id);
+                    .register(&reply_key, &run_id.to_string(), question_id);
+                if let Err(err) = state
+                    .slack_thread_store()
+                    .put_question(
+                        &posted.channel_id,
+                        &reply_key,
+                        &run_id.to_string(),
+                        question_id,
+                        Utc::now(),
+                    )
+                    .await
+                {
+                    warn!(run_id = %run_id, error = %err, "Recording a Slack question thread failed");
+                }
             }
             self.posted_messages
                 .lock()
                 .expect("slack posted messages lock poisoned")
                 .insert(key, SlackPostedQuestion {
                     message: posted,
-                    text:    pending.question.text.clone(),
+                    text: pending.question.text.clone(),
+                    reply_key,
                 });
         }
     }
@@ -852,10 +944,11 @@ impl SlackService {
                     && route.events.iter().any(|event| event == event_name)
             })
             .collect();
-        if routes.is_empty() {
+        routes.sort_by_key(|(route_name, _)| *route_name);
+        let project_post = self.project_notification(state, run_id, event_name).await;
+        if routes.is_empty() && project_post.is_none() {
             return;
         }
-        routes.sort_by_key(|(route_name, _)| *route_name);
 
         // A notification is sent once per route and event: the `notification.sent`
         // record is the memory that survives a restart.
@@ -940,15 +1033,94 @@ impl SlackService {
             })
         });
         join_all(posts).await;
+
+        if let Some((route_name, destination)) = project_post {
+            if sent.contains(&(route_name.to_string(), event_name.to_string())) {
+                return;
+            }
+            match self
+                .client
+                .post_message(
+                    &destination.channel,
+                    blocks,
+                    destination.thread_ts.as_deref(),
+                )
+                .await
+            {
+                Ok(posted) => {
+                    let record = PlatformRecord::NotificationSent(NotificationSentRecord {
+                        route:      route_name.to_string(),
+                        event:      event_name.to_string(),
+                        channel:    Some(posted.channel_id.clone()),
+                        thread:     destination.thread_ts.clone(),
+                        message_id: Some(posted.ts.clone()),
+                        question:   None,
+                        operation:  None,
+                    });
+                    if let Err(err) = run_records::append(state, run_id, record).await {
+                        warn!(run_id = %run_id, error = %err, "the Slack notification was sent but not recorded");
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        run_id = %run_id,
+                        event = event_name,
+                        error = %err,
+                        "Failed to post a project's Slack lifecycle notification"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The project-side post for a lifecycle event: into the thread a run
+    /// started from Slack owns (every event), else to the run's project
+    /// channel when the project's `notify` names the event.
+    async fn project_notification(
+        &self,
+        state: &AppState,
+        run_id: RunId,
+        event_name: &str,
+    ) -> Option<(&'static str, SlackDestination)> {
+        if let Ok(Some(thread)) = state
+            .slack_thread_store()
+            .run_thread(&run_id.to_string())
+            .await
+        {
+            return Some((SLACK_THREAD_ROUTE, SlackDestination {
+                channel:   thread.channel_id,
+                thread_ts: Some(thread.thread_ts),
+            }));
+        }
+        let project = slack_commands::run_project(state, &run_id).await?;
+        let channel = project.settings.slack.channel_id?;
+        let notifies = project
+            .settings
+            .slack
+            .notify
+            .iter()
+            .any(|event| <&'static str>::from(*event) == event_name);
+        notifies.then_some((PROJECT_CHANNEL_ROUTE, SlackDestination {
+            channel,
+            thread_ts: None,
+        }))
     }
 
     async fn finish_interview(
         &self,
+        state: &AppState,
         run_id: RunId,
         qid: &str,
         question_text: &str,
         answer_text: &str,
     ) {
+        if let Err(err) = state
+            .slack_thread_store()
+            .remove_question(&run_id.to_string(), qid)
+            .await
+        {
+            warn!(run_id = %run_id, error = %err, "Forgetting a Slack question thread failed");
+        }
         let key = (run_id, qid.to_string());
         let posted = self
             .posted_messages
@@ -964,7 +1136,7 @@ impl SlackService {
             question_text
         };
 
-        self.thread_registry.remove(&posted.message.ts);
+        self.thread_registry.remove(&posted.reply_key);
         let blocks = slack_blocks::answered_blocks(question_text, answer_text);
         let _ = self
             .client
@@ -1125,6 +1297,21 @@ pub struct AppState {
     session_runtimes: SessionRuntimeManager,
     artifact_store: ArtifactStore,
     automation_repo_cache: Arc<GitRepoCache>,
+    /// Bare clones for project runs, under strict Git isolation: a project
+    /// is any repository a person registers.
+    project_repo_cache: Arc<GitRepoCache>,
+    /// The last workflow catalog read for each project.
+    pub(crate) project_catalogs: ProjectCatalogCache,
+    /// The GitHub calls of project triggers, replaced in tests.
+    #[cfg(test)]
+    pub(crate) github_trigger_host: std::sync::Mutex<Option<Arc<dyn github_triggers::TriggerHost>>>,
+    /// The GitHub calls of the poller, replaced in tests.
+    #[cfg(test)]
+    pub(crate) github_poll_host: std::sync::Mutex<Option<Arc<dyn github_poller::PollHost>>>,
+    /// The GitHub calls of the project integrations status, replaced in tests.
+    #[cfg(test)]
+    pub(crate) github_status_host:
+        std::sync::Mutex<Option<Arc<dyn project_integrations::GithubStatusHost>>>,
     /// Analysis jobs and the clone cache of web project setup.
     pub(crate) project_setup: Arc<ProjectSetup>,
     #[cfg(any(test, feature = "test-support"))]
@@ -1178,29 +1365,43 @@ pub struct AppState {
     shutting_down: AtomicBool,
     /// Test switch: execute runs in this process instead of a worker.
     execute_in_process: bool,
-    slack_service: Option<Arc<SlackService>>,
-    slack_started: AtomicBool,
-    github_webhook_secret: Option<String>,
+    /// The Slack service, restarted when its settings change.
+    pub(crate) slack: slack_supervisor::SlackSupervisor,
+    /// The Slack Web API base, replaced in tests.
+    slack_api_base_url: std::sync::RwLock<String>,
 }
 
 pub(crate) struct AppStores {
-    pub(crate) runs:            Arc<Database>,
-    pub(crate) run_summaries:   Arc<RunSummaryStore>,
+    pub(crate) runs:                 Arc<Database>,
+    pub(crate) run_summaries:        Arc<RunSummaryStore>,
     /// Ask Fabro conversations, keyed by session id.
-    pub(crate) session_records: Arc<RunSessionRecordStore>,
+    pub(crate) session_records:      Arc<RunSessionRecordStore>,
     /// The events of Ask Fabro sessions, numbered per session.
-    pub(crate) session_events:  Arc<RunSessionEventStore>,
-    pub(crate) auth_codes:      Arc<AuthCodeStore>,
-    pub(crate) auth_sessions:   Arc<AuthSessionStore>,
-    pub(crate) automations:     Arc<AutomationStore>,
-    pub(crate) environments:    Arc<EnvironmentStore>,
-    pub(crate) mcp_servers:     Arc<McpServerStore>,
-    pub(crate) vault:           Arc<SecretStore>,
-    pub(crate) variables:       Arc<VariableStore>,
+    pub(crate) session_events:       Arc<RunSessionEventStore>,
+    pub(crate) auth_codes:           Arc<AuthCodeStore>,
+    pub(crate) auth_sessions:        Arc<AuthSessionStore>,
+    pub(crate) automations:          Arc<AutomationStore>,
+    pub(crate) projects:             Arc<ProjectStore>,
+    pub(crate) trigger_events:       Arc<TriggerEventStore>,
+    pub(crate) poll_cursors:         Arc<PollCursorStore>,
+    pub(crate) integration_settings: Arc<IntegrationSettingsStore>,
+    pub(crate) slack_threads:        Arc<SlackThreadStore>,
+    pub(crate) environments:         Arc<EnvironmentStore>,
+    pub(crate) mcp_servers:          Arc<McpServerStore>,
+    pub(crate) vault:                Arc<SecretStore>,
+    pub(crate) variables:            Arc<VariableStore>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl AppState {
+    /// Point Slack calls at a test server.
+    pub fn set_test_slack_api_base(&self, api_base: String) {
+        *self
+            .slack_api_base_url
+            .write()
+            .expect("slack api base lock poisoned") = api_base;
+    }
+
     /// Access the auth session store so tests can seed CLI sessions against
     /// the same SQLite pool the router reads from.
     #[must_use]
@@ -1260,6 +1461,38 @@ impl AppState {
         &self.stores.automations
     }
 
+    pub(crate) fn project_store(&self) -> &ProjectStore {
+        &self.stores.projects
+    }
+
+    pub(crate) fn trigger_event_store(&self) -> &TriggerEventStore {
+        &self.stores.trigger_events
+    }
+
+    pub(crate) fn poll_cursor_store(&self) -> &PollCursorStore {
+        &self.stores.poll_cursors
+    }
+
+    pub(crate) fn integration_settings_store(&self) -> &IntegrationSettingsStore {
+        &self.stores.integration_settings
+    }
+
+    pub(crate) fn slack_thread_store(&self) -> &SlackThreadStore {
+        &self.stores.slack_threads
+    }
+
+    /// The Slack service now running (or built at startup), if any.
+    pub(crate) fn slack_service(&self) -> Option<Arc<SlackService>> {
+        self.slack.service()
+    }
+
+    pub(crate) fn slack_api_base(&self) -> String {
+        self.slack_api_base_url
+            .read()
+            .expect("slack api base lock poisoned")
+            .clone()
+    }
+
     pub(crate) fn environment_store(&self) -> &EnvironmentStore {
         &self.stores.environments
     }
@@ -1270,6 +1503,25 @@ impl AppState {
 
     pub(crate) async fn materialize_automation_run(
         &self,
+        input: AutomationRunMaterializeInput,
+    ) -> Result<AutomationRunMaterialized, RunMaterializeError> {
+        self.materialize_run(Arc::clone(&self.automation_repo_cache), input)
+            .await
+    }
+
+    /// Materialize a project run: as an automation run, but through the
+    /// isolated project clone cache.
+    pub(crate) async fn materialize_project_run(
+        &self,
+        input: AutomationRunMaterializeInput,
+    ) -> Result<AutomationRunMaterialized, RunMaterializeError> {
+        self.materialize_run(Arc::clone(&self.project_repo_cache), input)
+            .await
+    }
+
+    async fn materialize_run(
+        &self,
+        repo_cache: Arc<GitRepoCache>,
         input: AutomationRunMaterializeInput,
     ) -> Result<AutomationRunMaterialized, RunMaterializeError> {
         #[cfg(any(test, feature = "test-support"))]
@@ -1286,7 +1538,7 @@ impl AppState {
             credentials,
             self.github_api_base_url.clone(),
             self.http_client.clone(),
-            Arc::clone(&self.automation_repo_cache),
+            repo_cache,
             fabro_workflow_version::WorkflowVersionStore::new(self.store_ref().blobs()),
         )
         .materialize(input)
@@ -1830,57 +2082,6 @@ fn decode_secret_pem(name: &str, raw: &str) -> Result<String, String> {
         .map_err(|err| format!("{name} base64 decoded to invalid UTF-8: {err}"))
 }
 
-fn start_optional_slack_service(state: &Arc<AppState>) {
-    let Some(service) = state.slack_service.clone() else {
-        return;
-    };
-    if state.slack_started.swap(true, Ordering::SeqCst) {
-        return;
-    }
-
-    let event_state = Arc::clone(state);
-    let event_service = Arc::clone(&service);
-    tokio::spawn(async move {
-        let mut rx = event_state.global_event_tx.subscribe();
-        loop {
-            match rx.recv().await {
-                Ok(item) => {
-                    event_service
-                        .observe(
-                            event_state.as_ref(),
-                            item.run_id,
-                            std::slice::from_ref(&item),
-                        )
-                        .await;
-                }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
-        }
-    });
-
-    let socket_state = Arc::clone(state);
-    tokio::spawn(async move {
-        let submit_service = Arc::clone(&service);
-        let on_submit: Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync> =
-            Arc::new(move |submission| {
-                let state = Arc::clone(&socket_state);
-                let service = Arc::clone(&submit_service);
-                tokio::spawn(async move {
-                    service.submit_answer(state, submission).await;
-                });
-            });
-        slack_connection::run_with_status(
-            &service.client,
-            &service.app_token,
-            &service.thread_registry,
-            on_submit,
-            service.status_sink(),
-        )
-        .await;
-    });
-}
-
 /// Build the axum Router with all run endpoints and embedded static assets.
 #[allow(
     clippy::needless_pass_by_value,
@@ -1926,7 +2127,7 @@ pub fn build_router_with_options(
     auth_mode: &AuthMode,
     options: RouterOptions,
 ) -> Router {
-    start_optional_slack_service(&state);
+    slack_supervisor::SlackSupervisor::start(&state);
     let RouterOptions {
         web_enabled,
         static_asset_root,
@@ -1938,7 +2139,7 @@ pub fn build_router_with_options(
     let state_for_canonical_host = Arc::clone(&state);
     let github_endpoints =
         github_endpoints.unwrap_or_else(|| Arc::new(GithubEndpoints::production_defaults()));
-    let webhook_secret = state.github_webhook_secret.clone();
+    let webhook_state = Arc::clone(&state);
     let principal_layer = middleware::from_fn_with_state(Arc::clone(&state), principal_middleware);
     let api_common = if web_enabled {
         Router::new()
@@ -2041,10 +2242,7 @@ pub fn build_router_with_options(
     app_router = app_router.layer(axum::Extension(auth_mode.clone()));
 
     let mut router = app_router;
-    if let Some(secret) = webhook_secret {
-        let secret: Arc<[u8]> = Arc::from(secret.into_bytes().into_boxed_slice());
-        router = github_webhook_routes(secret).merge(router);
-    }
+    router = github_webhook_routes(webhook_state).merge(router);
 
     router
         // Innermost of the outer layers so every response body — static SPA
@@ -2181,22 +2379,35 @@ async fn http_log_middleware(mut req: axum_extract::Request, next: Next) -> Resp
     response
 }
 
-fn github_webhook_routes(secret: Arc<[u8]>) -> Router {
+fn github_webhook_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(WEBHOOK_ROUTE, post(github_webhook))
-        .with_state(secret)
+        .with_state(state)
 }
 
+/// GitHub App webhook deliveries. Always mounted; the secret is read from the
+/// vault on each delivery, so setting or rotating it needs no restart, and
+/// with no secret stored every delivery is a 404. A verified trigger is
+/// handled in the background: GitHub waits only ten seconds for an answer.
 async fn github_webhook(
-    State(secret): State<Arc<[u8]>>,
+    State(state): State<Arc<AppState>>,
     RequestAuth(auth_slot): RequestAuth,
     headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
+    let secret = match state.vault_secret(WEBHOOK_SECRET_ENV).await {
+        Ok(Some(secret)) if !secret.is_empty() => secret,
+        Ok(_) => return StatusCode::NOT_FOUND,
+        Err(err) => {
+            error!(error = %err, "Reading the GitHub webhook secret failed");
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    };
     let delivery_id = headers
         .get("x-github-delivery")
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("unknown");
+        .unwrap_or("unknown")
+        .to_string();
 
     let Some(signature) = headers
         .get("x-hub-signature-256")
@@ -2207,23 +2418,22 @@ async fn github_webhook(
         return StatusCode::UNAUTHORIZED;
     };
 
-    if !verify_signature(&secret, &body, signature) {
+    if !verify_signature(secret.as_bytes(), &body, signature) {
         auth_slot.replace(RequestAuthContext::invalid());
         warn!(delivery = %delivery_id, "Webhook HMAC signature mismatch");
         return StatusCode::UNAUTHORIZED;
     }
 
-    auth_slot.replace(RequestAuthContext::authenticated(
-        Principal::Webhook {
-            delivery_id: delivery_id.to_string(),
-        },
-        None,
-    ));
+    let actor = Principal::Webhook {
+        delivery_id: delivery_id.clone(),
+    };
+    auth_slot.replace(RequestAuthContext::authenticated(actor.clone(), None));
 
     let event_type = headers
         .get("x-github-event")
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("unknown");
+        .unwrap_or("unknown")
+        .to_string();
 
     if tracing::enabled!(tracing::Level::DEBUG) {
         let (repo, action) = parse_event_metadata(&body);
@@ -2242,6 +2452,17 @@ async fn github_webhook(
         );
     }
 
+    match github_triggers::normalize_webhook(&event_type, &delivery_id, &body) {
+        github_triggers::WebhookEvent::Trigger(event) => {
+            tokio::spawn(async move {
+                github_triggers::handle(state, event, actor).await;
+            });
+        }
+        github_triggers::WebhookEvent::Push { repository, branch } => {
+            github_triggers::handle_push(&state, &repository, &branch).await;
+        }
+        github_triggers::WebhookEvent::Other => {}
+    }
     StatusCode::OK
 }
 
@@ -2576,6 +2797,11 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     })
     .context("backfill automation environment selectors")?;
     let automation_store = Arc::new(AutomationStore::new(db_pool.clone()));
+    let project_store = Arc::new(ProjectStore::new(db_pool.clone()));
+    let trigger_event_store = Arc::new(TriggerEventStore::new(db_pool.clone()));
+    let poll_cursor_store = Arc::new(PollCursorStore::new(db_pool.clone()));
+    let integration_settings_store = Arc::new(IntegrationSettingsStore::new(db_pool.clone()));
+    let slack_thread_store = Arc::new(SlackThreadStore::new(db_pool.clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
         .server
@@ -2646,6 +2872,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             http_client.clone(),
         )
     });
+    let slack_api_base_url = slack_client::default_api_base();
     let slack_service = {
         let slack_settings = &current_server_settings.server.integrations.slack;
         if slack_settings.enabled {
@@ -2658,8 +2885,16 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
                         default_channel_configured = default_channel.is_some(),
                         "Slack integration enabled"
                     );
-                    Some(Arc::new(SlackService::new(
-                        credentials.bot_token,
+                    let client = match &http_client {
+                        Some(http) => SlackClient::with_api_base_and_http(
+                            credentials.bot_token,
+                            slack_api_base_url.clone(),
+                            http.clone(),
+                        ),
+                        None => SlackClient::new(credentials.bot_token),
+                    };
+                    Some(Arc::new(SlackService::with_client(
+                        client,
                         credentials.app_token,
                         default_channel,
                     )))
@@ -2684,6 +2919,12 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         Storage::new(&storage_root)
             .cache_dir()
             .join("automation-repos"),
+    ));
+    let project_repo_cache = Arc::new(GitRepoCache::isolated(
+        Storage::new(&storage_root)
+            .cache_dir()
+            .join("project-repos"),
+        GitIsolation::strict(),
     ));
     let project_setup = Arc::new(ProjectSetup::new(
         Storage::new(&storage_root)
@@ -2724,6 +2965,11 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             auth_codes,
             auth_sessions,
             automations: automation_store,
+            projects: project_store,
+            trigger_events: trigger_event_store,
+            poll_cursors: poll_cursor_store,
+            integration_settings: integration_settings_store,
+            slack_threads: slack_thread_store,
             environments: environment_store,
             mcp_servers: mcp_server_store,
             vault: secret_store,
@@ -2732,6 +2978,14 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         session_runtimes: SessionRuntimeManager::new(),
         artifact_store,
         automation_repo_cache,
+        project_repo_cache,
+        project_catalogs: ProjectCatalogCache::default(),
+        #[cfg(test)]
+        github_trigger_host: std::sync::Mutex::new(None),
+        #[cfg(test)]
+        github_poll_host: std::sync::Mutex::new(None),
+        #[cfg(test)]
+        github_status_host: std::sync::Mutex::new(None),
         project_setup,
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override,
@@ -2773,11 +3027,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         shutdown,
         shutting_down: AtomicBool::new(false),
         execute_in_process,
-        slack_service,
-        slack_started: AtomicBool::new(false),
-        // Startup snapshot for the sync router build; rotating the webhook
-        // secret requires a server restart.
-        github_webhook_secret: vault.get(WEBHOOK_SECRET_ENV).map(str::to_string),
+        slack: slack_supervisor::SlackSupervisor::new(slack_service),
+        slack_api_base_url: std::sync::RwLock::new(slack_api_base_url),
     }))
 }
 

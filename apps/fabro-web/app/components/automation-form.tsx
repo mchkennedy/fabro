@@ -1,6 +1,5 @@
 import { useRef, type ReactNode } from "react";
 import { Link } from "react-router";
-import { Switch } from "@headlessui/react";
 import type {
   Automation,
   AutomationGitWorkflowSource,
@@ -18,7 +17,7 @@ import {
   type GitRunTarget,
 } from "../lib/automation";
 import { Panel, Row } from "./settings-panel";
-import { INPUT_CLASS } from "./ui";
+import { INPUT_CLASS, Switch } from "./ui";
 import { isCloneBasedEnvironment, providerLabel } from "../lib/environment-providers";
 import { sandboxRuntime } from "../lib/run-sandbox-lifecycle";
 
@@ -517,7 +516,7 @@ export function AutomationFormFields({
           title="Remote workflow"
           help="Load workflow files from a GitHub repository and revision instead of the run target checkout. The repository may match the run target."
         >
-          <ToggleSwitch
+          <Switch
             checked={values.usesRemoteWorkflow}
             onChange={(usesRemoteWorkflow) => patch({ usesRemoteWorkflow })}
             label="Use a remote workflow"
@@ -600,14 +599,14 @@ export function AutomationFormFields({
 
       <Panel title="Triggers">
         <Row title="Manual / API" help="Start a run by clicking Run in the UI or calling the API.">
-          <ToggleSwitch
+          <Switch
             checked={values.manualEnabled}
             onChange={(manualEnabled) => patch({ manualEnabled })}
             label="Enable manual and API triggers"
           />
         </Row>
         <Row title="Schedule" help="Start runs automatically on a recurring cron schedule.">
-          <ToggleSwitch
+          <Switch
             checked={values.scheduleEnabled}
             onChange={(scheduleEnabled) => patch({ scheduleEnabled })}
             label="Enable scheduled triggers"
@@ -685,23 +684,3 @@ function Label({
   );
 }
 
-function ToggleSwitch({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <Switch
-      checked={checked}
-      onChange={onChange}
-      aria-label={label}
-      className="group relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full bg-overlay-strong outline-1 -outline-offset-1 outline-line-strong transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 data-checked:bg-teal-500"
-    >
-      <span className="pointer-events-none inline-block size-4 translate-x-0.5 rounded-full bg-fg shadow-sm transition-transform duration-150 group-data-checked:translate-x-[1.125rem]" />
-    </Switch>
-  );
-}

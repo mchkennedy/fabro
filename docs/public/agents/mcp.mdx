@@ -47,6 +47,21 @@ fabro mcp init claude --name fabro-testing --server https://fabro-testing.exampl
 | `fabro_run_gather` | Wait for runs to reach terminal states, returning current state on timeout. |
 | `fabro_run_pair` | Inspect, start, message, end, or read transcript for a live run pairing session. |
 | `fabro_run_events` | List, inspect, or search stored events for a run. |
+| `fabro_project_list` | List projects, or find the one for a repository given as `owner/name`. |
+| `fabro_project_get` | Read a project by id or `owner/name`: its settings, its workflows, and what needs a response. |
+| `fabro_project_run_create` | Start a workflow from a project's catalog with a request. |
+
+### Project tools
+
+The three `fabro_project_*` tools are offered only by the stdio server a person runs (`fabro mcp start` without `--run`), never to agents inside a run. A coding agent can pass a project id or the repository it read from the checkout's Git remote:
+
+```text
+List my Fabro projects
+What is waiting on me in web-app?
+Start a brief in acme/web-app about why the nightly build is slow
+```
+
+`fabro_project_run_create` sends the request as the workflow's `request` input and labels the run `fabro.trigger=mcp`. `fabro_run_search` takes a `project` argument (a project id) to search only that project's runs. See [Projects](/core-concepts/projects).
 
 ### Register workflow contents from a sandbox
 

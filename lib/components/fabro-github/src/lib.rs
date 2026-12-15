@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -13,6 +15,7 @@ use crate::token_source::SecretString;
 
 pub mod access;
 pub mod identity;
+pub mod issues;
 pub mod repositories;
 pub mod token_source;
 
@@ -120,14 +123,37 @@ fn http_client() -> anyhow::Result<fabro_http::HttpClient> {
 /// Owner information for a GitHub App.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppOwner {
-    pub login: String,
+    pub login:      String,
+    /// `Organization` or `User`.
+    #[serde(rename = "type", default)]
+    pub owner_type: Option<String>,
 }
 
 /// Information about a GitHub App from the authenticated `/app` endpoint.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppInfo {
-    pub slug:  String,
-    pub owner: AppOwner,
+    pub slug:   String,
+    pub owner:  AppOwner,
+    /// The webhook events the App subscribes to. Changing them needs the
+    /// App's settings page; the API cannot.
+    #[serde(default)]
+    pub events: Vec<String>,
+}
+
+impl AppInfo {
+    /// The App's settings page, where its permissions, events and webhook
+    /// are changed.
+    #[must_use]
+    pub fn settings_url(&self) -> String {
+        if self.owner.owner_type.as_deref() == Some("Organization") {
+            format!(
+                "https://github.com/organizations/{}/settings/apps/{}",
+                self.owner.login, self.slug
+            )
+        } else {
+            format!("https://github.com/settings/apps/{}", self.slug)
+        }
+    }
 }
 
 /// Credentials for authenticating as a GitHub App.
@@ -364,11 +390,29 @@ pub enum HttpMethod {
 pub struct HttpResponse {
     pub status: u16,
     body:       String,
+    etag:       Option<String>,
 }
 
 impl HttpResponse {
     pub fn new(status: u16, body: String) -> Self {
-        Self { status, body }
+        Self {
+            status,
+            body,
+            etag: None,
+        }
+    }
+
+    /// The same response, carrying the `ETag` header GitHub sent.
+    #[must_use]
+    pub fn with_etag(mut self, etag: Option<String>) -> Self {
+        self.etag = etag;
+        self
+    }
+
+    /// The response's `ETag` header, for a conditional `If-None-Match`
+    /// request later.
+    pub fn etag(&self) -> Option<&str> {
+        self.etag.as_deref()
     }
 
     pub fn json<T: for<'de> Deserialize<'de>>(&self) -> anyhow::Result<T> {
@@ -416,8 +460,13 @@ impl HttpClient for fabro_http::HttpClient {
         }
         let resp = builder.send().await.map_err(anyhow::Error::new)?;
         let status = resp.status().as_u16();
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let text = resp.text().await.map_err(anyhow::Error::new)?;
-        Ok(HttpResponse::new(status, text))
+        Ok(HttpResponse::new(status, text).with_etag(etag))
     }
 }
 
@@ -1202,6 +1251,44 @@ pub async fn check_app_installed(
         InstallationLookup::Failed(status) => {
             bail!("Unexpected status {status} checking GitHub App installation")
         }
+    }
+}
+
+/// The permissions the App installation covering `owner/repo` grants, keyed
+/// by permission name (`contents`, `issues`, ...) with `read` or `write`.
+/// `Ok(None)` when the App cannot see the repository.
+pub async fn repository_installation_permissions(
+    client: &impl HttpClient,
+    jwt: &str,
+    owner: &str,
+    repo: &str,
+    base_url: &str,
+) -> anyhow::Result<Option<BTreeMap<String, String>>> {
+    #[derive(Deserialize)]
+    struct Installation {
+        #[serde(default)]
+        permissions: BTreeMap<String, String>,
+    }
+
+    let endpoint = format!("{base_url}/repos/{owner}/{repo}/installation");
+    let auth = format!("Bearer {jwt}");
+    let resp = client
+        .request(HttpMethod::Get, &endpoint, &github_headers(&auth), None)
+        .await
+        .context("Failed to read the GitHub App installation")?;
+    match resp.status {
+        200 => {
+            let installation: Installation = resp
+                .json()
+                .context("Failed to parse installation response")?;
+            Ok(Some(installation.permissions))
+        }
+        404 => Ok(None),
+        401 => bail!(
+            "GitHub App authentication failed. \
+             Check that app_id and GITHUB_APP_PRIVATE_KEY are correct."
+        ),
+        status => bail!("Unexpected status {status} reading the GitHub App installation"),
     }
 }
 
@@ -2385,6 +2472,54 @@ mod tests {
     // -----------------------------------------------------------------------
     // check_app_installed
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn app_settings_url_follows_the_owner_type() {
+        let app: AppInfo = serde_json::from_str(
+            r#"{"slug": "fabro", "owner": {"login": "acme", "type": "Organization"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            app.settings_url(),
+            "https://github.com/organizations/acme/settings/apps/fabro"
+        );
+        let app: AppInfo =
+            serde_json::from_str(r#"{"slug": "fabro", "owner": {"login": "jo", "type": "User"}}"#)
+                .unwrap();
+        assert_eq!(app.settings_url(), "https://github.com/settings/apps/fabro");
+    }
+
+    #[tokio::test]
+    async fn repository_installation_permissions_reads_the_grant() {
+        let mock = MockHttpClient::new().on(
+            HttpMethod::Get,
+            "/repos/owner/repo/installation",
+            200,
+            r#"{"id": 7, "permissions": {"contents": "write", "metadata": "read"}}"#,
+        );
+        let permissions =
+            repository_installation_permissions(&mock, "jwt", "owner", "repo", "https://api")
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            permissions.get("contents").map(String::as_str),
+            Some("write")
+        );
+        assert_eq!(
+            permissions.get("metadata").map(String::as_str),
+            Some("read")
+        );
+
+        let missing =
+            MockHttpClient::new().on(HttpMethod::Get, "/repos/owner/repo/installation", 404, "");
+        assert!(
+            repository_installation_permissions(&missing, "jwt", "owner", "repo", "https://api")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn check_app_installed_returns_true_on_200() {

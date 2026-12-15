@@ -16,16 +16,19 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::common::{
-    self, FABRO_RUN_CREATE_TOOL_NAME, FABRO_RUN_EVENTS_TOOL_NAME, FABRO_RUN_GATHER_TOOL_NAME,
-    FABRO_RUN_GET_TOOL_NAME, FABRO_RUN_INTERACT_TOOL_NAME, FABRO_RUN_PAIR_TOOL_NAME,
-    FABRO_RUN_SEARCH_TOOL_NAME, FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME, FabroToolBackend,
-    ToolDefinition, ToolError, ToolResult,
+    self, FABRO_PROJECT_GET_TOOL_NAME, FABRO_PROJECT_LIST_TOOL_NAME,
+    FABRO_PROJECT_RUN_CREATE_TOOL_NAME, FABRO_RUN_CREATE_TOOL_NAME, FABRO_RUN_EVENTS_TOOL_NAME,
+    FABRO_RUN_GATHER_TOOL_NAME, FABRO_RUN_GET_TOOL_NAME, FABRO_RUN_INTERACT_TOOL_NAME,
+    FABRO_RUN_PAIR_TOOL_NAME, FABRO_RUN_SEARCH_TOOL_NAME, FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME,
+    FabroToolBackend, ToolDefinition, ToolError, ToolResult,
 };
 use crate::{
-    CreateRunOptions, FabroRunCreateParams, FabroRunEventsParams, FabroRunGatherParams,
-    FabroRunGetParams, FabroRunInteractParams, FabroRunPairParams, FabroRunSearchParams,
+    CreateRunOptions, FabroProjectGetParams, FabroProjectListParams, FabroProjectRunCreateParams,
+    FabroRunCreateParams, FabroRunEventsParams, FabroRunGatherParams, FabroRunGetParams,
+    FabroRunInteractParams, FabroRunPairParams, FabroRunSearchParams,
     FabroWorkflowVersionCreateParams, ValidatedGatherRuns, ValidatedInteractRun, ValidatedPairRun,
-    ValidatedRunEvents, ValidatedRunGet, ValidatedSearchRuns, ValidatedWorkflowVersionCreate,
+    ValidatedProjectGet, ValidatedProjectList, ValidatedProjectRunCreate, ValidatedRunEvents,
+    ValidatedRunGet, ValidatedSearchRuns, ValidatedWorkflowVersionCreate,
 };
 
 /// The name Fabro's MCP server goes by, wherever an agent is offered it:
@@ -42,13 +45,24 @@ pub fn run_mcp_path(run_id: &str) -> String {
 /// The read-only run tools: what an Ask Fabro session may call.
 pub const READ_ONLY_TOOL_NAMES: &[&str] = &[FABRO_RUN_EVENTS_TOOL_NAME, FABRO_RUN_GET_TOOL_NAME];
 
+/// The project tools: a person's coding agent may call them, an in-run agent
+/// may not.
+pub const PROJECT_TOOL_NAMES: &[&str] = &[
+    FABRO_PROJECT_LIST_TOOL_NAME,
+    FABRO_PROJECT_GET_TOOL_NAME,
+    FABRO_PROJECT_RUN_CREATE_TOOL_NAME,
+];
+
 /// Which of the catalog's tools a transport offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolSet {
-    /// Every run tool.
+    /// Every run tool: what in-run agents and the per-run endpoint get.
     All,
     /// [`READ_ONLY_TOOL_NAMES`] only.
     ReadOnly,
+    /// Every run tool and the [`PROJECT_TOOL_NAMES`]: the human stdio
+    /// server.
+    Human,
 }
 
 impl ToolSet {
@@ -59,8 +73,9 @@ impl ToolSet {
             .iter()
             .any(|tool| tool.name == name)
             && match self {
-                Self::All => true,
+                Self::All => !PROJECT_TOOL_NAMES.contains(&name),
                 Self::ReadOnly => READ_ONLY_TOOL_NAMES.contains(&name),
+                Self::Human => true,
             }
     }
 
@@ -160,6 +175,9 @@ enum Call {
     RunGather(ValidatedGatherRuns),
     RunEvents(ValidatedRunEvents),
     RunPair(ValidatedPairRun),
+    ProjectList(ValidatedProjectList),
+    ProjectGet(ValidatedProjectGet),
+    ProjectRunCreate(ValidatedProjectRunCreate),
 }
 
 impl PreparedCall {
@@ -225,6 +243,27 @@ impl PreparedCall {
                     name, arguments,
                 )?)?)
             }
+            FABRO_PROJECT_LIST_TOOL_NAME => {
+                Call::ProjectList(ValidatedProjectList::try_from(parse::<
+                    FabroProjectListParams,
+                >(
+                    name, arguments
+                )?)?)
+            }
+            FABRO_PROJECT_GET_TOOL_NAME => {
+                Call::ProjectGet(ValidatedProjectGet::try_from(parse::<
+                    FabroProjectGetParams,
+                >(
+                    name, arguments
+                )?)?)
+            }
+            FABRO_PROJECT_RUN_CREATE_TOOL_NAME => {
+                Call::ProjectRunCreate(ValidatedProjectRunCreate::try_from(parse::<
+                    FabroProjectRunCreateParams,
+                >(
+                    name, arguments
+                )?)?)
+            }
             other => return Err(CallError::UnknownTool(other.to_string())),
         };
         Ok(Self { call, policy })
@@ -268,6 +307,18 @@ impl PreparedCall {
                 let result = crate::pair_run(backend, params).await?;
                 ToolOutput::of(crate::pair_run_text(&result), &result)
             }
+            Call::ProjectList(params) => {
+                let result = crate::list_projects(backend, params).await?;
+                ToolOutput::of(crate::list_projects_text(&result), &result)
+            }
+            Call::ProjectGet(params) => {
+                let result = crate::get_project(backend, params).await?;
+                ToolOutput::of(crate::get_project_text(&result), &result)
+            }
+            Call::ProjectRunCreate(params) => {
+                let result = crate::create_project_run(backend, params).await?;
+                ToolOutput::of(crate::create_project_run_text(&result), &result)
+            }
         }
     }
 }
@@ -306,6 +357,10 @@ mod tests {
         ]);
         assert_eq!(
             ToolSet::All.definitions().count(),
+            common::tool_definitions().len() - PROJECT_TOOL_NAMES.len()
+        );
+        assert_eq!(
+            ToolSet::Human.definitions().count(),
             common::tool_definitions().len()
         );
         assert!(!ToolSet::ReadOnly.contains(FABRO_RUN_INTERACT_TOOL_NAME));
@@ -324,6 +379,31 @@ mod tests {
         assert!(
             matches!(error, CallError::UnknownTool(name) if name == FABRO_RUN_INTERACT_TOOL_NAME)
         );
+    }
+
+    #[test]
+    fn project_tools_reach_people_but_not_in_run_agents() {
+        for name in PROJECT_TOOL_NAMES {
+            assert!(ToolSet::Human.contains(name), "{name}");
+            assert!(!ToolSet::All.contains(name), "{name}");
+            assert!(!ToolSet::ReadOnly.contains(name), "{name}");
+        }
+        let error = PreparedCall::parse(
+            ToolSet::All,
+            CallPolicy::default(),
+            FABRO_PROJECT_LIST_TOOL_NAME,
+            serde_json::json!({}),
+        )
+        .unwrap_err();
+        assert!(matches!(error, CallError::UnknownTool(_)));
+        let call = PreparedCall::parse(
+            ToolSet::Human,
+            CallPolicy::default(),
+            FABRO_PROJECT_GET_TOOL_NAME,
+            serde_json::json!({ "project": "acme/web-app" }),
+        )
+        .unwrap();
+        assert!(matches!(call.call, Call::ProjectGet(_)));
     }
 
     #[test]

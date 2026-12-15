@@ -1,0 +1,105 @@
+---
+title: "Projects"
+description: "Register a GitHub repository so your team can start briefs and explorations from the web, GitHub, Slack and coding agents"
+---
+
+A **project** is a GitHub repository registered with Fabro, together with the
+environment its runs use and how its integrations behave. Once a repository is
+a project, anyone on the team can:
+
+- list projects and see each one's active runs and what needs a response;
+- start a workflow from the project's catalog, such as `brief` or `explore`;
+- answer the questions and approvals its runs raise;
+
+from the web UI, from GitHub issues and pull requests, from a Slack channel, or
+from a coding agent over MCP.
+
+## Add a project
+
+Open **Projects → New project** in the web UI. The wizard walks through:
+
+1. **Repository.** Pick a repository the server's [GitHub App](/integrations/github) can reach. If it is not listed, give the App access to it and refresh the list.
+2. **Environment and workflows.** Pick the Docker or Daytona environment the project's runs use, then create the project. Fabro reads the workflows in `.fabro/workflows` on the default branch, and you choose which of them GitHub and Slack may start. A repository without workflows links to the [repository setup wizard](/getting-started/repository-setup); its changes arrive as a pull request, and the project's catalog updates once it is merged.
+3. **GitHub.** Checks that the App can work on the repository and shows how events reach the server. Turn comment commands and label triggers on or off.
+4. **Slack** (optional). Connect a workspace if none is connected, pick the project's channel and send a test message.
+5. **Coding agents** (optional). The commands that connect Claude Code, Cursor or Windsurf.
+6. **Done.** A summary of what is connected and what was skipped.
+
+The project exists from step 2 on. Steps 3 to 5 save as you go, so you can leave
+the wizard at any point and finish in the project's settings.
+
+## Project settings
+
+Each project has a **Settings** page with these panels:
+
+| Panel | What it controls |
+|---|---|
+| General | Name, default branch and environment. The repository is fixed. |
+| Workflows | Which workflows GitHub and Slack may start. Anyone can start any workflow from the web. |
+| GitHub | Whether the App can reach the repository, missing permissions or events, how events arrive, the last event received, comment commands, label triggers, and the limit on runs GitHub may have active at once. |
+| Slack | The workspace connection, the project's channel, whether channel members may start workflows, and which run events are posted. |
+| Coding agents (MCP) | The commands that connect a coding agent, and the tools it gets. |
+| Danger zone | Delete the project. Runs, the repository and the Slack channel are not touched. |
+
+Each integration panel has a **How to use this** section with the exact
+commands and messages to send.
+
+## Start a workflow
+
+From the project page, **New brief** and **New exploration** start those
+workflows when they are in the catalog; every other workflow has a **Start**
+button. The launch form has a field for each of the workflow's inputs.
+
+A project's runs carry two labels: `fabro.project=<id>` and
+`fabro.trigger=<web|api|mcp|github|slack>`, so you can filter runs by project
+on the Runs board or in `fabro_run_search`.
+
+## From GitHub
+
+Comment on an issue or pull request in the project's repository:
+
+```text
+/fabro brief why does login take five seconds?
+```
+
+Only people with write access can start runs. Fabro replies once in the thread
+with a link to the run, or with why nothing started. With label triggers on, labeling
+an issue `fabro:<workflow>` starts that workflow with the issue as the request.
+See [GitHub → Project triggers](/integrations/github#project-triggers).
+
+## From Slack
+
+Mention the bot in the project's channel:
+
+```text
+@Fabro status
+@Fabro brief why are checkout errors up this week?
+```
+
+See [Slack → Projects](/integrations/slack#projects).
+
+## From a coding agent
+
+Connect the agent once:
+
+```bash
+fabro auth login --server https://fabro.example.com
+fabro mcp init claude
+```
+
+Then ask it to "list my Fabro projects" or "start a brief in web-app about why
+the nightly build is slow". See [MCP → Project tools](/agents/mcp#project-tools).
+
+## API
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/projects` | List projects, or find one with `?repository=owner/name`. |
+| `POST /api/v1/projects` | Create a project. |
+| `GET`, `PUT`, `DELETE /api/v1/projects/{id}` | Read, replace (with `If-Match`) or delete a project. |
+| `GET /api/v1/projects/{id}/workflows` | The workflows on the default branch. |
+| `POST /api/v1/projects/{id}/runs` | Start a workflow. |
+| `GET /api/v1/projects/{id}/attention` | Questions, approvals and recent failures that need a response. |
+| `GET /api/v1/projects/{id}/integrations` | The state shown in the GitHub, Slack and MCP panels. |
+
+The request and response shapes are in the API reference, under Projects.

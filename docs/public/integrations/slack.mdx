@@ -46,6 +46,17 @@ For freeform questions, Fabro posts a message asking the user to reply in the th
 
 ## Setup
 
+### Quick setup from the web UI
+
+Open **Settings → Integrations** and use the Slack panel:
+
+1. Click **Create the Slack app**. It opens Slack with Fabro's app manifest, which sets the bot scopes, event subscriptions, interactivity and Socket Mode for you.
+2. Install the app to your workspace and copy the **Bot User OAuth Token** (`xoxb-…`) from **OAuth & Permissions**.
+3. Under **Basic Information → App-Level Tokens**, create a token with the `connections:write` scope (`xapp-…`).
+4. Paste both tokens, turn Slack on and save. Fabro checks each token with Slack, stores them in the server vault, and reconnects without a restart. Tokens are write-only: leave a field blank to keep the stored token.
+
+Then pick each project's channel in its settings (see [Projects](#projects)). The manual steps below do the same by hand.
+
 ### 1. Create a Slack App
 
 1. Go to [api.slack.com/apps](https://api.slack.com/apps) and click **Create New App**
@@ -66,6 +77,8 @@ For freeform questions, Fabro posts a message asking the user to reply in the th
    - `chat:write.public` — optional, only needed to post lifecycle notifications or interview prompts to public channels without inviting the bot first
    - `channels:history` — optional, only needed for freeform thread replies in public channels
    - `groups:history` — optional, only needed for freeform thread replies in private channels
+   - `app_mentions:read` — needed for [project commands](#projects)
+   - `channels:read` and `groups:read` — needed to list the channels a project can be bound to
 
 ### 4. Enable interactivity
 
@@ -87,6 +100,7 @@ Skip this step if you only use lifecycle notifications, buttons, confirmations, 
 3. Under **Subscribe to bot events**, add:
    - `message.channels` — receive public channel messages, needed for freeform thread replies in public channels
    - `message.groups` — receive private channel messages, needed for freeform thread replies in private channels
+   - `app_mention` — needed for [project commands](#projects)
 
 If you add scopes or event subscriptions after installing the app, reinstall it so Slack grants the new permissions.
 
@@ -107,7 +121,7 @@ fabro secret set FABRO_SLACK_APP_TOKEN xapp-your-app-token
 
 The server runtime does not read Slack tokens from process env or `server.env`. `server.env` is reserved for bootstrap secrets such as `SESSION_SECRET`, `FABRO_DEV_TOKEN`, and object-store credentials.
 
-Restart the server after changing Slack credentials so the Socket Mode connection is recreated with the new tokens.
+Restart the server after changing Slack credentials with `fabro secret set` so the Socket Mode connection is recreated with the new tokens. Saving them from **Settings → Integrations** reconnects without a restart.
 
 Enable Slack in your [server configuration](/administration/server-configuration). You can leave `default_channel` out if you only use per-route lifecycle notification channels:
 
@@ -163,6 +177,23 @@ When a user interacts:
 - **Thread reply** (freeform) — The user replies in the message thread. Fabro receives the reply as a message event, matches it to the pending question via the thread timestamp, and submits the text as the answer.
 
 The connection is maintained with automatic reconnection and exponential backoff (1s initial, 30s max). If the WebSocket disconnects, Fabro reconnects transparently — no manual intervention needed.
+
+## Projects
+
+Bind a channel to a [project](/core-concepts/projects) in the project's settings (the Slack panel lists the channels the bot is in; invite it with `/invite @Fabro` first) and send a test message. Then mention the bot in that channel:
+
+| Message | What Fabro does |
+|---|---|
+| `@Fabro status` | Lists the project's active runs and what needs a response. |
+| `@Fabro waiting` | Lists only what needs a response. |
+| `@Fabro projects` | Lists every project. Works in any channel. |
+| `@Fabro brief <request>`, `@Fabro explore <request>` | Starts that workflow with the request. |
+| `@Fabro run <workflow> <request>` | Starts any workflow the project allows. |
+| `@Fabro help` | Lists these commands. |
+
+Fabro answers in a thread under the mention. Starting workflows needs the project's **Start workflows** switch on and the workflow in the project's allowed list. A run started from Slack posts its questions, approvals and lifecycle updates in that thread, and is labeled `fabro.trigger=slack`.
+
+The project's **Notifications** switches post `run.started`, `run.completed` and `run.failed` for the project's runs to its channel, in addition to any `[run.notifications]` routes. Questions from a project's runs go to the run's thread, else the project's channel, else the server's `default_channel`.
 
 ## Run lifecycle notifications
 
@@ -248,5 +279,6 @@ Both must be set for the Slack integration to activate. If either is missing or 
 
 - **Single workspace** — Fabro connects to one Slack workspace at a time.
 - **One answer per question** — The first person to click a button or reply in a thread provides the answer. Subsequent interactions on the same question are ignored.
+- **Top-level mentions only** — mentions inside threads, edited messages and messages from bots are not commands.
 - **No Slack steering** — Slack does not support [steering](/human-tools/steering) running agents.
 - **Lifecycle notifications are one-way** — `run.started`, `run.completed`, and `run.failed` messages are posted once per matching route and are not updated later.

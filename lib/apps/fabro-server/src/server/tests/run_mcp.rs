@@ -124,9 +124,10 @@ async fn each_token_lists_its_own_tools_from_the_catalog() {
     )
     .await;
     // The same names, descriptions and schemas the native agent and the
-    // stdio server take from the catalog.
-    let mut catalog: Vec<serde_json::Value> = fabro_tool::tool_definitions()
-        .iter()
+    // stdio server take from the catalog: every run tool, and none of the
+    // project tools, which are for people only.
+    let mut catalog: Vec<serde_json::Value> = fabro_tool::ToolSet::All
+        .definitions()
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -149,6 +150,12 @@ async fn each_token_lists_its_own_tools_from_the_catalog() {
         })
         .collect();
     assert_eq!(listed, catalog);
+    for name in fabro_tool::PROJECT_TOOL_NAMES {
+        assert!(
+            listed.iter().all(|tool| tool["name"] != *name),
+            "{name} must not reach an in-run agent"
+        );
+    }
 
     let inspect = rpc(
         &app,

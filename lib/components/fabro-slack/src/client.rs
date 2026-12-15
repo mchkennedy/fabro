@@ -4,6 +4,34 @@ use tracing::debug;
 
 const SLACK_API_BASE: &str = "https://slack.com/api";
 
+/// The Slack Web API base: `SLACK_BASE_URL` when set, else Slack's.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Slack client supports a documented process-env API base URL override."
+)]
+pub fn default_api_base() -> String {
+    std::env::var(EnvVars::SLACK_BASE_URL).unwrap_or_else(|_| SLACK_API_BASE.to_string())
+}
+
+/// Who a bot token belongs to, as `auth.test` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackAuth {
+    pub team_id: String,
+    pub team:    String,
+    pub user_id: String,
+}
+
+/// A channel the bot is a member of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackChannel {
+    pub id:         String,
+    pub name:       String,
+    pub is_private: bool,
+}
+
+/// The most channels read from `users.conversations`, across pages.
+const MAX_CHANNELS: usize = 1000;
+
 #[derive(Debug, Clone)]
 pub struct PostedMessage {
     pub channel_id: String,
@@ -18,13 +46,8 @@ pub struct SlackClient {
 }
 
 impl SlackClient {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Slack client supports a documented process-env API base URL override."
-    )]
     pub fn new(bot_token: String) -> Self {
-        let api_base =
-            std::env::var(EnvVars::SLACK_BASE_URL).unwrap_or_else(|_| SLACK_API_BASE.to_string());
+        let api_base = default_api_base();
         Self {
             bot_token,
             api_base,
@@ -46,6 +69,60 @@ impl SlackClient {
 
     pub fn http(&self) -> &fabro_http::HttpClient {
         &self.http
+    }
+
+    pub fn api_base(&self) -> &str {
+        &self.api_base
+    }
+
+    /// Check the bot token: `auth.test`.
+    pub async fn auth_test(&self) -> Result<SlackAuth, SlackApiError> {
+        let resp = self
+            .http
+            .post(format!("{}/auth.test", self.api_base))
+            .bearer_auth(&self.bot_token)
+            .send()
+            .await
+            .map_err(|e| SlackApiError::Http(e.to_string()))?;
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| SlackApiError::Http(e.to_string()))?;
+        parse_auth_test_response(&json)
+    }
+
+    /// The public and private channels the bot is a member of
+    /// (`users.conversations`), by name.
+    pub async fn member_channels(&self) -> Result<Vec<SlackChannel>, SlackApiError> {
+        let mut channels = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let resp = self
+                .http
+                .get(format!("{}/users.conversations", self.api_base))
+                .bearer_auth(&self.bot_token)
+                .query(&[
+                    ("types", "public_channel,private_channel"),
+                    ("exclude_archived", "true"),
+                    ("limit", "200"),
+                    ("cursor", cursor.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| SlackApiError::Http(e.to_string()))?;
+            let json: Value = resp
+                .json()
+                .await
+                .map_err(|e| SlackApiError::Http(e.to_string()))?;
+            let (page, next) = parse_conversations_response(&json)?;
+            channels.extend(page);
+            match next {
+                Some(next) if channels.len() < MAX_CHANNELS => cursor = next,
+                _ => break,
+            }
+        }
+        channels.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(channels)
     }
 
     pub async fn post_message(
@@ -128,6 +205,43 @@ pub fn parse_post_message_response(response: &Value) -> Result<PostedMessage, Sl
         channel_id: channel_id.to_string(),
         ts:         ts.to_string(),
     })
+}
+
+pub fn parse_auth_test_response(response: &Value) -> Result<SlackAuth, SlackApiError> {
+    check_ok(response)?;
+    let field = |name: &str| response[name].as_str().unwrap_or_default().to_string();
+    Ok(SlackAuth {
+        team_id: field("team_id"),
+        team:    field("team"),
+        user_id: field("user_id"),
+    })
+}
+
+/// One page of `users.conversations`, and the cursor of the next.
+pub fn parse_conversations_response(
+    response: &Value,
+) -> Result<(Vec<SlackChannel>, Option<String>), SlackApiError> {
+    check_ok(response)?;
+    let channels = response["channels"]
+        .as_array()
+        .map(|channels| {
+            channels
+                .iter()
+                .filter_map(|channel| {
+                    Some(SlackChannel {
+                        id:         channel["id"].as_str()?.to_string(),
+                        name:       channel["name"].as_str().unwrap_or_default().to_string(),
+                        is_private: channel["is_private"].as_bool().unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let next = response["response_metadata"]["next_cursor"]
+        .as_str()
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_string);
+    Ok((channels, next))
 }
 
 pub fn parse_wss_url(response: &Value) -> Result<String, SlackApiError> {
@@ -240,6 +354,42 @@ mod tests {
         });
         let err = parse_wss_url(&response).unwrap_err();
         assert!(err.to_string().contains("missing url"));
+    }
+
+    #[test]
+    fn parse_auth_test_reads_the_team_and_user() {
+        let response = serde_json::json!({
+            "ok": true, "team_id": "T1", "team": "Acme", "user_id": "U9"
+        });
+        let auth = parse_auth_test_response(&response).unwrap();
+        assert_eq!(auth.team, "Acme");
+        assert_eq!(auth.user_id, "U9");
+        let err = parse_auth_test_response(&serde_json::json!({
+            "ok": false, "error": "invalid_auth"
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("invalid_auth"));
+    }
+
+    #[test]
+    fn parse_conversations_reads_channels_and_the_next_cursor() {
+        let response = serde_json::json!({
+            "ok": true,
+            "channels": [
+                { "id": "C1", "name": "eng", "is_private": false },
+                { "id": "G2", "name": "ops", "is_private": true }
+            ],
+            "response_metadata": { "next_cursor": "dXNlcjpVMDYxTkZUVDI=" }
+        });
+        let (channels, next) = parse_conversations_response(&response).unwrap();
+        assert_eq!(channels.len(), 2);
+        assert!(channels[1].is_private);
+        assert_eq!(next.as_deref(), Some("dXNlcjpVMDYxTkZUVDI="));
+
+        let last = serde_json::json!({
+            "ok": true, "channels": [], "response_metadata": { "next_cursor": "" }
+        });
+        assert_eq!(parse_conversations_response(&last).unwrap().1, None);
     }
 
     #[test]

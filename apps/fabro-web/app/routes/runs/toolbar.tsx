@@ -14,6 +14,7 @@ import type { ToggleableColumn } from "../../components/runs-list/toggleable-col
 
 interface RunsToolbarProps {
   query: string;
+  projectFilter: string;
   repoFilter: string;
   workflowFilter: string;
   createdFilter: CreatedFilter;
@@ -21,9 +22,11 @@ interface RunsToolbarProps {
   includeArchived: boolean;
   view: ViewMode;
   hiddenColumns: Set<ToggleableColumn>;
+  allProjects: { id: string; name: string }[];
   allRepos: string[];
   allWorkflows: string[];
   onQueryChange: (value: string) => void;
+  onProjectFilterChange: (value: string) => void;
   onRepoFilterChange: (value: string) => void;
   onWorkflowFilterChange: (value: string) => void;
   onCreatedFilterChange: (value: CreatedFilter) => void;
@@ -35,6 +38,7 @@ interface RunsToolbarProps {
 
 export function RunsToolbar({
   query,
+  projectFilter,
   repoFilter,
   workflowFilter,
   createdFilter,
@@ -42,9 +46,11 @@ export function RunsToolbar({
   includeArchived,
   view,
   hiddenColumns,
+  allProjects,
   allRepos,
   allWorkflows,
   onQueryChange,
+  onProjectFilterChange,
   onRepoFilterChange,
   onWorkflowFilterChange,
   onCreatedFilterChange,
@@ -76,6 +82,18 @@ export function RunsToolbar({
         options={createdFilterOptions}
         onChange={onCreatedFilterChange}
       />
+      {allProjects.length > 0 || projectFilter !== "all" ? (
+        <FilterButton
+          label="Project"
+          value={projectFilter}
+          allValue="all"
+          options={[
+            { value: "all", label: "All projects" },
+            ...allProjects.map((project) => ({ value: project.id, label: project.name })),
+          ]}
+          onChange={onProjectFilterChange}
+        />
+      ) : null}
       <FilterButton
         label="Repo"
         value={repoFilter}
