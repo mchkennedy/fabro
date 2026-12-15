@@ -1,0 +1,624 @@
+# Team projects: implementation plan
+
+Status: revision 2. Revision 1 was reviewed externally (Gemini 4 Neon); the
+findings and what changed are in section 9.
+
+Branch: `team-projects`, cut from `project-init`.
+
+## 1. Goal
+
+A team registers a repository with the Fabro server as a **project**. From then
+on, anyone on the team can, from the web UI, Slack or their own coding agent:
+
+- see which projects are tracked,
+- open a project and see its runs and what needs a response,
+- start a brief, an exploration or any other workflow the project ships,
+- and manage the project's integrations.
+
+Web onboarding does as much of the integration setup as the platforms allow
+and gives exact instructions for the rest. Every integration surface (GitHub,
+Slack, MCP) explains, in the onboarding wizard and in project settings, how a
+person uses it.
+
+Today none of this exists. Runs are durable but the server has no project
+record, no workflow catalog, no way to start a named workflow with inputs from
+the web, and no action on GitHub events. Slack only answers gates.
+
+## 2. Scope
+
+In scope, in build order: the project record and Projects pages; the workflow
+catalog and launch with inputs; the attention list; GitHub triggers by webhook
+and by polling; Slack runtime configuration, commands and run threads; project
+settings and the onboarding wizard; MCP tools; public docs.
+
+Out of scope (later plans): gate assignees and roles, check runs and PR review
+write-back, sandbox CI, prototype fan-out with child runs, a comparison view,
+steering from Slack, budget caps, "open pull request" attention items, and the
+GitHub Actions relay from revision 1.
+
+## 3. Decisions
+
+### D1. A project is one GitHub repository
+
+New migration in `lib/foundation/fabro-db/migrations/`, following
+`2026071103_automations.sql` (TEXT slug id with a CHECK, 64-hex `revision`,
+optimistic concurrency):
+
+```sql
+CREATE TABLE projects (
+    id             TEXT PRIMARY KEY,   -- slug, default from the repository name
+    revision       TEXT NOT NULL,      -- content hash; ETag / If-Match
+    name           TEXT NOT NULL,
+    repository     TEXT NOT NULL UNIQUE, -- GitHub "owner/name", stored lowercase
+    default_branch TEXT NOT NULL,
+    environment_id TEXT NOT NULL,      -- a Docker or Daytona environment
+    settings_json  TEXT NOT NULL,      -- ProjectSettings, below
+    created_by     TEXT NOT NULL,      -- Principal as JSON
+    created_at_ms  INTEGER NOT NULL,
+    updated_at_ms  INTEGER NOT NULL
+);
+```
+
+`ProjectSettings` is a versioned struct with `#[serde(deny_unknown_fields)]`
+and defaults for every field:
+
+```text
+version: 1
+trigger_workflows: ["brief", "explore"]   # what GitHub and Slack may start
+github:
+  comment_commands: true
+  label_triggers: false
+  max_active_triggered_runs: 3
+slack:
+  channel_id: null          # Slack channel ID, e.g. "C0123"
+  channel_name: null        # display only
+  allow_start: true
+  notify: ["run.completed", "run.failed"]
+```
+
+A new crate `lib/components/fabro-project` holds the model, validation and
+`ProjectStore`, shaped like `fabro-automation/src/store.rs`. The store is built
+in `build_app_state` and exposed through an `AppState` accessor.
+
+`environment_id` is required and validated with the same rules as
+`resolve_automation_environment` (exists, enabled, Docker or Daytona).
+
+Deleting a project deletes its record and its rows in the tables below. It
+never deletes runs or touches the repository.
+
+### D2. Runs are linked by repository, at query time
+
+No column is added to `runs`. That table is written only by the Petri projector
+(`UPSERT_PETRI_RUN_SQL`), and a column set elsewhere would be lost when the
+projection is rebuilt.
+
+A run belongs to a project when its repository is the project's:
+`lower(runs.repository_name) = projects.repository` and the run summary's
+repository provider is GitHub. This covers runs from every entry point,
+including runs on a local folder whose origin is that repository, and runs
+created before the project was registered.
+
+- Add an expression index on `lower(repository_name)`.
+- `RunSummaryListQuery` and `push_filters` gain a `repository` filter that
+  applies both conditions.
+- `GET /runs` gains a `project` query parameter (a project id), resolved to
+  that filter in the handler. `GET /projects/{id}/runs` is the same list.
+
+### D3. The workflow catalog is read from the default branch
+
+`GET /projects/{id}/workflows` checks out the default branch head through a
+`GitRepoCache` configured with `GitIsolation` (as project setup does) and lists
+`.fabro/workflows/*/workflow.toml`, skipping directories whose name starts
+with `_`. For each workflow it returns:
+
+- `slug`: the directory name.
+- `description`: `[workflow] description`, else the graph's goal if it has no
+  template expression, else null.
+- `inputs`: one entry per input name, with `default` (from `[run.inputs]`,
+  null when absent) and `required` (true when the name is referenced as
+  `{{ inputs.<name> }}` in the graph or its prompt files and has no default).
+  Reuse the analysis that already produces the "undefined input" validation
+  warning; do not write a second template scanner.
+
+The result is cached by head commit and refreshed on demand
+(`?refresh=true`) and when a default-branch push is seen.
+
+The response carries `setup`: `ready`, or `not_set_up` when the branch has no
+`.fabro/workflows`.
+
+Workflow definitions stay in the repository. The server never stores an
+editable copy.
+
+### D4. Launch reuses the automation materializer
+
+`POST /projects/{id}/runs` with
+`{ workflow, inputs?, goal?, title?, branch? }`:
+
+1. Check `workflow` against the catalog (404 `workflow_not_found`) and that
+   every required input is present (422 `missing_input`).
+2. Resolve the project's environment as `resolve_automation_environment`
+   does.
+3. Materialize through the automation materializer. Generalize
+   `AutomationRunMaterializeInput` so the automation id becomes an opaque
+   label used only for the temp directory prefix.
+4. The **target** is the project repository at `branch` (default: the default
+   branch). The **workflow source** is always the project repository at the
+   default branch, even when `branch` is given, so a run never executes
+   workflow files from an unreviewed branch.
+5. Build the `RunIntent` with `args.inputs` and the labels
+   `fabro.project=<id>` and `fabro.trigger=<web|api|mcp|github|slack>`.
+6. `create_run_from_intent`, then `lifecycle::queue_run_start`. The run
+   starts; it does not wait as `Submitted`.
+
+Guard: `RequiredRunManagementActor`. The Git cache used here must have
+`GitIsolation`; the existing `automation_repo_cache` does not, so either give
+it isolation or use the project-setup cache.
+
+`POST /automations/{id}/runs` gains an optional body `{ inputs }` on the same
+path, so API-triggered automations can carry an issue or PR number.
+
+### D5. Attention is derived, not stored
+
+`GET /projects/{id}/attention` and `GET /attention` (all projects) return
+items derived from run summaries, with no call to GitHub:
+
+- `question`: status `Blocked` with a `current_question`.
+- `approval`: status `Pending` with reason `ApprovalRequired`.
+- `failed`: status `Failed`, completed in the last 7 days, `superseded_by`
+  is null, not archived.
+
+Each item has the run id, title, workflow, project id, kind, a one-line
+summary (the question text or failure reason) and a timestamp.
+
+`?mine=true` keeps items whose run `created_by` is a `Principal::User` equal
+to the caller. Runs created by Slack or GitHub triggers are never "mine".
+
+### D6. GitHub triggers
+
+**Router.** `lib/apps/fabro-server/src/github_triggers.rs` takes a normalized
+event and:
+
+1. Finds the project by repository. Events for untracked repositories are
+   ignored.
+2. Dedupes on the event key (the delivery id for webhooks, the comment or
+   event id for polling) in a `github_trigger_events` table:
+
+   ```sql
+   CREATE TABLE github_trigger_events (
+       event_key      TEXT PRIMARY KEY,
+       project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+       received_at_ms INTEGER NOT NULL,
+       event          TEXT NOT NULL,   -- e.g. "issue_comment"
+       outcome        TEXT NOT NULL,   -- started | ignored | refused
+       detail         TEXT             -- run id or reason
+   );
+   ```
+
+   Rows older than 7 days are pruned. The newest row per project is the "last
+   delivery" shown in the UI.
+3. Recognizes two triggers:
+   - `issue_comment` created, on an issue or pull request, whose body's first
+     line is `/fabro <workflow> [text]` (when `comment_commands` is on);
+   - `issues` labeled with `fabro:<workflow>` (when `label_triggers` is on).
+4. Refuses unless `<workflow>` is in the project's `trigger_workflows` and in
+   the catalog.
+5. Authorizes the sender: calls GitHub for the sender's permission on the
+   repository and requires `write`, `maintain` or `admin`.
+   `author_association` alone is not trusted. Events sent by bots are
+   ignored.
+6. Enforces `max_active_triggered_runs` (active runs with the label
+   `fabro.trigger=github` in the project).
+7. Launches through D4 with inputs `issue_number`, `issue_url`, `request` (the
+   text after the workflow name) and `trigger_user`. The issue body is not
+   passed; the workflow reads it in the sandbox as data.
+8. Writes one issue comment back: the run link, or why nothing started. A
+   refusal for lack of permission is not commented, to avoid giving outside
+   users a way to make the bot post.
+
+**Webhook delivery.** `/api/v1/webhooks/github` is always mounted, with
+`Arc<AppState>`, and reads `GITHUB_APP_WEBHOOK_SECRET` from the vault per
+request (404 when it is absent). After the signature check it normalizes
+`issue_comment`, `issues` and `push` and hands them to the router (`push` to
+the default branch only invalidates the catalog cache).
+
+**Polling delivery**, for a server with no public URL (for example one that is
+only on a tailnet). A poller task per project lists new issue comments
+(`GET /repos/{o}/{r}/issues/comments?since=…`) and, when `label_triggers` is
+on, issue events (`GET /repos/{o}/{r}/issues/events`), using the installation
+token and `If-None-Match` so unchanged polls cost no rate limit. Interval: 60
+seconds. The cursor is stored per project:
+
+```sql
+CREATE TABLE github_poll_cursors (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    stream     TEXT NOT NULL,          -- "comments" | "events"
+    etag       TEXT,
+    since      TEXT,                   -- RFC 3339
+    PRIMARY KEY (project_id, stream)
+);
+```
+
+A new project starts its cursor at creation time, so old comments never fire.
+
+**Delivery mode** is a server setting,
+`[server.integrations.github.webhooks] strategy`, which gains the value
+`"poll"`. `server_url` and `tailscale_funnel` behave as today. With no strategy
+set, the server polls when it has no HTTPS public URL and expects webhooks
+otherwise. The integration status (D9) reports the effective mode.
+
+**App event subscription.** Both App manifests
+(`lib/apps/fabro-server/src/install.rs` and
+`lib/apps/fabro-cli/src/commands/install.rs`) set
+`default_events: ["issue_comment", "issues", "push"]`, and set
+`hook_attributes.url` only when the canonical URL is HTTPS. An existing App's
+subscriptions cannot be changed through the API, so `AppInfo` also parses
+`events` from `GET /app`, and the UI shows which are missing with the App
+settings link and the boxes to tick. Polling needs no subscription.
+
+### D7. Slack
+
+**Runtime configuration.**
+
+- `fabro-slack`'s connection loop takes a `CancellationToken`.
+  `AppState` holds a Slack supervisor handle that can stop the running service
+  and start a new one. The startup path builds its first service through the
+  same supervisor.
+- Non-secret configuration moves to a single-row table read at startup and on
+  change. When the row is absent, `settings.toml` applies as today.
+
+  ```sql
+  CREATE TABLE integration_settings (
+      integration   TEXT PRIMARY KEY,  -- "slack"
+      settings_json TEXT NOT NULL,     -- { enabled, default_channel_id }
+      updated_at_ms INTEGER NOT NULL
+  );
+  ```
+
+- `PUT /system/integrations/slack` takes `{ bot_token?, app_token?,
+  default_channel_id?, enabled }`. It validates new tokens against Slack
+  (`auth.test` for the bot token, a Socket Mode connection open for the app
+  token), writes them to the vault under the existing names
+  (`FABRO_SLACK_BOT_TOKEN`, `FABRO_SLACK_APP_TOKEN`), writes the row and
+  restarts the service. Tokens are write-only: no endpoint returns them.
+- `GET /system/integrations/slack/channels` lists the channels the bot is a
+  member of (`users.conversations`), for the channel picker.
+- `GET /system/integrations/slack/manifest` returns a Slack app manifest:
+  Socket Mode on; interactivity on; bot scopes `chat:write`,
+  `app_mentions:read`, `channels:history`, `groups:history`, `channels:read`,
+  `groups:read`; bot events `app_mention`, `message.channels`,
+  `message.groups`. The UI offers it as a copyable block and as a "Create
+  Slack app" link to
+  `https://api.slack.com/apps?new_app=1&manifest_yaml=<encoded>`.
+- `docs/internal/server-secrets-strategy.md` says live rotation is
+  unsupported. Update its Rotation section: Slack tokens are the one
+  exception, rotated through this endpoint, which restarts only the Slack
+  service.
+
+**Per project** (`ProjectSettings.slack`).
+`POST /projects/{id}/integrations/slack/test` posts a test message to the
+project channel and reports `not_in_channel` distinctly.
+
+**Commands.** `dispatch.rs` currently drops top-level `app_mention` events;
+it now parses them. Messages from bots (`bot_id` set, or a `subtype`) are
+ignored. In a channel bound to a project:
+
+| message | effect |
+|---|---|
+| `@fabro help` | lists commands and the startable workflows |
+| `@fabro status` | active runs and the attention list |
+| `@fabro waiting` | attention items only |
+| `@fabro brief <text>` / `explore <text>` / `run <workflow> <text>` | launches through D4 with input `request`; the workflow must be in `trigger_workflows` |
+| `@fabro projects` | all projects; works in any channel the bot is in |
+
+Launch commands need `allow_start`. Any member of the bound channel can use
+them; the UI says so beside the toggle. The run's creator is the
+`Principal::Slack` user.
+
+**Run threads.**
+
+```sql
+CREATE TABLE slack_threads (
+    channel_id  TEXT NOT NULL,
+    thread_ts   TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    question_id TEXT,                  -- set for a gate question message
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, thread_ts, question_id)
+);
+```
+
+- A run started from Slack owns the thread under the starting message. Its
+  lifecycle notifications and gate questions post into that thread.
+- The in-memory question-to-thread map is replaced by this table, so freeform
+  replies survive a restart.
+- Gate questions for a project's other runs post to the project channel
+  instead of the server default channel. Runs with no project use the default
+  channel as today.
+
+### D8. Web UI
+
+All screens use the existing primitives and tokens: `Panel`, `Row`, `Badge`,
+`Dot`, `SettingsPageIntro` from `components/settings-panel.tsx`; `Stepper`,
+`StepPanel`, `CardPicker`, `Field`, `HelpDisclosure`, `RepositoryPicker` from
+`components/wizard/`; `EmptyState`, `ErrorState`, `LoadingState`;
+`CopyButton`, `ConfirmDialog`, button and input classes from
+`components/ui.tsx`; `useToast`. Reads are SWR hooks in `lib/queries.ts` with
+keys in `lib/query-keys.ts`; writes follow `settings-mcps-new.tsx`. No direct
+`useEffect` (`docs/internal/react-effects-policy.md`). No new component
+library and no new colors.
+
+Two existing pieces need small changes before reuse:
+
+- `Toggle` in `settings-panel.tsx` is display-only. For editable switches use
+  the interactive control the automation and environment forms already use;
+  if there is none, add one `Switch` in `components/ui.tsx` built on
+  Headless UI (already a dependency) with the same look as `Toggle`.
+- `RuntimeStatusLabel`, `IntegrationRow` and `IntegrationValue` are private
+  to `routes/settings-integrations.tsx`. Move them to
+  `components/integration-status.tsx` and import them from both places.
+
+Routes (added to `router.tsx`, with `router.test.tsx` updated):
+
+| route | screen |
+|---|---|
+| `projects` | List. One card per project: repository, active run count, attention count, integration status dots. Empty state leads to onboarding. |
+| `projects/new`, `projects/new/:step` | Onboarding wizard. |
+| `projects/:id` | Overview: attention panel, active runs, recent runs, launch buttons. |
+| `projects/:id/settings` | Project settings. |
+
+"Projects" becomes the first item in `layouts/navigation.ts`. The `/` redirect
+is unchanged. The Runs board gains a project filter beside the repository
+filter.
+
+**Launch dialog.** "New brief" and "New exploration" appear when the catalog
+has `brief` and `explore`; "Run workflow" lists the rest. The dialog renders a
+field per input, prefilled with its default and marked when required, and
+navigates to the new run.
+
+**Project settings.** One page of stacked panels, in the style of the settings
+routes:
+
+- **General**: name, default branch, environment.
+- **Workflows**: the catalog, a refresh action, the list of workflows GitHub
+  and Slack may start (`trigger_workflows`), and a link to the repository
+  setup wizard.
+- **GitHub**: App access to the repository, missing permissions, delivery
+  mode, event subscription (webhook modes only), last delivery, and the
+  trigger switches.
+- **Slack**: workspace connection state, channel picker, start and
+  notification switches, test message.
+- **Coding agents (MCP)**: connection commands and the tool list.
+- **Danger zone**: delete project, behind `ConfirmDialog`.
+
+Each integration panel has a "How to use this" `HelpDisclosure` whose text is
+filled with the project's own values: the exact comment to post, the label to
+add, the Slack message to send, the request to give a coding agent. The text
+lives in one module, `lib/integration-guides.ts`, used by both settings and the
+wizard, and covers:
+
+- GitHub: `/fabro brief <question>` and `/fabro explore <question>` on an
+  issue or pull request; who may use it; which workflows are allowed; where
+  the reply appears.
+- Slack: the commands in D7; that gates arrive as buttons and freeform
+  answers are thread replies; that a run started in Slack keeps its thread.
+- MCP: `fabro auth login --server <server URL>`, then
+  `fabro mcp init claude` (also `cursor`, `windsurf`); the project tools from
+  D10; example requests such as "list Fabro projects", "what is waiting on me
+  in <project>", "start a brief in <project> about …".
+
+Settings → Integrations stops being read-only for Slack: it gets the workspace
+connection panel, and a link to Projects for per-project settings.
+
+**Onboarding wizard.** State follows `lib/project-setup.ts` (a reducer kept in
+sessionStorage through `useSyncExternalStore`). Steps:
+
+1. **Repository.** `RepositoryPicker`, which lists the repositories the App
+   reaches. Below it, the same "install the App on another repository" link
+   and refresh that `repository-setup.tsx` has, since an uninstalled
+   repository cannot be listed.
+2. **Workflows and environment.** Shows the catalog and an environment
+   picker, preselecting the default environment. When the repository is
+   `not_set_up`: a link to the repository setup wizard, the note that setup
+   arrives as a pull request that must be merged, and a "Re-check" button.
+   The step can be submitted either way. Submitting creates the project.
+3. **GitHub.** The GitHub settings panel: delivery mode, what is missing,
+   trigger switches, a "Check" button.
+4. **Slack.** Skippable. If the workspace is not connected: the "Create Slack
+   app" link, where to find the two tokens (including that the app-level
+   token needs `connections:write`), and the token fields. Then: invite the
+   bot to a channel, pick the channel, send a test message.
+5. **Coding agents.** Skippable. The MCP panel.
+6. **Done.** Summary of what is connected and what was skipped, and a link to
+   the project.
+
+Steps 3 to 5 are the settings panels acting on the created project, and each
+saves when changed; the wizard says so. A person who leaves after step 2 has a
+working project and finishes in settings.
+
+### D9. One status endpoint drives the integration panels
+
+`GET /projects/{id}/integrations` returns everything the panels show, so the
+wizard and settings never infer state client-side:
+
+- `github`: `repository_access` (bool), `missing_permissions`,
+  `delivery_mode` (`webhook` | `funnel` | `poll`), `webhook_url`,
+  `subscribed_events`, `missing_events` (empty in `poll`), `last_delivery`
+  (time, event, outcome).
+- `slack`: workspace `status` (the existing enum), `team`, `channel_id`,
+  `channel_name`, `channel_reachable`.
+- `mcp`: `server_url`.
+
+### D10. MCP tools, for people only
+
+In `lib/components/fabro-tool`: `fabro_project_list`, `fabro_project_get`
+(with workflows and attention) and `fabro_project_run_create`. They need
+matching methods in `fabro-client`.
+
+`ToolSet::All` is shared by the human stdio server and by in-run agents. The
+project tools must not reach in-run agents: add a tool set for the human
+stdio server (`fabro mcp start` without `--run`) that is `All` plus the
+project tools, and leave the per-run endpoint on the existing sets.
+
+A coding agent passes either a project id or a repository slug it read from
+the local Git remote. The tools resolve a slug with
+`GET /projects?repository=owner/name`; path parameters always carry the id.
+
+`fabro_run_search` gains a `project` argument, passed to the server as the
+`project` query parameter.
+
+### D11. Workflows in the pack
+
+`lib/components/fabro-scaffold/packs/sdlc` gains:
+
+- `brief`: inputs `request` (required) and `issue_number` (default empty).
+  Investigates, then reports findings, assumptions and unknowns, ending in a
+  gate: "Known enough to build?" (build / explore / drop).
+- `explore`: same inputs. Writes an options brief, runs cheap spikes in its
+  own sandbox, writes the comparison to `docs/decisions/<slug>.md` in the
+  workspace, ending in a gate: pick / go again / drop.
+
+Both set `run.pull_request.enabled = false` and declare no
+`[run.integrations.github.permissions]`, so their agents get no write token.
+The platform still pushes the run branch at checkpoints; that is where the
+comparison file and spike code are kept. Nothing is merged. Both declare their
+inputs with defaults in `[run.inputs]` where they have one.
+
+## 4. API summary
+
+All under `/api/v1`, specified first in
+`docs/public/api-reference/fabro-api.yaml`, with demo-mode stubs. Path
+parameters use `{id}` so the conformance test resolves them.
+
+| method and path | guard |
+|---|---|
+| `GET /projects` (optional `repository`), `POST /projects` | user |
+| `GET, PUT, DELETE /projects/{id}` (If-Match) | user |
+| `GET /projects/{id}/workflows` | run management |
+| `GET, POST /projects/{id}/runs` | run management |
+| `GET /projects/{id}/attention`, `GET /attention` | run management |
+| `GET /projects/{id}/integrations` | user |
+| `POST /projects/{id}/integrations/slack/test` | user |
+| `PUT /system/integrations/slack` | user |
+| `GET /system/integrations/slack/manifest`, `.../slack/channels` | user |
+| `GET /runs` (adds `project`) | unchanged |
+| `POST /automations/{id}/runs` (adds optional body) | unchanged |
+
+Follow the API type ownership rules in `CLAUDE.md`: the project model lives in
+`fabro-project` and is reused in `fabro-api` through `with_replacement`, with
+a round-trip test.
+
+## 5. Phases
+
+Each phase ends with the checks in section 6 passing and one commit.
+
+| # | phase | contents |
+|---|---|---|
+| 1 | Project core | D1, D2. Web: nav item, list, overview with runs, a minimal create form (replaced in phase 9). |
+| 2 | Catalog and launch | D3, D4, D11. Web: workflows panel, launch dialog. |
+| 3 | Attention | D5. Web: attention panel on the overview, counts on the list. |
+| 4 | GitHub triggers by webhook | D6 router, dedupe table, authorization, write-back, always-mounted route, manifest events, `AppInfo.events`. |
+| 5 | GitHub polling | D6 poller, cursors, the `poll` strategy and its default. |
+| 6 | Slack runtime configuration | D7 supervisor, cancellation, settings row, `PUT`, manifest, channels, per-project test, strategy doc update. |
+| 7 | Slack commands and threads | D7 commands, `slack_threads`, project channel routing. |
+| 8 | Status and project settings | D9, the settings page, shared integration components, usage guides, Settings → Integrations. |
+| 9 | Onboarding wizard | D8 wizard, replacing the phase 1 create form. |
+| 10 | MCP tools | D10. |
+| 11 | Docs | `docs/public`: a Projects page, updates to the GitHub, Slack and MCP pages, a changelog entry. |
+
+## 6. Verification
+
+Per phase:
+
+- `cargo build --workspace`
+- `cargo nextest run -p <touched crates>`, and `-p fabro-server` whenever the
+  OpenAPI spec changes
+- `cargo +nightly-2026-04-14 fmt --check --all` and
+  `cargo +nightly-2026-04-14 clippy --workspace --all-targets -- -D warnings`
+- `cd lib/packages/fabro-api-client && bun run generate` after spec changes
+- `cd apps/fabro-web && bun run typecheck && bun test`
+
+Tests to write, following `docs/internal/testing-strategy.md`:
+
+- Store: create, conflict on duplicate repository (any letter case), stale
+  revision, delete cascades.
+- Run linkage: a mixed-case `repository_name` matches; a non-GitHub provider
+  with the same name does not.
+- Catalog: inputs with and without defaults; `_shared` is skipped; a branch
+  with no workflows reports `not_set_up`.
+- Launch: inputs reach the run; unknown workflow and missing input are
+  refused; with `branch` set, the workflow still comes from the default
+  branch; the run is queued to start.
+- Triggers: bad signature, missing secret, duplicate event, sender without
+  write access, bot sender, untracked repository, workflow outside
+  `trigger_workflows`, cap reached.
+- Polling: an unchanged poll sends `If-None-Match`; a comment is delivered
+  once across restarts; comments older than the project are skipped.
+- Slack: command parsing, unbound channel, bot messages ignored,
+  `allow_start` off, thread rows survive a service restart, no endpoint
+  returns a token.
+- MCP: project tools are absent from the per-run endpoint's tool list.
+- Web: render tests for the list, overview, settings panels and wizard steps,
+  in the style of `settings-integrations.test.tsx`.
+
+## 7. Risks
+
+- **Untrusted text.** Issue and comment text reaches agents. Mitigations: the
+  `trigger_workflows` allowlist, sender authorization, the body is read in
+  the sandbox rather than interpolated, `brief` and `explore` get no write
+  token, the active-run cap.
+- **Slack runtime restart** touches startup-only code. The startup path must
+  keep working when the settings row was never written.
+- **Polling cost and delay.** Conditional requests keep it inside the rate
+  limit; a command can take up to a minute to be seen. The UI says so.
+- **Catalog checkout cost.** Cached by head commit.
+
+## 8. Implementation notes
+
+- Read the strategy docs named in `CLAUDE.md` before touching their areas
+  (logging, error handling, testing, server secrets, React effects).
+- Where this plan names a function or file, confirm it in the code first. If
+  the code contradicts the plan, follow the code, keep the decision's intent,
+  and record the departure in a "Departures" section at the end of this file.
+- Keep test helpers behind `test-support`, as `CLAUDE.md` requires.
+
+## 9. External review (revision 1)
+
+Reviewed by Gemini 4 Neon. Its code claims were checked before being adopted.
+
+Adopted:
+
+- **Run linkage.** Revision 1 added `runs.project_id`, set at creation and
+  backfilled. The projector owns that table, so the column would be lost on
+  rebuild, and `repository_name` keeps its letter case and has no host. D2 now
+  matches at query time.
+- **Catalog inputs.** `[run.inputs]` holds only defaults; required inputs
+  exist only as template references. D3 reads both, and prefers
+  `[workflow] description`.
+- **Launch.** The materializer's intent has empty arguments, needs an
+  environment, and leaves the run unstarted; its cache has no isolation. D4
+  now covers each, and pins the workflow source to the default branch.
+- **Trigger allowlist.** Any workflow could be started from an issue or from
+  Slack, including ones that write. `trigger_workflows` now limits both.
+- **Webhook route** was mounted only when the secret existed at startup and
+  had no application state. It is now always mounted.
+- **Two manifests**, and `hook_attributes.url` only for HTTPS.
+- **Slack.** The service was not restartable, non-secret settings would not
+  survive a restart, the manifest lacked interactivity and the read scopes,
+  top-level mentions were dropped, and bot messages could loop. D7 covers
+  each, and the secrets strategy document is updated.
+- **MCP.** Project tools would have reached in-run agents through
+  `ToolSet::All`. D10 limits them to the human server.
+- **Relay cut; polling added.** The GitHub Actions relay put a secret in the
+  repository and widened the webhook endpoint. Polling needs no public
+  endpoint and no secret in GitHub.
+- **"Open pull request" attention items cut**: the state is not stored and
+  would need a GitHub call per item.
+- **Phases 5 and 6 split**, the environment made required, the setup pull
+  request state shown in the wizard, and the interactive switch and shared
+  status components called out.
+
+Not adopted:
+
+- **Defaulting `allow_start` to off.** It stays on, because Slack can start
+  only `trigger_workflows`, which hold no write token, and the UI states who
+  can use it.
