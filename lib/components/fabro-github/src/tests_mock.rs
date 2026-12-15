@@ -17,6 +17,7 @@ pub(crate) struct MockRoute {
     response_body:    String,
     assert_header:    Option<(String, MockHeaderCheck)>,
     assert_body_json: Option<serde_json::Value>,
+    response_etag:    Option<String>,
 }
 
 pub(crate) enum MockHeaderCheck {
@@ -44,6 +45,7 @@ impl MockHttpClient {
             response_body: body.to_string(),
             assert_header: None,
             assert_body_json: None,
+            response_etag: None,
         });
         self
     }
@@ -57,6 +59,11 @@ impl MockHttpClient {
     pub(crate) fn with_req_body(mut self, json_str: &str) -> Self {
         self.routes.last_mut().unwrap().assert_body_json =
             Some(serde_json::from_str(json_str).unwrap());
+        self
+    }
+
+    pub(crate) fn with_resp_etag(mut self, etag: &str) -> Self {
+        self.routes.last_mut().unwrap().response_etag = Some(etag.to_string());
         self
     }
 
@@ -89,7 +96,8 @@ impl HttpClient for MockHttpClient {
                     let actual = body.expect("Expected request body");
                     assert_eq!(actual, expected_body, "Request body mismatch for {url}");
                 }
-                return Ok(HttpResponse::new(route.status, route.response_body.clone()));
+                return Ok(HttpResponse::new(route.status, route.response_body.clone())
+                    .with_etag(route.response_etag.clone()));
             }
         }
         panic!(

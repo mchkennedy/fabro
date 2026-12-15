@@ -66,6 +66,8 @@ pub enum ProjectStoreError {
     StoredEventTimestamp { value: i64 },
     #[error("stored trigger event has an invalid outcome {value:?}")]
     StoredOutcome { value: String },
+    #[error("stored poll cursor has an invalid time {value:?}")]
+    StoredCursor { value: String },
     #[error("failed to serialize project")]
     Serialize {
         #[source]

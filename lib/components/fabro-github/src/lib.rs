@@ -369,11 +369,29 @@ pub enum HttpMethod {
 pub struct HttpResponse {
     pub status: u16,
     body:       String,
+    etag:       Option<String>,
 }
 
 impl HttpResponse {
     pub fn new(status: u16, body: String) -> Self {
-        Self { status, body }
+        Self {
+            status,
+            body,
+            etag: None,
+        }
+    }
+
+    /// The same response, carrying the `ETag` header GitHub sent.
+    #[must_use]
+    pub fn with_etag(mut self, etag: Option<String>) -> Self {
+        self.etag = etag;
+        self
+    }
+
+    /// The response's `ETag` header, for a conditional `If-None-Match`
+    /// request later.
+    pub fn etag(&self) -> Option<&str> {
+        self.etag.as_deref()
     }
 
     pub fn json<T: for<'de> Deserialize<'de>>(&self) -> anyhow::Result<T> {
@@ -421,8 +439,13 @@ impl HttpClient for fabro_http::HttpClient {
         }
         let resp = builder.send().await.map_err(anyhow::Error::new)?;
         let status = resp.status().as_u16();
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let text = resp.text().await.map_err(anyhow::Error::new)?;
-        Ok(HttpResponse::new(status, text))
+        Ok(HttpResponse::new(status, text).with_etag(etag))
     }
 }
 

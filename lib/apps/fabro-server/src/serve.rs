@@ -36,7 +36,8 @@ use crate::interp::process_env_var;
 use crate::server::{
     self, AppState, AppStateConfig, ResolvedAppStateSettings, RouterOptions, build_app_state,
     build_router_with_options, reconcile_incomplete_runs_on_startup, shutdown_active_workers,
-    spawn_automation_scheduler, spawn_pull_request_creation_supervisor, spawn_scheduler,
+    spawn_automation_scheduler, spawn_github_poller, spawn_pull_request_creation_supervisor,
+    spawn_scheduler,
 };
 use crate::server_secrets::{ServerSecrets, process_env_snapshot};
 use crate::startup::{resolve_startup, validate_startup_configuration};
@@ -310,6 +311,10 @@ async fn start_webhook_strategy(
     let Some(strategy) = github.webhooks.as_ref().and_then(|w| w.strategy) else {
         return Ok(None);
     };
+    if strategy == WebhookStrategy::Poll {
+        // The GitHub poller reads the setting on every pass.
+        return Ok(None);
+    }
 
     let (app_id, private_key_pem) =
         match resolve_webhook_preconditions(github, state, webhook_secret_present).await {
@@ -368,6 +373,7 @@ async fn start_webhook_strategy(
             }
             Ok(None)
         }
+        WebhookStrategy::Poll => Ok(None),
     }
 }
 
@@ -763,6 +769,7 @@ where
         .context("catching Petri projections up at startup")?;
     spawn_scheduler(Arc::clone(&state));
     spawn_automation_scheduler(Arc::clone(&state));
+    spawn_github_poller(Arc::clone(&state));
     let pull_request_creation_supervisor =
         spawn_pull_request_creation_supervisor(Arc::clone(&state));
     let router = build_router_with_options(Arc::clone(&state), &auth_mode, RouterOptions {

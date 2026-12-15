@@ -5,6 +5,7 @@
 mod error;
 mod id;
 mod model;
+mod poll_cursors;
 mod store;
 mod trigger_events;
 
@@ -15,6 +16,7 @@ pub use model::{
     ProjectDraft, ProjectNotifyEvent, ProjectReplace, ProjectSettings, SlackProjectSettings,
     canonical_repository, default_project_id, is_valid_workflow_slug,
 };
+pub use poll_cursors::{PollCursor, PollCursorStore, PollStream};
 pub use store::ProjectStore;
 pub use trigger_events::{
     TRIGGER_EVENT_RETENTION_DAYS, TriggerEvent, TriggerEventStore, TriggerOutcome,

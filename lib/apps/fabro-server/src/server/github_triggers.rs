@@ -2,7 +2,8 @@
 //! on an issue or pull request, or a `fabro:<workflow>` label on an issue,
 //! starts a workflow on the project that tracks the repository.
 //!
-//! Webhook deliveries (and, later, polled comments) are normalized into a
+//! Webhook deliveries and polled comments and events (`github_poller`) are
+//! normalized into a
 //! [`TriggerEvent`] and handed to [`handle`], which dedupes, authorizes the
 //! sender, checks the project's allowlist, catalog and run cap, starts the run
 //! through the project launch path, and answers on the issue.
@@ -172,14 +173,14 @@ pub(crate) trait TriggerHost: Send + Sync {
 }
 
 /// The host over the server's GitHub credentials.
-struct ServerTriggerHost {
+pub(super) struct ServerTriggerHost {
     credentials: fabro_github::GitHubCredentials,
     base_url:    String,
     http_client: Option<fabro_http::HttpClient>,
 }
 
 impl ServerTriggerHost {
-    fn context(&self) -> fabro_github::GitHubContext<'_> {
+    pub(super) fn context(&self) -> fabro_github::GitHubContext<'_> {
         match &self.http_client {
             Some(client) => fabro_github::GitHubContext::with_http_client(
                 &self.credentials,
@@ -191,7 +192,7 @@ impl ServerTriggerHost {
     }
 }
 
-fn split(repository: &str) -> anyhow::Result<(&str, &str)> {
+pub(super) fn split(repository: &str) -> anyhow::Result<(&str, &str)> {
     repository
         .split_once('/')
         .ok_or_else(|| anyhow::anyhow!("repository is not owner/name"))
@@ -221,6 +222,15 @@ async fn trigger_host(state: &AppState) -> anyhow::Result<Option<Arc<dyn Trigger
     {
         return Ok(Some(host));
     }
+    Ok(server_trigger_host(state)
+        .await?
+        .map(|host| Arc::new(host) as Arc<dyn TriggerHost>))
+}
+
+/// A host over the server's GitHub credentials; `None` without any.
+pub(super) async fn server_trigger_host(
+    state: &AppState,
+) -> anyhow::Result<Option<ServerTriggerHost>> {
     let settings = state.server_settings();
     let Some(credentials) = state
         .github_credentials(&settings.server.integrations.github)
@@ -228,11 +238,11 @@ async fn trigger_host(state: &AppState) -> anyhow::Result<Option<Arc<dyn Trigger
     else {
         return Ok(None);
     };
-    Ok(Some(Arc::new(ServerTriggerHost {
+    Ok(Some(ServerTriggerHost {
         credentials,
         base_url: state.github_api_base_url.clone(),
         http_client: state.http_client().ok(),
-    })))
+    }))
 }
 
 /// How a trigger ended, as stored on its event row.
@@ -559,7 +569,7 @@ async fn error_detail(response: Response) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -648,7 +658,7 @@ mod tests {
         );
     }
 
-    mod routed {
+    pub(in crate::server) mod routed {
         use std::collections::HashMap;
         use std::sync::Mutex;
 
@@ -678,9 +688,9 @@ mod tests {
         }"#;
 
         #[derive(Default)]
-        struct FakeHost {
-            permissions: HashMap<String, String>,
-            comments:    Mutex<Vec<(String, u64, String)>>,
+        pub(in crate::server) struct FakeHost {
+            pub(in crate::server) permissions: HashMap<String, String>,
+            pub(in crate::server) comments:    Mutex<Vec<(String, u64, String)>>,
         }
 
         #[async_trait]
@@ -708,19 +718,19 @@ mod tests {
             }
         }
 
-        struct Fixture {
-            state:        Arc<AppState>,
-            host:         Arc<FakeHost>,
-            materializer: TestAutomationRunMaterializer,
-            _dir:         tempfile::TempDir,
+        pub(in crate::server) struct Fixture {
+            pub(in crate::server) state: Arc<AppState>,
+            pub(in crate::server) host: Arc<FakeHost>,
+            pub(in crate::server) materializer: TestAutomationRunMaterializer,
+            _dir: tempfile::TempDir,
         }
 
         impl Fixture {
-            fn comments(&self) -> Vec<(String, u64, String)> {
+            pub(in crate::server) fn comments(&self) -> Vec<(String, u64, String)> {
                 self.host.comments.lock().unwrap().clone()
             }
 
-            async fn set_github(
+            pub(in crate::server) async fn set_github(
                 &self,
                 change: impl FnOnce(&mut fabro_project::GithubProjectSettings),
             ) {
@@ -751,7 +761,7 @@ mod tests {
             }
         }
 
-        async fn fixture() -> Fixture {
+        pub(in crate::server) async fn fixture() -> Fixture {
             let dir = tempfile::tempdir().unwrap();
             let upstream = empty_upstream(dir.path());
             let head = push_commit(

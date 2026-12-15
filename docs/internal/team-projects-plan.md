@@ -682,6 +682,26 @@ Not adopted:
   path, against a fake GitHub host; the cascade test is in `fabro-project`.
   Not verified against GitHub itself: that a manifest with events and no
   hook URL is accepted.
+- **Phase 5, GitHub polling.** `WebhookStrategy` gains `poll` (types,
+  OpenAPI, TS client; `serve.rs` starts no webhook setup for it), and
+  `github_poller::delivery_mode` gives the effective mode: the configured
+  strategy, or with none set, webhooks when the server's public origin is
+  HTTPS and polling otherwise. New `github_poll_cursors` table (migration
+  `2026121503`, `PollCursorStore` in `fabro-project`, deleted with the
+  project). `fabro_github::issues` lists comments
+  (`?sort=updated&direction=asc&since=`) and issue events with
+  `If-None-Match`, reads `304` as "not modified", and `HttpResponse` now keeps
+  the `ETag` header. `fabro-server/src/server/github_poller.rs` runs every 60
+  seconds while the effective mode is `poll`: per project, comments when
+  `comment_commands` is on and label events when `label_triggers` is on,
+  from the stored cursor (the project's creation time at first), skipping
+  anything created before the project, keys `comment:<id>` and
+  `event:<id>`, into the same trigger router. Tests: the `If-None-Match`
+  request and `304` against the mock HTTP client; the stored `ETag` sent on
+  the next poll; a comment delivered once across two passes over a stored
+  cursor; comments older than the project skipped; label events only with
+  `label_triggers`; the delivery-mode default; `poll` resolves without
+  `server.api.url`. Not verified against GitHub itself.
 
 ## Departures
 
@@ -744,3 +764,19 @@ Not adopted:
   `started`, `ignored` or `refused`; the table's `outcome` check allows the
   four values. Comments that are not commands are recorded as `ignored`, so
   "last delivery" shows that deliveries arrive.
+- **One poller task.** The plan says a poller task per project; one task
+  polls every project in turn each minute, which needs no start and stop
+  as projects come and go and reads the delivery mode afresh on each pass,
+  so a settings change takes effect without a restart.
+- **Polled events act as a webhook principal.** A polled trigger's actor is
+  `Principal::Webhook` with the event key as its delivery id, rather than a
+  new principal kind, since the run is started by the same GitHub event a
+  webhook would carry.
+- **Issue lookup for polled commands.** The comments list does not carry
+  the issue's title or link, so the poller fetches the issue for a comment
+  that is a `/fabro` command (and only then).
+- **One page per poll.** Each poll reads up to 100 comments and 100 issue
+  events. Comments resume from the newest update seen, so a burst of more
+  than 100 is read over the following minutes; issue events cannot be
+  filtered by time, so more than 100 issue events in one minute can drop
+  labels.

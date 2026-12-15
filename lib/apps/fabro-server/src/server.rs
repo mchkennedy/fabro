@@ -65,7 +65,7 @@ use fabro_petri::controls::{RunControls, SteerError};
 use fabro_petri::projector::Projector;
 use fabro_petri::providers::SandboxProviderConfig;
 use fabro_petri::prune::{self, PruneError, PruneRequest};
-use fabro_project::{ProjectStore, TriggerEventStore};
+use fabro_project::{PollCursorStore, ProjectStore, TriggerEventStore};
 use fabro_redact::redact_jsonl_line;
 use fabro_slack::client::{PostedMessage as SlackPostedMessage, SlackClient};
 use fabro_slack::config::{
@@ -168,6 +168,7 @@ use crate::{
 };
 
 mod automation_scheduler;
+pub(crate) mod github_poller;
 pub(crate) mod github_triggers;
 mod handler;
 pub(crate) mod petri_runs;
@@ -178,6 +179,7 @@ mod session_runtime;
 pub(crate) mod stream_follower;
 
 pub(crate) use automation_scheduler::spawn_automation_scheduler;
+pub(crate) use github_poller::spawn_github_poller;
 pub(crate) use handler::graph::render_graph_bytes;
 #[cfg(test)]
 pub(in crate::server) use handler::graph::{
@@ -1136,6 +1138,9 @@ pub struct AppState {
     /// The GitHub calls of project triggers, replaced in tests.
     #[cfg(test)]
     pub(crate) github_trigger_host: std::sync::Mutex<Option<Arc<dyn github_triggers::TriggerHost>>>,
+    /// The GitHub calls of the poller, replaced in tests.
+    #[cfg(test)]
+    pub(crate) github_poll_host: std::sync::Mutex<Option<Arc<dyn github_poller::PollHost>>>,
     /// Analysis jobs and the clone cache of web project setup.
     pub(crate) project_setup: Arc<ProjectSetup>,
     #[cfg(any(test, feature = "test-support"))]
@@ -1205,6 +1210,7 @@ pub(crate) struct AppStores {
     pub(crate) automations:     Arc<AutomationStore>,
     pub(crate) projects:        Arc<ProjectStore>,
     pub(crate) trigger_events:  Arc<TriggerEventStore>,
+    pub(crate) poll_cursors:    Arc<PollCursorStore>,
     pub(crate) environments:    Arc<EnvironmentStore>,
     pub(crate) mcp_servers:     Arc<McpServerStore>,
     pub(crate) vault:           Arc<SecretStore>,
@@ -1278,6 +1284,10 @@ impl AppState {
 
     pub(crate) fn trigger_event_store(&self) -> &TriggerEventStore {
         &self.stores.trigger_events
+    }
+
+    pub(crate) fn poll_cursor_store(&self) -> &PollCursorStore {
+        &self.stores.poll_cursors
     }
 
     pub(crate) fn environment_store(&self) -> &EnvironmentStore {
@@ -2637,6 +2647,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let automation_store = Arc::new(AutomationStore::new(db_pool.clone()));
     let project_store = Arc::new(ProjectStore::new(db_pool.clone()));
     let trigger_event_store = Arc::new(TriggerEventStore::new(db_pool.clone()));
+    let poll_cursor_store = Arc::new(PollCursorStore::new(db_pool.clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
         .server
@@ -2793,6 +2804,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             automations: automation_store,
             projects: project_store,
             trigger_events: trigger_event_store,
+            poll_cursors: poll_cursor_store,
             environments: environment_store,
             mcp_servers: mcp_server_store,
             vault: secret_store,
@@ -2805,6 +2817,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         project_catalogs: ProjectCatalogCache::default(),
         #[cfg(test)]
         github_trigger_host: std::sync::Mutex::new(None),
+        #[cfg(test)]
+        github_poll_host: std::sync::Mutex::new(None),
         project_setup,
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override,

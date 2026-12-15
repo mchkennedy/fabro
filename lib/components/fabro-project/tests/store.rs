@@ -6,8 +6,9 @@
 use chrono::{TimeZone as _, Utc};
 use fabro_db::Database;
 use fabro_project::{
-    ProjectDraft, ProjectId, ProjectReplace, ProjectRevision, ProjectSettings, ProjectStore,
-    ProjectStoreError, TriggerEventStore, TriggerOutcome,
+    PollCursor, PollCursorStore, PollStream, ProjectDraft, ProjectId, ProjectReplace,
+    ProjectRevision, ProjectSettings, ProjectStore, ProjectStoreError, TriggerEventStore,
+    TriggerOutcome,
 };
 use fabro_types::{Principal, SystemActorKind};
 
@@ -215,4 +216,61 @@ async fn deleting_a_project_deletes_its_trigger_events() {
     store.delete(&project.id, &project.revision).await.unwrap();
 
     assert!(events.get("delivery-1").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_poll_cursor_is_kept_per_stream_and_deleted_with_its_project() {
+    let (_dir, database, store) = test_store().await;
+    let project = store
+        .create(draft("acme/app"), creator(), now())
+        .await
+        .unwrap();
+    let cursors = PollCursorStore::new(database.clone_pool());
+    assert!(
+        cursors
+            .get(&project.id, PollStream::Comments)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let cursor = PollCursor {
+        etag:  Some("W/\"abc\"".to_string()),
+        since: Some(now()),
+    };
+    cursors
+        .put(&project.id, PollStream::Comments, &cursor)
+        .await
+        .unwrap();
+    let moved = PollCursor {
+        etag:  None,
+        since: Some(now() + chrono::Duration::minutes(1)),
+    };
+    cursors
+        .put(&project.id, PollStream::Comments, &moved)
+        .await
+        .unwrap();
+    assert_eq!(
+        cursors
+            .get(&project.id, PollStream::Comments)
+            .await
+            .unwrap(),
+        Some(moved)
+    );
+    assert!(
+        cursors
+            .get(&project.id, PollStream::Events)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    store.delete(&project.id, &project.revision).await.unwrap();
+    assert!(
+        cursors
+            .get(&project.id, PollStream::Comments)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

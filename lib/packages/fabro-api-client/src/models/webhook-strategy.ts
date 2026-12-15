@@ -14,10 +14,14 @@
 
 
 
+/**
+ * How GitHub events reach the server. `poll` lists issue comments and events on a timer instead of receiving webhooks, for a server with no public URL. Unset polls when the server\'s public URL is not HTTPS.
+ */
 
 export const WebhookStrategy = {
     TAILSCALE_FUNNEL: 'tailscale_funnel',
-    SERVER_URL: 'server_url'
+    SERVER_URL: 'server_url',
+    POLL: 'poll'
 } as const;
 
 export type WebhookStrategy = typeof WebhookStrategy[keyof typeof WebhookStrategy];
