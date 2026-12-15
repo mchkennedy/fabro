@@ -1,0 +1,44 @@
+// Writes an options brief for a request, runs cheap spikes in this run's own
+// sandbox, and writes the comparison to docs/decisions/<slug>.md.
+//   fabro run explore -I request="<the question>"
+digraph Explore {
+    graph [goal="Compare the options for the request and write up the decision", rankdir=LR, max_node_visits=12]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    options [label="Write the options",
+        prompt="Write an options brief for the request below.
+
+Request:
+{{ inputs.request }}
+
+GitHub issue it came from, if any: {{ inputs.issue_number }}
+
+Read AGENTS.md, CONTRIBUTING.md and README.md if they exist, and the code the request touches. Then list two to four options that could meet the request. For each option give: how it would work in this repository, what it costs, its risks, and the one question a small spike could answer about it. Do not change any file yet."]
+
+    spikes [label="Run spikes",
+        prompt="For each option in the options brief, run the smallest experiment that answers its open question: a prototype, a benchmark, a script, or a read of a dependency's source. Keep each spike's code under spikes/<option>/ and keep it small; it will not be merged. Do not change any other file. Record what each spike showed, with the commands you ran and their output."]
+
+    compare [label="Write the comparison",
+        prompt="Choose a short slug for this decision, using lowercase letters, digits and dashes. Write docs/decisions/<slug>.md with these sections: Question, Options (one paragraph each), What the spikes showed, Comparison (a table of the options against cost, risk and fit), Recommendation, and Open questions. Cite the spike code and its output. Change no file outside docs/decisions/ and spikes/."]
+
+    written [label="Comparison written?", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="ls docs/decisions/*.md >/dev/null 2>&1 || { echo 'no comparison was written under docs/decisions/' >&2; exit 1; }"]
+
+    gate [shape=hexagon, label="Review the comparison under docs/decisions/. Pick an option, go again, drop it, or type what to look at."]
+    again [label="Go again", fidelity="summary:high", max_visits=3,
+        prompt="The reviewer wants another round. Their direction, if they typed one, is the latest human answer in the context (key human.gate.text). Revise the options brief to follow it: drop options that are ruled out and add any they asked about."]
+
+    pick [label="Picked", shape=diamond]
+    drop [label="Dropped", shape=diamond]
+
+    start -> options -> spikes -> compare -> written -> gate
+    gate -> pick  [label="[P] Pick"]
+    gate -> again [label="[G] Go again"]
+    gate -> drop  [label="[D] Drop"]
+    gate -> again [freeform=true]
+    again -> spikes
+    pick -> exit
+    drop -> exit
+}

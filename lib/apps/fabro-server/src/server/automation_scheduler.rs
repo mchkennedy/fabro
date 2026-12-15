@@ -8,7 +8,7 @@ use croner::errors::CronError;
 use fabro_automation::{
     Automation, AutomationId, AutomationRevision, AutomationTriggerId, parse_schedule_expression,
 };
-use fabro_types::{AutomationRef, Principal, RunId, SystemActorKind};
+use fabro_types::{AutomationRef, Principal, RunId, RunIntentArgs, SystemActorKind};
 use fabro_util::error as error_util;
 use tokio::time::sleep;
 use tracing::{Instrument, error, info, info_span, warn};
@@ -261,7 +261,7 @@ async fn fire_scheduled_automation_run(
     };
     let materialized = match state
         .materialize_automation_run(AutomationRunMaterializeInput {
-            automation_id: automation_id.clone(),
+            label: format!("automation-{automation_id}"),
             target,
             workflow_source: automation.workflow_source,
             workflow: automation.workflow,
@@ -297,7 +297,7 @@ async fn fire_scheduled_automation_run(
     let response = Box::pin(handler::runs::create_run_from_intent(
         Arc::clone(&state),
         handler::runs::CreateRunFromIntentRequest {
-            intent:          materialized.into_run_intent(environment_id),
+            intent:          materialized.into_run_intent(environment_id, RunIntentArgs::default()),
             explicit_run_id: Some(run_id),
             actor:           actor.clone(),
             headers:         HeaderMap::new(),

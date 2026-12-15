@@ -1,6 +1,6 @@
 use std::str::FromStr as _;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use fabro_db::DbPool;
 use fabro_types::Principal;
 use sqlx::sqlite::SqliteRow;
@@ -81,6 +81,8 @@ impl ProjectStore {
         created_by: Principal,
         now: DateTime<Utc>,
     ) -> Result<Project, ProjectStoreError> {
+        // Stored to the millisecond, so returned the same way.
+        let now = now.trunc_subsecs(3);
         let validated = ValidatedProject::from_draft(draft)?;
         let revision = validated.revision()?;
         let project = Project {
@@ -145,6 +147,7 @@ impl ProjectStore {
         replace: ProjectReplace,
         now: DateTime<Utc>,
     ) -> Result<Project, ProjectStoreError> {
+        let now = now.trunc_subsecs(3);
         let mut transaction = self.pool.begin().await?;
         let Some(current) = load_in(&mut transaction, id).await? else {
             return Err(ProjectStoreError::NotFound { id: id.clone() });

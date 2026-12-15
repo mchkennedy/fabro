@@ -8,6 +8,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{TimeZone as _, Utc};
+use fabro_api::types::{
+    CreateProjectRunRequest, ProjectWorkflow, ProjectWorkflowCatalog, ProjectWorkflowInput,
+    ProjectWorkflowSetup,
+};
 use fabro_project::{
     Project, ProjectDraft, ProjectId, ProjectReplace, ProjectRevision, ProjectSettings,
 };
@@ -154,4 +158,91 @@ pub(crate) async fn list_project_runs(
         })
         .collect();
     Ok(paginated_response(data, &pagination))
+}
+
+fn input(name: &str, default: serde_json::Value, required: bool) -> ProjectWorkflowInput {
+    ProjectWorkflowInput {
+        name: name.to_string(),
+        default,
+        required,
+    }
+}
+
+fn demo_catalog(project: &Project) -> ProjectWorkflowCatalog {
+    let request_inputs = || {
+        vec![
+            input("issue_number", json!(""), false),
+            input("request", serde_json::Value::Null, true),
+        ]
+    };
+    ProjectWorkflowCatalog {
+        setup:     ProjectWorkflowSetup::Ready,
+        branch:    project.default_branch.clone(),
+        commit:    "4f1c2a9e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39".to_string(),
+        workflows: vec![
+            ProjectWorkflow {
+                slug:        "brief".to_string(),
+                description: Some(
+                    "Investigate a request and report findings, assumptions and unknowns"
+                        .to_string(),
+                ),
+                inputs:      request_inputs(),
+            },
+            ProjectWorkflow {
+                slug:        "explore".to_string(),
+                description: Some(
+                    "Compare options with cheap spikes and write up the decision".to_string(),
+                ),
+                inputs:      request_inputs(),
+            },
+            ProjectWorkflow {
+                slug:        "implement".to_string(),
+                description: Some("Implement an approved plan".to_string()),
+                inputs:      vec![input("slug", serde_json::Value::Null, true)],
+            },
+        ],
+    }
+}
+
+pub(crate) async fn list_project_workflows(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    Ok(Json(demo_catalog(&project)).into_response())
+}
+
+pub(crate) async fn create_project_run(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(request): Json<CreateProjectRunRequest>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    let catalog = demo_catalog(&project);
+    let Some(workflow) = catalog
+        .workflows
+        .iter()
+        .find(|workflow| workflow.slug == request.workflow)
+    else {
+        return Err(ApiError::with_code(
+            StatusCode::NOT_FOUND,
+            format!("workflow {} is not on the default branch", request.workflow),
+            "workflow_not_found",
+        ));
+    };
+    let missing = crate::project_catalog::missing_inputs(workflow, &request.inputs);
+    if !missing.is_empty() {
+        return Err(ApiError::with_code(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("missing required input: {}", missing.join(", ")),
+            "missing_input",
+        ));
+    }
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"id": "demo-run-new", "status": "submitted", "created_at": "2026-03-06T14:30:00Z"})),
+    )
+        .into_response())
 }

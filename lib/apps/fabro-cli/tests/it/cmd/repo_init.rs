@@ -181,8 +181,12 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
       ✔ .fabro/workflows/_shared/setup.fabro
       ✔ .fabro/workflows/architecture/workflow.fabro
       ✔ .fabro/workflows/architecture/workflow.toml
+      ✔ .fabro/workflows/brief/workflow.fabro
+      ✔ .fabro/workflows/brief/workflow.toml
       ✔ .fabro/workflows/deliver/workflow.fabro
       ✔ .fabro/workflows/deliver/workflow.toml
+      ✔ .fabro/workflows/explore/workflow.fabro
+      ✔ .fabro/workflows/explore/workflow.toml
       ✔ .fabro/workflows/implement/workflow.fabro
       ✔ .fabro/workflows/implement/workflow.toml
       ✔ .fabro/workflows/review/workflow.fabro

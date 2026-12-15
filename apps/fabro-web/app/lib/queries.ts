@@ -27,6 +27,7 @@ import type {
   ProjectSetupPreviewRequest,
   Project,
   ProjectListResponse,
+  ProjectWorkflowCatalog,
   RepoHostList,
   ProviderList,
   PullRequestResponse,
@@ -519,6 +520,15 @@ export function useProject(id: string | undefined) {
   return useSWR<Project | null>(
     id ? queryKeys.projects.detail(id) : null,
     () => apiNullableData(() => projectsApi.retrieveProject(id!)),
+  );
+}
+
+/** The workflows on the project's default branch. */
+export function useProjectWorkflows(id: string | undefined) {
+  return useSWR<ProjectWorkflowCatalog | null>(
+    id ? queryKeys.projects.workflows(id) : null,
+    () => apiNullableData(() => projectsApi.listProjectWorkflows(id!)),
+    { revalidateOnFocus: false },
   );
 }
 

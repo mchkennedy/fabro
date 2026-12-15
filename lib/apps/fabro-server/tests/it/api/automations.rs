@@ -1179,3 +1179,38 @@ async fn automation_run_listing_is_newest_first_and_paginates() {
     assert_eq!(second_page["meta"]["has_more"], false);
     assert_eq!(second_page["data"][0]["id"], oldest["id"]);
 }
+
+#[tokio::test]
+async fn api_triggered_run_carries_inputs_from_the_request_body() {
+    let (app, _temp_dir, _automation_dir) = automation_app_with_fake_materializer();
+    create_automation(&app, "nightly", "Nightly").await;
+
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/automations/nightly/runs",
+            &json!({"inputs": {"issue_number": "42"}}),
+        ))
+        .await
+        .expect("create automation run should respond");
+    let created = response_json(
+        response,
+        StatusCode::CREATED,
+        "POST /api/v1/automations/nightly/runs",
+    )
+    .await;
+    let run_id = created["id"]
+        .as_str()
+        .expect("created automation run should include id");
+    let response = app
+        .oneshot(empty_request(
+            Method::GET,
+            &format!("/runs/{run_id}/settings"),
+        ))
+        .await
+        .expect("automation run settings should respond");
+    let settings = response_json(response, StatusCode::OK, "GET /api/v1/runs/{id}/settings").await;
+
+    assert_eq!(settings["run"]["inputs"]["issue_number"], "42");
+}

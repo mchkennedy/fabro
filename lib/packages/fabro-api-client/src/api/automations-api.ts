@@ -28,6 +28,8 @@ import type { AutomationListResponse } from '../models';
 // @ts-ignore
 import type { CreateAutomationRequest } from '../models';
 // @ts-ignore
+import type { CreateAutomationRunRequest } from '../models';
+// @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
 import type { PaginatedRunList } from '../models';
@@ -85,10 +87,11 @@ export const AutomationsApiAxiosParamCreator = function (configuration?: Configu
          * Creates a new run by firing the automation\'s enabled API trigger.
          * @summary Create automation run
          * @param {string} id Unique automation identifier.
+         * @param {CreateAutomationRunRequest} [createAutomationRunRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        createAutomationRun: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        createAutomationRun: async (id: string, createAutomationRunRequest?: CreateAutomationRunRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'id' is not null or undefined
             assertParamExists('createAutomationRun', 'id', id)
             const localVarPath = `/api/v1/automations/{id}/runs`
@@ -110,11 +113,13 @@ export const AutomationsApiAxiosParamCreator = function (configuration?: Configu
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            localVarHeaderParameter['Content-Type'] = 'application/json';
             localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(createAutomationRunRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -370,11 +375,12 @@ export const AutomationsApiFp = function(configuration?: Configuration) {
          * Creates a new run by firing the automation\'s enabled API trigger.
          * @summary Create automation run
          * @param {string} id Unique automation identifier.
+         * @param {CreateAutomationRunRequest} [createAutomationRunRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async createAutomationRun(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Run>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.createAutomationRun(id, options);
+        async createAutomationRun(id: string, createAutomationRunRequest?: CreateAutomationRunRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Run>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createAutomationRun(id, createAutomationRunRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AutomationsApi.createAutomationRun']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -471,11 +477,12 @@ export const AutomationsApiFactory = function (configuration?: Configuration, ba
          * Creates a new run by firing the automation\'s enabled API trigger.
          * @summary Create automation run
          * @param {string} id Unique automation identifier.
+         * @param {CreateAutomationRunRequest} [createAutomationRunRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        createAutomationRun(id: string, options?: RawAxiosRequestConfig): AxiosPromise<Run> {
-            return localVarFp.createAutomationRun(id, options).then((request) => request(axios, basePath));
+        createAutomationRun(id: string, createAutomationRunRequest?: CreateAutomationRunRequest, options?: RawAxiosRequestConfig): AxiosPromise<Run> {
+            return localVarFp.createAutomationRun(id, createAutomationRunRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Deletes an automation definition when `If-Match` matches the current automation revision.
@@ -553,11 +560,12 @@ export class AutomationsApi extends BaseAPI {
      * Creates a new run by firing the automation\'s enabled API trigger.
      * @summary Create automation run
      * @param {string} id Unique automation identifier.
+     * @param {CreateAutomationRunRequest} [createAutomationRunRequest]
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public createAutomationRun(id: string, options?: RawAxiosRequestConfig) {
-        return AutomationsApiFp(this.configuration).createAutomationRun(id, options).then((request) => request(this.axios, this.basePath));
+    public createAutomationRun(id: string, createAutomationRunRequest?: CreateAutomationRunRequest, options?: RawAxiosRequestConfig) {
+        return AutomationsApiFp(this.configuration).createAutomationRun(id, createAutomationRunRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

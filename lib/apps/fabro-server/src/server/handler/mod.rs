@@ -194,7 +194,11 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/projects/{id}/runs",
-            get(demo::projects::list_project_runs),
+            get(demo::projects::list_project_runs).post(demo::projects::create_project_run),
+        )
+        .route(
+            "/projects/{id}/workflows",
+            get(demo::projects::list_project_workflows),
         )
         .route("/health/diagnostics", post(demo::run_diagnostics))
         .route("/settings", get(demo::get_server_settings))

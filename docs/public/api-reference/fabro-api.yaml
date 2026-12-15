@@ -4626,6 +4626,12 @@ paths:
       description: Creates a new run by firing the automation's enabled API trigger.
       parameters:
         - $ref: "#/components/parameters/AutomationId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAutomationRunRequest"
       responses:
         "201":
           description: Run created
@@ -6125,6 +6131,135 @@ paths:
                 $ref: "#/components/schemas/PaginatedRunList"
         "404":
           description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    post:
+      operationId: createProjectRun
+      tags: [Projects]
+      summary: Start a project run
+      description: |
+        Starts a workflow from the project's catalog. The run's target is the
+        project repository at `branch` (default: the default branch). The
+        workflow files always come from the default branch, even when
+        `branch` names another one, so a run never executes workflow files
+        from an unreviewed branch. The run is created and queued to start.
+        Unknown workflows are a 404 with code `workflow_not_found`; a
+        required input that is absent is a 422 with code `missing_input`.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProjectRunRequest"
+      responses:
+        "201":
+          description: Run created and queued to start
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400":
+          description: Invalid request
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or workflow not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The project's environment cannot run it
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A required input is missing, or the workflow could not be packaged
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The repository could not be fetched
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/workflows:
+    get:
+      operationId: listProjectWorkflows
+      tags: [Projects]
+      summary: List project workflows
+      description: |
+        The workflows in the project's repository, read from
+        `.fabro/workflows/*/workflow.toml` at the head of the default branch.
+        Directories whose name starts with `_` are skipped. An input is
+        `required` when the workflow reads it and has no default for it. The
+        catalog is cached per project and read again after a minute, when
+        the branch head moves, or on `refresh=true`. `setup` is `not_set_up`
+        when the branch has no `.fabro/workflows`.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - name: refresh
+          in: query
+          required: false
+          description: Read the branch again instead of using the cached catalog.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: The project's workflow catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectWorkflowCatalog"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The repository could not be fetched
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -7972,6 +8107,123 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Project"
+
+    ProjectWorkflowCatalog:
+      description: The workflows on a project's default branch.
+      type: object
+      additionalProperties: false
+      required:
+        - setup
+        - branch
+        - commit
+        - workflows
+      properties:
+        setup:
+          $ref: "#/components/schemas/ProjectWorkflowSetup"
+        branch:
+          type: string
+          description: The branch read, the project's default branch.
+        commit:
+          type: string
+          description: The commit the catalog was read at.
+        workflows:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectWorkflow"
+
+    ProjectWorkflowSetup:
+      description: |
+        `ready` when the branch has `.fabro/workflows`, `not_set_up` when it
+        does not.
+      type: string
+      enum:
+        - ready
+        - not_set_up
+
+    ProjectWorkflow:
+      description: One workflow in a project's catalog.
+      type: object
+      additionalProperties: false
+      required:
+        - slug
+        - description
+        - inputs
+      properties:
+        slug:
+          type: string
+          description: The workflow's directory name under `.fabro/workflows`.
+        description:
+          type: ["string", "null"]
+          description: |
+            `[workflow] description`, else the graph's goal when it has no
+            template expression.
+        inputs:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectWorkflowInput"
+
+    ProjectWorkflowInput:
+      description: One input a workflow declares or reads.
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - default
+        - required
+      properties:
+        name:
+          type: string
+        default:
+          description: The value under `[run.inputs]`, or null when there is none.
+        required:
+          type: boolean
+          description: True when the workflow reads the input and has no default.
+
+    CreateProjectRunRequest:
+      description: A request to start a workflow on a project.
+      type: object
+      additionalProperties: false
+      required:
+        - workflow
+      properties:
+        workflow:
+          type: string
+          description: A workflow slug from the project's catalog.
+        inputs:
+          type: object
+          description: Values for the workflow's inputs, by name.
+          additionalProperties: true
+        goal:
+          type: ["string", "null"]
+          description: Replaces the workflow's goal for this run.
+        title:
+          type: ["string", "null"]
+        branch:
+          type: ["string", "null"]
+          description: The branch the run works on. Defaults to the project's default branch.
+        trigger:
+          $ref: "#/components/schemas/ProjectRunTrigger"
+
+    ProjectRunTrigger:
+      description: |
+        Where a project run was started from, recorded as the run's
+        `fabro.trigger` label. A request names `web`, `api` (the default) or
+        `mcp`; the server sets `github` and `slack` itself.
+      type: string
+      enum:
+        - web
+        - api
+        - mcp
+
+    CreateAutomationRunRequest:
+      description: Optional values for an API-triggered automation run.
+      type: object
+      additionalProperties: false
+      properties:
+        inputs:
+          type: object
+          description: Values for the workflow's inputs, by name.
+          additionalProperties: true
 
     AutomationListResponse:
       description: List envelope for automation definitions.

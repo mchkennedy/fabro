@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use fabro_automation::{AutomationGitWorkflowSource, AutomationId};
+use fabro_automation::AutomationGitWorkflowSource;
 use fabro_manifest::WorkflowVersionCollectError;
 use fabro_types::{
     GitCoordinateValidationError, GitHubRepositorySlug, GitRunTarget,
@@ -18,7 +18,9 @@ use crate::git_checkout::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AutomationRunMaterializeInput {
-    pub automation_id:   AutomationId,
+    /// Names the run's owner (an automation, a project) in the temporary
+    /// directory's prefix, and nothing else.
+    pub label:           String,
     pub target:          GitRunTarget,
     pub workflow_source: Option<AutomationGitWorkflowSource>,
     pub workflow:        String,
@@ -34,17 +36,18 @@ pub(crate) struct AutomationRunMaterialized {
 }
 
 impl AutomationRunMaterialized {
-    /// The admission request for an automation run: the packaged workflow
-    /// version at the exact checked-out target, with no caller overrides.
-    pub(crate) fn into_run_intent(self, environment_id: String) -> RunIntent {
+    /// The admission request for a materialized run: the packaged workflow
+    /// version at the exact checked-out target, with the caller's arguments
+    /// (inputs and labels; an automation fire passes none).
+    pub(crate) fn into_run_intent(self, environment_id: String, args: RunIntentArgs) -> RunIntent {
         RunIntent {
             workflow_version_id: self.workflow_version_id,
-            target:              RunTarget::Git(self.target),
-            args:                RunIntentArgs::default(),
-            environment_id:      Some(environment_id),
-            parent_id:           None,
-            title:               None,
-            goal:                None,
+            target: RunTarget::Git(self.target),
+            args,
+            environment_id: Some(environment_id),
+            parent_id: None,
+            title: None,
+            goal: None,
         }
     }
 }
@@ -256,11 +259,7 @@ impl AutomationRunMaterializer for ProductionAutomationRunMaterializer {
                 source,
             })?;
         let temp_dir = tempfile::Builder::new()
-            .prefix(&format!(
-                "automation-{}-{}-",
-                input.automation_id.as_str(),
-                input.run_id
-            ))
+            .prefix(&format!("{}-{}-", input.label, input.run_id))
             .tempdir_in(&input.temp_root)
             .map_err(|source| RunMaterializeError::TempDirectory {
                 path: input.temp_root.clone(),
@@ -750,7 +749,7 @@ mod tests {
         temp_root: &Path,
     ) -> AutomationRunMaterializeInput {
         AutomationRunMaterializeInput {
-            automation_id: AutomationId::new("nightly").unwrap(),
+            label: "automation-nightly".to_string(),
             target: target(target_repo),
             workflow_source,
             workflow: "demo".to_string(),

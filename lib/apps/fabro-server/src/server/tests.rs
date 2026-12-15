@@ -8,7 +8,6 @@ use std::sync::{Arc as StdArc, Mutex as StdMutex};
 use axum::body::Body;
 use axum::http::{Method, Request, header};
 use chrono::{Duration as ChronoDuration, Utc};
-use fabro_automation::AutomationId;
 use fabro_config::bind::Bind;
 use fabro_config::{LlmLayer, RunLayer, ServerSettingsBuilder};
 use fabro_interview::{
@@ -4698,7 +4697,7 @@ async fn fake_automation_materializer_injection_captures_input_and_returns_versi
 
     let output = state
         .materialize_automation_run(AutomationRunMaterializeInput {
-            automation_id: AutomationId::new("nightly").unwrap(),
+            label: "automation-nightly".to_string(),
             target: target.clone(),
             workflow_source: None,
             workflow: "demo".to_string(),
@@ -4715,7 +4714,7 @@ async fn fake_automation_materializer_injection_captures_input_and_returns_versi
     assert!(stored.is_some());
     let captured = fake.captured_inputs();
     assert_eq!(captured.len(), 1);
-    assert_eq!(captured[0].automation_id.as_str(), "nightly");
+    assert_eq!(captured[0].label, "automation-nightly");
     assert_eq!(captured[0].target, target);
     assert_eq!(captured[0].workflow, "demo");
     assert_eq!(captured[0].run_id, run_id);

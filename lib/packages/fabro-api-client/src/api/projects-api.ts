@@ -26,6 +26,8 @@ import type { BoardColumn } from '../models';
 // @ts-ignore
 import type { CreateProjectRequest } from '../models';
 // @ts-ignore
+import type { CreateProjectRunRequest } from '../models';
+// @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
 import type { PaginatedRunList } from '../models';
@@ -34,7 +36,11 @@ import type { Project } from '../models';
 // @ts-ignore
 import type { ProjectListResponse } from '../models';
 // @ts-ignore
+import type { ProjectWorkflowCatalog } from '../models';
+// @ts-ignore
 import type { ReplaceProjectRequest } from '../models';
+// @ts-ignore
+import type { Run } from '../models';
 /**
  * ProjectsApi - axios parameter creator
  */
@@ -75,6 +81,51 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(createProjectRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Starts a workflow from the project\'s catalog. The run\'s target is the project repository at `branch` (default: the default branch). The workflow files always come from the default branch, even when `branch` names another one, so a run never executes workflow files from an unreviewed branch. The run is created and queued to start. Unknown workflows are a 404 with code `workflow_not_found`; a required input that is absent is a 422 with code `missing_input`.
+         * @summary Start a project run
+         * @param {string} id Unique project identifier.
+         * @param {CreateProjectRunRequest} createProjectRunRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createProjectRun: async (id: string, createProjectRunRequest: CreateProjectRunRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('createProjectRun', 'id', id)
+            // verify required parameter 'createProjectRunRequest' is not null or undefined
+            assertParamExists('createProjectRun', 'createProjectRunRequest', createProjectRunRequest)
+            const localVarPath = `/api/v1/projects/{id}/runs`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(createProjectRunRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -184,6 +235,51 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
 
             if (direction !== undefined) {
                 localVarQueryParameter['direction'] = direction;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The workflows in the project\'s repository, read from `.fabro/workflows/_*_/workflow.toml` at the head of the default branch. Directories whose name starts with `_` are skipped. An input is `required` when the workflow reads it and has no default for it. The catalog is cached per project and read again after a minute, when the branch head moves, or on `refresh=true`. `setup` is `not_set_up` when the branch has no `.fabro/workflows`.
+         * @summary List project workflows
+         * @param {string} id Unique project identifier.
+         * @param {boolean} [refresh] Read the branch again instead of using the cached catalog.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listProjectWorkflows: async (id: string, refresh?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('listProjectWorkflows', 'id', id)
+            const localVarPath = `/api/v1/projects/{id}/workflows`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (refresh !== undefined) {
+                localVarQueryParameter['refresh'] = refresh;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -352,6 +448,20 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Starts a workflow from the project\'s catalog. The run\'s target is the project repository at `branch` (default: the default branch). The workflow files always come from the default branch, even when `branch` names another one, so a run never executes workflow files from an unreviewed branch. The run is created and queued to start. Unknown workflows are a 404 with code `workflow_not_found`; a required input that is absent is a 422 with code `missing_input`.
+         * @summary Start a project run
+         * @param {string} id Unique project identifier.
+         * @param {CreateProjectRunRequest} createProjectRunRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async createProjectRun(id: string, createProjectRunRequest: CreateProjectRunRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Run>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createProjectRun(id, createProjectRunRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ProjectsApi.createProjectRun']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Deletes the project record and its integration state when `If-Match` matches its revision. Its runs and its repository are untouched.
          * @summary Delete project
          * @param {string} id Unique project identifier.
@@ -382,6 +492,20 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.listProjectRuns(id, pageLimit, pageOffset, includeArchived, status, sort, direction, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ProjectsApi.listProjectRuns']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The workflows in the project\'s repository, read from `.fabro/workflows/_*_/workflow.toml` at the head of the default branch. Directories whose name starts with `_` are skipped. An input is `required` when the workflow reads it and has no default for it. The catalog is cached per project and read again after a minute, when the branch head moves, or on `refresh=true`. `setup` is `not_set_up` when the branch has no `.fabro/workflows`.
+         * @summary List project workflows
+         * @param {string} id Unique project identifier.
+         * @param {boolean} [refresh] Read the branch again instead of using the cached catalog.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listProjectWorkflows(id: string, refresh?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ProjectWorkflowCatalog>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listProjectWorkflows(id, refresh, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ProjectsApi.listProjectWorkflows']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -445,6 +569,17 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.createProject(createProjectRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * Starts a workflow from the project\'s catalog. The run\'s target is the project repository at `branch` (default: the default branch). The workflow files always come from the default branch, even when `branch` names another one, so a run never executes workflow files from an unreviewed branch. The run is created and queued to start. Unknown workflows are a 404 with code `workflow_not_found`; a required input that is absent is a 422 with code `missing_input`.
+         * @summary Start a project run
+         * @param {string} id Unique project identifier.
+         * @param {CreateProjectRunRequest} createProjectRunRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createProjectRun(id: string, createProjectRunRequest: CreateProjectRunRequest, options?: RawAxiosRequestConfig): AxiosPromise<Run> {
+            return localVarFp.createProjectRun(id, createProjectRunRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Deletes the project record and its integration state when `If-Match` matches its revision. Its runs and its repository are untouched.
          * @summary Delete project
          * @param {string} id Unique project identifier.
@@ -470,6 +605,17 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
          */
         listProjectRuns(id: string, pageLimit?: number, pageOffset?: number, includeArchived?: boolean, status?: Array<BoardColumn>, sort?: ListProjectRunsSortEnum, direction?: ListProjectRunsDirectionEnum, options?: RawAxiosRequestConfig): AxiosPromise<PaginatedRunList> {
             return localVarFp.listProjectRuns(id, pageLimit, pageOffset, includeArchived, status, sort, direction, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The workflows in the project\'s repository, read from `.fabro/workflows/_*_/workflow.toml` at the head of the default branch. Directories whose name starts with `_` are skipped. An input is `required` when the workflow reads it and has no default for it. The catalog is cached per project and read again after a minute, when the branch head moves, or on `refresh=true`. `setup` is `not_set_up` when the branch has no `.fabro/workflows`.
+         * @summary List project workflows
+         * @param {string} id Unique project identifier.
+         * @param {boolean} [refresh] Read the branch again instead of using the cached catalog.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listProjectWorkflows(id: string, refresh?: boolean, options?: RawAxiosRequestConfig): AxiosPromise<ProjectWorkflowCatalog> {
+            return localVarFp.listProjectWorkflows(id, refresh, options).then((request) => request(axios, basePath));
         },
         /**
          * Returns every project registered with the server, by name. With `repository`, returns at most the one project for that GitHub `owner/name` (matched in any letter case), which is how a coding agent finds the project for the repository it is working in.
@@ -522,6 +668,18 @@ export class ProjectsApi extends BaseAPI {
     }
 
     /**
+     * Starts a workflow from the project\'s catalog. The run\'s target is the project repository at `branch` (default: the default branch). The workflow files always come from the default branch, even when `branch` names another one, so a run never executes workflow files from an unreviewed branch. The run is created and queued to start. Unknown workflows are a 404 with code `workflow_not_found`; a required input that is absent is a 422 with code `missing_input`.
+     * @summary Start a project run
+     * @param {string} id Unique project identifier.
+     * @param {CreateProjectRunRequest} createProjectRunRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public createProjectRun(id: string, createProjectRunRequest: CreateProjectRunRequest, options?: RawAxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).createProjectRun(id, createProjectRunRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Deletes the project record and its integration state when `If-Match` matches its revision. Its runs and its repository are untouched.
      * @summary Delete project
      * @param {string} id Unique project identifier.
@@ -548,6 +706,18 @@ export class ProjectsApi extends BaseAPI {
      */
     public listProjectRuns(id: string, pageLimit?: number, pageOffset?: number, includeArchived?: boolean, status?: Array<BoardColumn>, sort?: ListProjectRunsSortEnum, direction?: ListProjectRunsDirectionEnum, options?: RawAxiosRequestConfig) {
         return ProjectsApiFp(this.configuration).listProjectRuns(id, pageLimit, pageOffset, includeArchived, status, sort, direction, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The workflows in the project\'s repository, read from `.fabro/workflows/_*_/workflow.toml` at the head of the default branch. Directories whose name starts with `_` are skipped. An input is `required` when the workflow reads it and has no default for it. The catalog is cached per project and read again after a minute, when the branch head moves, or on `refresh=true`. `setup` is `not_set_up` when the branch has no `.fabro/workflows`.
+     * @summary List project workflows
+     * @param {string} id Unique project identifier.
+     * @param {boolean} [refresh] Read the branch again instead of using the cached catalog.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listProjectWorkflows(id: string, refresh?: boolean, options?: RawAxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).listProjectWorkflows(id, refresh, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

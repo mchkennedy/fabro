@@ -7,7 +7,13 @@ import {
   CubeTransparentIcon,
   FolderIcon,
 } from "@heroicons/react/24/outline";
-import type { ListRunsSortEnum, Project, Run } from "@qltysh/fabro-api-client";
+import { PlusIcon } from "@heroicons/react/20/solid";
+import type {
+  ListRunsSortEnum,
+  Project,
+  ProjectWorkflow,
+  Run,
+} from "@qltysh/fabro-api-client";
 
 import { mapRunListItem } from "../data/runs";
 import { Panel } from "../components/settings-panel";
@@ -15,10 +21,21 @@ import { RunsListView } from "../components/runs-list/runs-list-view";
 import { DEFAULT_HIDDEN_RUN_LIST_COLUMNS } from "../components/runs-list/preferences";
 import type { ToggleableColumn } from "../components/runs-list/toggleable-column";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
-import { ApiError } from "../lib/api-client";
+import { LaunchDialog } from "../components/projects/launch-dialog";
+import {
+  COMPACT_SECONDARY_BUTTON_CLASS,
+  PRIMARY_BUTTON_CLASS,
+  SECONDARY_BUTTON_CLASS,
+} from "../components/ui";
+import { ApiError, apiNullableData, projectsApi } from "../lib/api-client";
 import { formatRelativeTime } from "../lib/format";
-import { ACTIVE_RUN_COLUMNS, projectGithubUrl } from "../lib/projects";
-import { useProject, useProjectRuns } from "../lib/queries";
+import {
+  ACTIVE_RUN_COLUMNS,
+  LAUNCH_SHORTCUTS,
+  launchTitle,
+  projectGithubUrl,
+} from "../lib/projects";
+import { useProject, useProjectRuns, useProjectWorkflows } from "../lib/queries";
 import { useTickingNow } from "../lib/time";
 
 export const handle = { hideHeader: true, wide: true };
@@ -62,12 +79,29 @@ export default function ProjectDetail() {
     );
   }
 
-  const project = projectQuery.data;
+  return <ProjectOverview project={projectQuery.data} />;
+}
+
+function ProjectOverview({ project }: { project: Project }) {
+  const catalog = useProjectWorkflows(project.id);
+  const [launching, setLaunching] = useState<ProjectWorkflow | null>(null);
+  const workflows = catalog.data?.workflows ?? [];
+  const shortcuts = LAUNCH_SHORTCUTS.flatMap((slug) =>
+    workflows.filter((workflow) => workflow.slug === slug),
+  );
   return (
     <div className="space-y-6">
-      <ProjectHeader project={project} />
+      <ProjectHeader project={project} shortcuts={shortcuts} onLaunch={setLaunching} />
       <ActiveRunsPanel project={project} />
+      <WorkflowsPanel project={project} catalog={catalog} onLaunch={setLaunching} />
       <RecentRuns project={project} />
+      {launching ? (
+        <LaunchDialog
+          project={project}
+          workflow={launching}
+          onClose={() => setLaunching(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -94,7 +128,15 @@ export function ProjectBreadcrumb({ project, current }: { project: Project; curr
   );
 }
 
-function ProjectHeader({ project }: { project: Project }) {
+function ProjectHeader({
+  project,
+  shortcuts,
+  onLaunch,
+}: {
+  project: Project;
+  shortcuts: ProjectWorkflow[];
+  onLaunch: (workflow: ProjectWorkflow) => void;
+}) {
   return (
     <div className="space-y-4">
       <ProjectBreadcrumb project={project} />
@@ -121,8 +163,127 @@ function ProjectHeader({ project }: { project: Project }) {
             </span>
           </div>
         </div>
+        {shortcuts.length > 0 ? (
+          <div className="flex shrink-0 gap-2">
+            {shortcuts.map((workflow, index) => (
+              <button
+                key={workflow.slug}
+                type="button"
+                onClick={() => onLaunch(workflow)}
+                className={index === 0 ? PRIMARY_BUTTON_CLASS : SECONDARY_BUTTON_CLASS}
+              >
+                <PlusIcon className="size-4" aria-hidden="true" />
+                {launchTitle(workflow.slug)}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
     </div>
+  );
+}
+
+function WorkflowsPanel({
+  project,
+  catalog,
+  onLaunch,
+}: {
+  project: Project;
+  catalog: ReturnType<typeof useProjectWorkflows>;
+  onLaunch: (workflow: ProjectWorkflow) => void;
+}) {
+  const [refreshing, setRefreshing] = useState(false);
+  async function refresh() {
+    setRefreshing(true);
+    try {
+      await catalog.mutate(
+        apiNullableData(() => projectsApi.listProjectWorkflows(project.id, true)),
+        { revalidate: false },
+      );
+    } catch {
+      // The panel shows the error state from the hook's next read.
+      void catalog.mutate();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  const data = catalog.data;
+  return (
+    <Panel title="Workflows">
+      {catalog.error && !data ? (
+        <p className="px-4 py-3.5 text-sm text-fg-muted">
+          Couldn't read the workflows from {project.repository}.{" "}
+          <button type="button" onClick={() => void refresh()} className="text-mint hover:text-fg">
+            Try again
+          </button>
+        </p>
+      ) : !data ? (
+        <p className="px-4 py-3.5 text-sm text-fg-muted">Reading the default branch…</p>
+      ) : data.setup === "not_set_up" ? (
+        <div className="space-y-2 px-4 py-3.5 text-sm text-fg-3">
+          <p>
+            <span className="font-mono text-xs">{data.branch}</span> has no{" "}
+            <span className="font-mono text-xs">.fabro/workflows</span> yet.
+          </p>
+          <p>
+            <Link to="/repositories/setup" className="text-mint hover:text-fg">
+              Set up the repository
+            </Link>{" "}
+            to add workflows. Setup arrives as a pull request; once it is merged,{" "}
+            <button type="button" onClick={() => void refresh()} className="text-mint hover:text-fg">
+              check again
+            </button>
+            .
+          </p>
+        </div>
+      ) : (
+        <>
+          {data.workflows.length === 0 ? (
+            <p className="px-4 py-3.5 text-sm text-fg-muted">
+              No workflows on {data.branch}.
+            </p>
+          ) : (
+            data.workflows.map((workflow) => (
+              <div key={workflow.slug} className="flex items-center gap-4 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="font-mono text-sm text-fg-2">{workflow.slug}</div>
+                  {workflow.description ? (
+                    <div className="mt-0.5 truncate text-xs text-fg-3">{workflow.description}</div>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onLaunch(workflow)}
+                  className={COMPACT_SECONDARY_BUTTON_CLASS}
+                  aria-label={`Start ${workflow.slug}`}
+                >
+                  Start
+                </button>
+              </div>
+            ))
+          )}
+          <div className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs text-fg-muted">
+            <span>
+              Read from <span className="font-mono">{data.branch}</span> at{" "}
+              <span className="font-mono">{data.commit.slice(0, 7)}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1 hover:text-fg-2 disabled:opacity-60"
+            >
+              <ArrowPathIcon
+                className={`size-3.5 ${refreshing ? "animate-spin [animation-duration:450ms]" : ""}`}
+                aria-hidden="true"
+              />
+              Refresh
+            </button>
+          </div>
+        </>
+      )}
+    </Panel>
   );
 }
 

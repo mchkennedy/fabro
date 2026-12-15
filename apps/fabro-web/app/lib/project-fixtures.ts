@@ -1,4 +1,9 @@
-import type { PaginatedRunList, Project, Run } from "@qltysh/fabro-api-client";
+import type {
+  PaginatedRunList,
+  Project,
+  ProjectWorkflowCatalog,
+  Run,
+} from "@qltysh/fabro-api-client";
 
 import { TEST_PRINCIPAL, makeUsage } from "./test-fixtures";
 
@@ -68,4 +73,23 @@ export function makeProjectRun(id: string, overrides: Partial<Run> = {}): Run {
 
 export function runPage(runs: Run[]): PaginatedRunList {
   return { data: runs, meta: { has_more: false, total: runs.length } };
+}
+
+/** A workflow catalog with `brief`, `explore` and one other workflow. */
+export function makeCatalog(overrides: Partial<ProjectWorkflowCatalog> = {}): ProjectWorkflowCatalog {
+  const requestInputs = [
+    { name: "issue_number", default: "", required: false },
+    { name: "request", default: null, required: true },
+  ];
+  return {
+    setup: "ready",
+    branch: "main",
+    commit: "4f1c2a9e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39",
+    workflows: [
+      { slug: "brief", description: "Investigate a request", inputs: requestInputs },
+      { slug: "deliver", description: "Ship a change", inputs: [] },
+      { slug: "explore", description: "Compare options", inputs: requestInputs },
+    ],
+    ...overrides,
+  };
 }

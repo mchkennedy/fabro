@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createElement } from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { MemoryRouter, Route, Routes } from "react-router";
-import type { PaginatedRunList, Project } from "@qltysh/fabro-api-client";
+import type { PaginatedRunList, Project, ProjectWorkflowCatalog } from "@qltysh/fabro-api-client";
 
-import { makeProject, makeProjectRun, runPage } from "../lib/project-fixtures";
+import { makeCatalog, makeProject, makeProjectRun, runPage } from "../lib/project-fixtures";
 import { setupReactTestEnv, textContent } from "../lib/test-utils";
 
 let project: Project | null = makeProject();
 let runs: PaginatedRunList = runPage([]);
+let catalog: ProjectWorkflowCatalog | null = makeCatalog();
 let renderer: TestRenderer.ReactTestRenderer;
 let teardown: () => void;
 
@@ -21,6 +22,17 @@ mock.module("../lib/queries", () => ({
     error: undefined,
     mutate: () => Promise.resolve(),
   }),
+  useProjectWorkflows: () => ({
+    data: catalog,
+    isLoading: false,
+    error: undefined,
+    mutate: () => Promise.resolve(),
+  }),
+}));
+// The launch dialog has its own tests; here it only has to open.
+mock.module("../components/projects/launch-dialog", () => ({
+  LaunchDialog: ({ workflow }: { workflow: { slug: string } }) =>
+    createElement("dialog", { "aria-label": "Launch" }, `Launching ${workflow.slug}`),
 }));
 // The run table has its own tests; here it only has to receive the page.
 mock.module("../components/runs-list/runs-list-view", () => ({
@@ -48,6 +60,7 @@ describe("Project overview", () => {
   beforeEach(() => {
     teardown = setupReactTestEnv();
     project = makeProject();
+    catalog = makeCatalog();
   });
 
   afterEach(() => {
@@ -69,6 +82,34 @@ describe("Project overview", () => {
   test("says when nothing is running", () => {
     runs = runPage([]);
     expect(render()).toContain("Nothing is running on this project.");
+  });
+
+  test("offers brief and exploration buttons and lists every workflow", () => {
+    const text = render();
+    expect(text).toContain("New brief");
+    expect(text).toContain("New exploration");
+    expect(text).toContain("Workflows");
+    expect(text).toContain("deliver");
+    expect(text).toContain("Read from main at 4f1c2a9");
+    const start = renderer.root.find((node) => node.props["aria-label"] === "Start deliver");
+    act(() => start.props.onClick());
+    expect(textContent(renderer.root)).toContain("Launching deliver");
+  });
+
+  test("has no shortcut for a workflow the branch lacks", () => {
+    catalog = makeCatalog({
+      workflows: [{ slug: "deliver", description: null, inputs: [] }],
+    });
+    const text = render();
+    expect(text).not.toContain("New brief");
+    expect(text).not.toContain("New exploration");
+  });
+
+  test("points an unset repository at setup", () => {
+    catalog = makeCatalog({ setup: "not_set_up", workflows: [] });
+    const text = render();
+    expect(text).toContain("has no .fabro/workflows yet.");
+    expect(renderer.root.findAll((node) => node.props.to === "/repositories/setup").length).toBe(1);
   });
 
   test("reports a missing project", () => {

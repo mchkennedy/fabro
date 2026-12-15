@@ -44,3 +44,18 @@ export function githubRepositoryOf(run: Run): string | undefined {
 export function projectGithubUrl(project: Project): string {
   return `https://github.com/${project.repository}`;
 }
+
+/** The workflows the overview offers as their own buttons, in order. */
+export const LAUNCH_SHORTCUTS = ["brief", "explore"] as const;
+
+/** The title of the dialog and button that start `workflow`. */
+export function launchTitle(workflow: string): string {
+  switch (workflow) {
+    case "brief":
+      return "New brief";
+    case "explore":
+      return "New exploration";
+    default:
+      return `Run ${workflow}`;
+  }
+}

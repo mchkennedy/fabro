@@ -43,7 +43,9 @@ fn not_configured() -> ApiError {
 
 /// The GitHub host over the server's current credential, and a key naming
 /// that credential for the repository list cache.
-async fn github_host(state: &AppState) -> Result<(Arc<dyn Host>, String), ApiError> {
+pub(in crate::server) async fn github_host(
+    state: &AppState,
+) -> Result<(Arc<dyn Host>, String), ApiError> {
     if let Some(host) = state.project_setup.host_override() {
         return Ok((host, "override".to_string()));
     }

@@ -1,28 +1,42 @@
 //! Team projects: a GitHub repository registered with the server, and the
 //! runs on it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use axum_extra::extract::Query as ExtraQuery;
 use chrono::Utc;
+use fabro_api::types::{CreateProjectRunRequest, ProjectRunTrigger, ProjectWorkflowCatalog};
 use fabro_project::{
     Project, ProjectDraft, ProjectId, ProjectReplace, ProjectRevision, ProjectStoreError,
 };
 use fabro_store::RunSummaryListQuery;
+use fabro_types::{GitHubRepositorySlug, GitRunTarget, RunId, RunIntent, RunIntentArgs};
+use fabro_util::error as error_util;
 use serde::Serialize;
+use tokio::task;
 
 use super::super::{
     ApiError, AppState, IntoResponse, Json, Path, RequiredUser, Response, Router, State,
     StatusCode, get,
 };
 use super::automations::resolve_git_environment;
-use super::{json_with_etag_response, parse_required_if_match, runs};
+use super::project_setup::github_host;
+use super::{json_with_etag_response, lifecycle, parse_required_if_match, runs};
+use crate::automation_materializer::{AutomationRunMaterializeInput, RunMaterializeError};
 use crate::principal_middleware::RequiredRunManagementActor;
+use crate::project_catalog;
 
 #[derive(Serialize)]
 struct ProjectListResponse {
     data: Vec<Project>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListProjectWorkflowsParams {
+    #[serde(default)]
+    refresh: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -38,7 +52,11 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             "/projects/{id}",
             get(get_project).put(replace_project).delete(delete_project),
         )
-        .route("/projects/{id}/runs", get(list_project_runs))
+        .route(
+            "/projects/{id}/runs",
+            get(list_project_runs).post(create_project_run),
+        )
+        .route("/projects/{id}/workflows", get(list_project_workflows))
 }
 
 async fn list_projects(
@@ -117,6 +135,7 @@ async fn delete_project(
     let id = parse_path_id(id)?;
     let expected: ProjectRevision = parse_required_if_match(&headers, "project", &id)?;
     state.project_store().delete(&id, &expected).await?;
+    state.project_catalogs.forget(&id);
     tracing::info!(project = %id, "Project deleted");
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -136,6 +155,240 @@ async fn list_project_runs(
         ..params.summary_query()
     };
     runs::run_summary_page_response(&state, &query).await
+}
+
+async fn list_project_workflows(
+    _auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    ExtraQuery(params): ExtraQuery<ListProjectWorkflowsParams>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let catalog = load_catalog(&state, &project, params.refresh).await?;
+    Ok(Json(catalog).into_response())
+}
+
+/// The project's workflow catalog: the cached one while it is fresh, else
+/// the default branch read again (and its analysis reused when the head has
+/// not moved).
+pub(in crate::server) async fn load_catalog(
+    state: &AppState,
+    project: &Project,
+    refresh: bool,
+) -> Result<ProjectWorkflowCatalog, ApiError> {
+    let cache = &state.project_catalogs;
+    if !refresh {
+        if let Some(catalog) = cache.fresh(&project.id, &project.default_branch) {
+            return Ok(catalog);
+        }
+    }
+    let slug = GitHubRepositorySlug::try_new(&project.repository).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stored project repository is not owner/name",
+        )
+    })?;
+    let (host, _) = github_host(state).await?;
+    let (checkout, commit) = state
+        .project_setup
+        .checkout(host.as_ref(), &slug, &project.default_branch)
+        .await?;
+    if !refresh {
+        if let Some(catalog) = cache.at_commit(&project.id, &project.default_branch, &commit) {
+            return Ok(catalog);
+        }
+    }
+    let root = checkout.path().join("repo");
+    let (setup, workflows) = task::spawn_blocking(move || {
+        let read = project_catalog::read_catalog(&root);
+        drop(checkout);
+        read
+    })
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, "Reading a project workflow catalog panicked");
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the workflow catalog could not be read",
+        )
+    })?;
+    let catalog = ProjectWorkflowCatalog {
+        setup,
+        branch: project.default_branch.clone(),
+        commit,
+        workflows,
+    };
+    cache.store(project.id.clone(), catalog.clone());
+    Ok(catalog)
+}
+
+async fn create_project_run(
+    RequiredRunManagementActor(actor): RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<CreateProjectRunRequest>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let trigger = request.trigger.map_or("api", |trigger| match trigger {
+        ProjectRunTrigger::Web => "web",
+        ProjectRunTrigger::Api => "api",
+        ProjectRunTrigger::Mcp => "mcp",
+    });
+    let launch = ProjectLaunch {
+        workflow: request.workflow,
+        inputs: request.inputs,
+        goal: request.goal,
+        title: request.title,
+        branch: request.branch,
+        trigger,
+    };
+    Ok(launch_project_run(state, &project, launch, actor, headers).await)
+}
+
+/// What to start on a project, from any entry point.
+pub(in crate::server) struct ProjectLaunch {
+    pub(in crate::server) workflow: String,
+    pub(in crate::server) inputs:   serde_json::Map<String, serde_json::Value>,
+    pub(in crate::server) goal:     Option<String>,
+    pub(in crate::server) title:    Option<String>,
+    pub(in crate::server) branch:   Option<String>,
+    /// The `fabro.trigger` label: `web`, `api`, `mcp`, `github` or `slack`.
+    pub(in crate::server) trigger:  &'static str,
+}
+
+/// Start `launch` on `project`: check the workflow and its inputs against the
+/// catalog, materialize it with the workflow files pinned to the default
+/// branch commit the catalog was read at, create the run and queue it to
+/// start.
+pub(in crate::server) async fn launch_project_run(
+    state: Arc<AppState>,
+    project: &Project,
+    launch: ProjectLaunch,
+    actor: fabro_types::Principal,
+    headers: HeaderMap,
+) -> Response {
+    match prepare_project_run(&state, project, launch).await {
+        Ok((run_id, intent)) => {
+            let response = Box::pin(runs::create_run_from_intent(
+                Arc::clone(&state),
+                runs::CreateRunFromIntentRequest {
+                    intent,
+                    explicit_run_id: Some(run_id),
+                    actor: actor.clone(),
+                    headers,
+                    automation: None,
+                },
+            ))
+            .await;
+            if response.status().is_success() {
+                if let Err(err) =
+                    lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await
+                {
+                    tracing::warn!(
+                        %run_id,
+                        project = %project.id,
+                        error = ?err,
+                        "Created project run but failed to start it",
+                    );
+                } else {
+                    tracing::info!(%run_id, project = %project.id, "Project run started");
+                }
+            }
+            response
+        }
+        Err(err) => err.into_response(),
+    }
+}
+
+async fn prepare_project_run(
+    state: &AppState,
+    project: &Project,
+    launch: ProjectLaunch,
+) -> Result<(RunId, RunIntent), ApiError> {
+    let catalog = load_catalog(state, project, false).await?;
+    let Some(workflow) = catalog
+        .workflows
+        .iter()
+        .find(|workflow| workflow.slug == launch.workflow)
+    else {
+        return Err(ApiError::with_code(
+            StatusCode::NOT_FOUND,
+            format!(
+                "workflow {} is not on the default branch of {}",
+                launch.workflow, project.repository
+            ),
+            "workflow_not_found",
+        ));
+    };
+    let missing = project_catalog::missing_inputs(workflow, &launch.inputs);
+    if !missing.is_empty() {
+        return Err(ApiError::with_code(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("missing required input: {}", missing.join(", ")),
+            "missing_input",
+        ));
+    }
+    let environment_id = resolve_git_environment(
+        state,
+        Some(&project.environment_id),
+        StatusCode::CONFLICT,
+        "project",
+    )?;
+    let branch = launch
+        .branch
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+        .unwrap_or_else(|| project.default_branch.clone());
+    let run_id = RunId::new();
+    let materialized = state
+        .materialize_project_run(AutomationRunMaterializeInput {
+            label: format!("project-{}", project.id),
+            target: GitRunTarget {
+                repo: project.repository.clone(),
+                branch,
+                tag: None,
+                sha: None,
+            },
+            workflow_source: Some(GitRunTarget {
+                repo:   project.repository.clone(),
+                branch: catalog.branch.clone(),
+                tag:    None,
+                sha:    Some(catalog.commit.clone()),
+            }),
+            workflow: launch.workflow,
+            run_id,
+            temp_root: state.automation_temp_root(),
+        })
+        .await
+        .map_err(|err| match err {
+            RunMaterializeError::InvalidTarget { .. } => ApiError::with_code(
+                StatusCode::BAD_REQUEST,
+                "the branch name is not valid",
+                "invalid_branch",
+            ),
+            RunMaterializeError::WorkflowNotFound { .. } => ApiError::with_code(
+                StatusCode::NOT_FOUND,
+                "the workflow is not on the default branch",
+                "workflow_not_found",
+            ),
+            err => {
+                let message = error_util::collect_chain(&err).join(": ");
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
+            }
+        })?;
+    let labels = HashMap::from([
+        ("fabro.project".to_string(), project.id.to_string()),
+        ("fabro.trigger".to_string(), launch.trigger.to_string()),
+    ]);
+    let mut intent = materialized.into_run_intent(environment_id, RunIntentArgs {
+        inputs: launch.inputs.into_iter().collect(),
+        labels,
+        ..RunIntentArgs::default()
+    });
+    intent.goal = launch.goal.filter(|goal| !goal.trim().is_empty());
+    intent.title = launch.title.filter(|title| !title.trim().is_empty());
+    Ok((run_id, intent))
 }
 
 /// Load a project by its path id: `400` for an id that cannot be one, `404`
@@ -192,5 +445,220 @@ impl From<ProjectStoreError> for ApiError {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use fabro_static::EnvVars;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::project_setup::test_support::{FakeRepoHost, empty_upstream, push_commit};
+    use crate::test_support::{
+        TestAppStateBuilder, TestAutomationRunMaterializer, build_test_router,
+    };
+
+    const BRIEF_TOML: &str = r#"_version = 1
+[workflow]
+graph = "workflow.fabro"
+description = "Investigate a question"
+[run.inputs]
+issue_number = ""
+"#;
+
+    const BRIEF_GRAPH: &str = r#"digraph Brief {
+        graph [goal="Answer the request"]
+        start [shape=Mdiamond]
+        work [prompt="Look into {{ inputs.request }} (issue {{ inputs.issue_number }})"]
+        exit [shape=Msquare]
+        start -> work -> exit
+    }"#;
+
+    struct Fixture {
+        app:          axum::Router,
+        materializer: TestAutomationRunMaterializer,
+        head:         String,
+        _dir:         tempfile::TempDir,
+    }
+
+    async fn fixture(files: &[(&str, &str)]) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let upstream = empty_upstream(dir.path());
+        let head = push_commit(&upstream, files, &[]);
+        let materializer = TestAutomationRunMaterializer::succeed(GitRunTarget {
+            repo:   "acme/app".to_string(),
+            branch: "main".to_string(),
+            tag:    None,
+            sha:    Some(head.clone()),
+        });
+        let state = TestAppStateBuilder::new()
+            .active_config_path(dir.path().join("settings.toml"))
+            .vault_path(dir.path().join("secrets.json"))
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .automation_materializer(materializer.clone())
+            .build();
+        state
+            .project_setup
+            .set_host_override(Arc::new(FakeRepoHost::new(upstream)));
+        let app = build_test_router(state);
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/api/v1/projects",
+                &json!({"repository": "acme/app", "default_branch": "main", "environment_id": "default"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        Fixture {
+            app,
+            materializer,
+            head,
+            _dir: dir,
+        }
+    }
+
+    fn json_request(method: &str, uri: &str, body: &Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn get(app: &axum::Router, uri: &str) -> Value {
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        fabro_test::expect_axum_json(response, StatusCode::OK, uri).await
+    }
+
+    async fn launch(app: &axum::Router, body: &Value, expected: StatusCode) -> Value {
+        let response = app
+            .clone()
+            .oneshot(json_request("POST", "/api/v1/projects/app/runs", body))
+            .await
+            .unwrap();
+        fabro_test::expect_axum_json(response, expected, "POST /api/v1/projects/app/runs").await
+    }
+
+    #[tokio::test]
+    async fn the_catalog_is_read_from_the_default_branch() {
+        let fixture = fixture(&[
+            (".fabro/workflows/brief/workflow.toml", BRIEF_TOML),
+            (".fabro/workflows/brief/workflow.fabro", BRIEF_GRAPH),
+            (".fabro/workflows/_shared/workflow.toml", "_version = 1\n"),
+        ])
+        .await;
+
+        let catalog = get(&fixture.app, "/api/v1/projects/app/workflows").await;
+
+        assert_eq!(catalog["setup"], "ready");
+        assert_eq!(catalog["branch"], "main");
+        assert_eq!(catalog["commit"], fixture.head.as_str());
+        assert_eq!(
+            catalog["workflows"],
+            json!([{
+                "slug": "brief",
+                "description": "Investigate a question",
+                "inputs": [
+                    {"name": "issue_number", "default": "", "required": false},
+                    {"name": "request", "default": null, "required": true},
+                ],
+            }])
+        );
+        let refreshed = get(&fixture.app, "/api/v1/projects/app/workflows?refresh=true").await;
+        assert_eq!(refreshed, catalog);
+    }
+
+    #[tokio::test]
+    async fn a_branch_without_workflows_is_not_set_up() {
+        let fixture = fixture(&[("README.md", "hello\n")]).await;
+
+        let catalog = get(&fixture.app, "/api/v1/projects/app/workflows").await;
+
+        assert_eq!(catalog["setup"], "not_set_up");
+        assert_eq!(catalog["workflows"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn unknown_workflows_and_missing_inputs_are_refused() {
+        let fixture = fixture(&[
+            (".fabro/workflows/brief/workflow.toml", BRIEF_TOML),
+            (".fabro/workflows/brief/workflow.fabro", BRIEF_GRAPH),
+        ])
+        .await;
+
+        let unknown = launch(
+            &fixture.app,
+            &json!({"workflow": "deploy"}),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        assert_eq!(unknown["errors"][0]["code"], "workflow_not_found");
+
+        let missing = launch(
+            &fixture.app,
+            &json!({"workflow": "brief", "inputs": {"issue_number": "7"}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+        assert_eq!(missing["errors"][0]["code"], "missing_input");
+        assert!(fixture.materializer.captured_inputs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_launch_carries_inputs_and_labels_pins_the_workflow_and_starts() {
+        let fixture = fixture(&[
+            (".fabro/workflows/brief/workflow.toml", BRIEF_TOML),
+            (".fabro/workflows/brief/workflow.fabro", BRIEF_GRAPH),
+        ])
+        .await;
+
+        let run = launch(
+            &fixture.app,
+            &json!({
+                "workflow": "brief",
+                "inputs": {"request": "Why is the build slow?"},
+                "branch": "feature/speed",
+                "trigger": "web",
+            }),
+            StatusCode::CREATED,
+        )
+        .await;
+
+        let captured = fixture.materializer.captured_inputs();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].label, "project-app");
+        assert_eq!(captured[0].workflow, "brief");
+        assert_eq!(captured[0].target.repo, "acme/app");
+        assert_eq!(captured[0].target.branch, "feature/speed");
+        assert_eq!(
+            captured[0].workflow_source,
+            Some(GitRunTarget {
+                repo:   "acme/app".to_string(),
+                branch: "main".to_string(),
+                tag:    None,
+                sha:    Some(fixture.head.clone()),
+            })
+        );
+        assert_eq!(run["labels"]["fabro.project"], "app", "{run}");
+        assert_eq!(run["labels"]["fabro.trigger"], "web");
+        let run_id = run["id"].as_str().unwrap();
+        let settings = get(&fixture.app, &format!("/api/v1/runs/{run_id}/settings")).await;
+        assert_eq!(
+            settings["run"]["inputs"]["request"], "Why is the build slow?",
+            "{settings}"
+        );
+        let status = get(&fixture.app, &format!("/api/v1/runs/{run_id}")).await;
+        assert_ne!(status["status"], "submitted", "{status}");
     }
 }

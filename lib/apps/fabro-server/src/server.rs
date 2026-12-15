@@ -134,7 +134,7 @@ use crate::automation_materializer::{
 };
 use crate::canonical_origin::{canonical_origin_from_effective_web_url, effective_web_url};
 use crate::error::ApiError;
-use crate::git_checkout::GitRepoCache;
+use crate::git_checkout::{GitIsolation, GitRepoCache};
 use crate::github_webhooks::{
     WEBHOOK_ROUTE, WEBHOOK_SECRET_ENV, parse_event_metadata, verify_signature,
 };
@@ -145,6 +145,7 @@ use crate::principal_middleware::{
     RequireRunScoped, RequireWorkerRunScoped, RequireWorkerRunSegment, RequiredUser,
     principal_middleware,
 };
+use crate::project_catalog::ProjectCatalogCache;
 use crate::project_setup::ProjectSetup;
 use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
@@ -1126,6 +1127,11 @@ pub struct AppState {
     session_runtimes: SessionRuntimeManager,
     artifact_store: ArtifactStore,
     automation_repo_cache: Arc<GitRepoCache>,
+    /// Bare clones for project runs, under strict Git isolation: a project
+    /// is any repository a person registers.
+    project_repo_cache: Arc<GitRepoCache>,
+    /// The last workflow catalog read for each project.
+    pub(crate) project_catalogs: ProjectCatalogCache,
     /// Analysis jobs and the clone cache of web project setup.
     pub(crate) project_setup: Arc<ProjectSetup>,
     #[cfg(any(test, feature = "test-support"))]
@@ -1278,6 +1284,25 @@ impl AppState {
         &self,
         input: AutomationRunMaterializeInput,
     ) -> Result<AutomationRunMaterialized, RunMaterializeError> {
+        self.materialize_run(Arc::clone(&self.automation_repo_cache), input)
+            .await
+    }
+
+    /// Materialize a project run: as an automation run, but through the
+    /// isolated project clone cache.
+    pub(crate) async fn materialize_project_run(
+        &self,
+        input: AutomationRunMaterializeInput,
+    ) -> Result<AutomationRunMaterialized, RunMaterializeError> {
+        self.materialize_run(Arc::clone(&self.project_repo_cache), input)
+            .await
+    }
+
+    async fn materialize_run(
+        &self,
+        repo_cache: Arc<GitRepoCache>,
+        input: AutomationRunMaterializeInput,
+    ) -> Result<AutomationRunMaterialized, RunMaterializeError> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(materializer) = self.automation_materializer_override.as_ref() {
             return materializer.materialize(input).await;
@@ -1292,7 +1317,7 @@ impl AppState {
             credentials,
             self.github_api_base_url.clone(),
             self.http_client.clone(),
-            Arc::clone(&self.automation_repo_cache),
+            repo_cache,
             fabro_workflow_version::WorkflowVersionStore::new(self.store_ref().blobs()),
         )
         .materialize(input)
@@ -2692,6 +2717,12 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             .cache_dir()
             .join("automation-repos"),
     ));
+    let project_repo_cache = Arc::new(GitRepoCache::isolated(
+        Storage::new(&storage_root)
+            .cache_dir()
+            .join("project-repos"),
+        GitIsolation::strict(),
+    ));
     let project_setup = Arc::new(ProjectSetup::new(
         Storage::new(&storage_root)
             .cache_dir()
@@ -2740,6 +2771,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         session_runtimes: SessionRuntimeManager::new(),
         artifact_store,
         automation_repo_cache,
+        project_repo_cache,
+        project_catalogs: ProjectCatalogCache::default(),
         project_setup,
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override,

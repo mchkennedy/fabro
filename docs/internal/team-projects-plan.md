@@ -634,6 +634,24 @@ Not adopted:
   navigation, the list, the overview (active runs and the run table), a
   minimal create form, and a project filter on the Runs board. Left for later
   phases: the cascade test (the child tables arrive in phases 4 to 7).
+- **Phase 2, catalog and launch.** `GET /projects/{id}/workflows` reads the
+  default branch through project setup's isolated checkout, lists
+  `.fabro/workflows/*/workflow.toml` (skipping `_*`), and returns each
+  workflow's description and inputs (`fabro-server/src/project_catalog.rs`),
+  cached per project. `POST /projects/{id}/runs` checks the workflow and its
+  required inputs, materializes through the automation materializer (input
+  `label` replaces `automation_id`) on a new isolated `project-repos` clone
+  cache, pins the workflow source to the catalog's default-branch commit, sets
+  `args.inputs` and the `fabro.project` / `fabro.trigger` labels, creates the
+  run and queues it to start. `POST /automations/{id}/runs` takes an optional
+  `{ inputs }`. The sdlc pack gains `brief` and `explore`. Demo stubs for both
+  endpoints. Web: a Workflows panel on the overview (refresh, a setup link
+  when the branch is not set up), "New brief" / "New exploration" buttons, and
+  a launch dialog with a field per input. Also fixed a phase 1 bug the
+  integration tests found once run with `test-support`: `create` returned
+  sub-millisecond timestamps that the store does not keep. Left for later:
+  refreshing the catalog when a default-branch push is seen (phase 4 brings
+  the webhook).
 
 ## Departures
 
@@ -650,3 +668,33 @@ Not adopted:
 - **Known failing server test.** `server::tests::get_graph_returns_svg` fails
   on the base branch as well: its render subprocess re-runs the test binary
   instead of the CLI. It is not touched by this work.
+- **Required inputs.** Petri reports an unbound input only as a diagnostic
+  message (`unsupported.template.unbound_input`, "reads `{{ inputs.x }}`"),
+  not as structured data. The catalog runs the same check
+  (`manifest_validation::validate_collected_workflow` with no inputs) and
+  reads the input names from those messages, so no second template scanner
+  exists; a change to the message format would surface in
+  `project_catalog`'s tests.
+- **Catalog cache.** The branch head is only known after a fetch, so the
+  cache serves a catalog for a minute without fetching, then fetches and
+  reuses the analysis while the head commit is unchanged. `?refresh=true`
+  skips both.
+- **Launch isolation.** The launch uses a new isolated clone cache
+  (`project-repos`, `GitIsolation::strict()`) through
+  `AppState::materialize_project_run`, leaving the automation cache as it was.
+  The workflow source is pinned to the commit the catalog was read at, not
+  just the default branch name, so the checked inputs and the run's workflow
+  are the same files.
+- **Trigger label.** Web, API and MCP callers use the same endpoint with the
+  same credentials, so the request carries an optional `trigger`
+  (`web`, `api`, `mcp`; default `api`) that becomes the `fabro.trigger`
+  label. GitHub and Slack set theirs in the server.
+- **Integration tests need `test-support`.** `fabro-server`'s `tests/it`
+  target only builds with `--features test-support`; phase 1's check ran the
+  library tests only. From phase 2 the checks run
+  `cargo nextest run --no-fail-fast -p ... --features fabro-server/test-support`.
+  Besides `get_graph_returns_svg`, two more render tests
+  (`render_graph_from_manifest_*`) fail with the same render-subprocess
+  output, and four `scenario::petri` Docker tests fail because the test
+  process cannot reach a Docker daemon on this machine. None involve
+  projects.
