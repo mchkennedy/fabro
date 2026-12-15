@@ -2,6 +2,22 @@
 source: lib/components/fabro-dot/src/tests.rs
 expression: report
 ---
+.fabro/workflows/_shared/checks.fabro: Checks nodes=5 edges=5
+  inline@fixup
+.fabro/workflows/_shared/setup.fabro: Setup nodes=3 edges=2
+.fabro/workflows/architecture/workflow.fabro: Architecture nodes=22 edges=29
+  goal-inline
+  inline@audit
+  inline@apply_suggestions
+  inline@apply_answers
+  inline@plan
+  inline@review_feasibility
+  inline@review_security
+  inline@review_compatibility
+  inline@review_testability
+  inline@merge
+  inline@revise_plan
+  inline@revise
 .fabro/workflows/card-game/workflow.fabro: CardGame nodes=20 edges=31
   goal-inline
   inline@expand_spec
@@ -27,6 +43,13 @@ expression: report
   inline@emit
 .fabro/workflows/daytona-medium/workflow.fabro: DaytonaMedium nodes=3 edges=2
   goal-inline
+.fabro/workflows/deliver/workflow.fabro: Deliver nodes=7 edges=6
+  goal-inline
+  import:../spec/workflow.fabro@spec
+  import:../architecture/workflow.fabro@architecture
+  import:../implement/workflow.fabro@implement
+  import:../test/workflow.fabro@test
+  import:../review/workflow.fabro@review
 .fabro/workflows/gh-list/workflow.fabro: GhList nodes=4 edges=3
   goal-inline
 .fabro/workflows/gh-triage/workflow.fabro: GhTriage nodes=3 edges=2
@@ -40,6 +63,12 @@ expression: report
 .fabro/workflows/hello/workflow.fabro: Hello nodes=3 edges=2
   goal-inline
   inline@greet
+.fabro/workflows/implement/workflow.fabro: Implement nodes=7 edges=6
+  goal-inline
+  import:../_shared/setup.fabro@setup
+  inline@implement
+  inline@simplify
+  import:../_shared/checks.fabro@checks
 .fabro/workflows/implement-issue/workflow.fabro: ImplementIssue nodes=4 edges=3
   goal-inline
   stylesheet-inline
@@ -62,6 +91,15 @@ expression: report
 .fabro/workflows/pr-simplify/workflow.fabro: PrSimplify nodes=3 edges=2
   goal-inline
   file:prompt:prompts/simplify.md@simplify
+.fabro/workflows/review/workflow.fabro: Review nodes=11 edges=12
+  goal-inline
+  import:../_shared/setup.fabro@setup
+  inline@review_correctness
+  inline@review_security
+  inline@review_maintainability
+  inline@merge
+  inline@fix
+  import:../_shared/checks.fabro@checks
 .fabro/workflows/sleeper/workflow.fabro: Sleeper nodes=3 edges=2
   goal-inline
   inline@nap
@@ -87,6 +125,16 @@ expression: report
   inline@implement_app
   inline@verify_app
   inline@fix_app
+.fabro/workflows/spec/workflow.fabro: Spec nodes=10 edges=10
+  goal-inline
+  inline@draft
+  inline@critique
+  inline@revise
+.fabro/workflows/test/workflow.fabro: Test nodes=6 edges=5
+  goal-inline
+  import:../_shared/setup.fabro@setup
+  inline@cover
+  import:../_shared/checks.fabro@checks
 test/dot-compatibility/acp-agent-chain.fabro: AcpAgentChain nodes=4 edges=3
   goal-inline
 test/dot-compatibility/acp-prompt-fan-in.fabro: AcpPromptFanIn nodes=7 edges=7
