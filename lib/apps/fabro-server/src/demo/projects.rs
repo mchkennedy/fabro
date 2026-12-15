@@ -60,7 +60,7 @@ pub(crate) fn projects() -> Vec<Project> {
     ]
 }
 
-fn find(id: &str) -> Result<Project, ApiError> {
+pub(super) fn find(id: &str) -> Result<Project, ApiError> {
     projects()
         .into_iter()
         .find(|project| project.id.as_str() == id)

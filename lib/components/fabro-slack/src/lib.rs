@@ -4,6 +4,7 @@ pub mod config;
 pub mod connection;
 pub mod dispatch;
 pub mod interaction;
+pub mod manifest;
 pub mod payload;
 pub mod socket;
 pub mod threads;

@@ -29,6 +29,7 @@ mod final_patch;
 mod git_checkout;
 pub mod github_webhooks;
 pub mod install;
+mod integration_settings;
 mod interp;
 pub mod jwt_auth;
 pub mod manifest_validation;

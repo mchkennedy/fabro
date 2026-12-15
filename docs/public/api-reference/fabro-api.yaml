@@ -5543,6 +5543,102 @@ paths:
               schema:
                 $ref: "#/components/schemas/SystemIntegrationsResponse"
 
+  /api/v1/system/integrations/slack:
+    put:
+      operationId: updateSlackIntegration
+      tags: [System]
+      summary: Update the Slack Integration
+      description: |
+        Saves Slack's settings and restarts only the Slack service. New tokens
+        are checked against Slack first: the bot token with `auth.test`, the
+        app-level token by opening a Socket Mode connection. They are written
+        to the vault as `FABRO_SLACK_BOT_TOKEN` and `FABRO_SLACK_APP_TOKEN`
+        and are never returned. A token left out keeps the stored one. Once
+        saved, these settings replace `[server.integrations.slack]` in
+        `settings.toml`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSlackIntegrationRequest"
+      responses:
+        "200":
+          description: Slack's status after the restart
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemIntegrationStatus"
+        "400":
+          description: Invalid default channel id (`invalid_channel`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A token Slack refused (`invalid_bot_token`, `invalid_app_token`), or Slack enabled without both tokens (`missing_credentials`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/system/integrations/slack/channels:
+    get:
+      operationId: listSlackChannels
+      tags: [System]
+      summary: List Slack Channels
+      description: |
+        The public and private channels the Slack bot is a member of, for the
+        channel pickers. Invite the bot to a channel to list it.
+      responses:
+        "200":
+          description: Channels the bot is in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackChannelListResponse"
+        "409":
+          description: No Slack bot token is configured (`slack_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Slack refused the call (`slack_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/system/integrations/slack/manifest:
+    get:
+      operationId: getSlackAppManifest
+      tags: [System]
+      summary: Retrieve the Slack App Manifest
+      description: |
+        The Slack app manifest Fabro needs (Socket Mode and interactivity on,
+        its bot scopes and events), and a link that opens Slack's "create an
+        app" page with it filled in.
+      responses:
+        "200":
+          description: The manifest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackAppManifest"
+
   /api/v1/system/df:
     get:
       operationId: getSystemDiskUsage
@@ -6297,6 +6393,60 @@ paths:
                 $ref: "#/components/schemas/AttentionListResponse"
         "404":
           description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/integrations/slack/test:
+    post:
+      operationId: testProjectSlackChannel
+      tags: [Projects]
+      summary: Post a test message to a project's Slack channel
+      description: |
+        Posts a short test message to the project's bound channel, to check
+        that the bot can post there.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: The message was posted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackTestMessageResult"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Slack is not running (`slack_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The project has no channel (`no_project_channel`), or the bot is not a member of it (`not_in_channel`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Slack refused the message (`slack_error`)
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -17785,6 +17935,68 @@ components:
           type: integer
           format: int64
           description: Runs currently occupying scheduler concurrency slots.
+
+    UpdateSlackIntegrationRequest:
+      description: Slack's settings. Tokens are write-only.
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the Slack service runs.
+        bot_token:
+          type: string
+          description: A new bot token (`xoxb-…`). Left out, the stored one is kept.
+        app_token:
+          type: string
+          description: A new app-level token (`xapp-…`) with `connections:write`. Left out, the stored one is kept.
+        default_channel_id:
+          type: ["string", "null"]
+          description: The channel for questions and notifications that name no other, such as `C0123ABCD`. Null or left out for none.
+
+    SlackChannel:
+      description: A Slack channel the bot is a member of.
+      type: object
+      required: [id, name, is_private]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        is_private:
+          type: boolean
+
+    SlackChannelListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SlackChannel"
+
+    SlackAppManifest:
+      description: The Slack app manifest Fabro needs.
+      type: object
+      required: [manifest, create_url]
+      properties:
+        manifest:
+          type: object
+          additionalProperties: true
+          description: The manifest, as Slack's JSON manifest format.
+        create_url:
+          type: string
+          description: Slack's "create an app from a manifest" link with this manifest filled in.
+
+    SlackTestMessageResult:
+      description: A test message posted to a project's channel.
+      type: object
+      required: [channel_id, message_ts]
+      properties:
+        channel_id:
+          type: string
+        message_ts:
+          type: string
 
     SystemIntegrationsResponse:
       description: Runtime status for server integrations.

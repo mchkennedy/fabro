@@ -30,13 +30,21 @@ import type { PruneRunsRequest } from '../models';
 // @ts-ignore
 import type { PruneRunsResponse } from '../models';
 // @ts-ignore
+import type { SlackAppManifest } from '../models';
+// @ts-ignore
+import type { SlackChannelListResponse } from '../models';
+// @ts-ignore
 import type { SystemInfoResponse } from '../models';
+// @ts-ignore
+import type { SystemIntegrationStatus } from '../models';
 // @ts-ignore
 import type { SystemIntegrationsResponse } from '../models';
 // @ts-ignore
 import type { SystemRepairRunsResponse } from '../models';
 // @ts-ignore
 import type { SystemResourcesResponse } from '../models';
+// @ts-ignore
+import type { UpdateSlackIntegrationRequest } from '../models';
 /**
  * SystemApi - axios parameter creator
  */
@@ -73,6 +81,42 @@ export const SystemApiAxiosParamCreator = function (configuration?: Configuratio
             }
 
             localVarHeaderParameter['Accept'] = 'text/event-stream';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The Slack app manifest Fabro needs (Socket Mode and interactivity on, its bot scopes and events), and a link that opens Slack\'s \"create an app\" page with it filled in.
+         * @summary Retrieve the Slack App Manifest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getSlackAppManifest: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/system/integrations/slack/manifest`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -269,6 +313,42 @@ export const SystemApiAxiosParamCreator = function (configuration?: Configuratio
             };
         },
         /**
+         * The public and private channels the Slack bot is a member of, for the channel pickers. Invite the bot to a channel to list it.
+         * @summary List Slack Channels
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listSlackChannels: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/system/integrations/slack/channels`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
@@ -309,6 +389,47 @@ export const SystemApiAxiosParamCreator = function (configuration?: Configuratio
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * Saves Slack\'s settings and restarts only the Slack service. New tokens are checked against Slack first: the bot token with `auth.test`, the app-level token by opening a Socket Mode connection. They are written to the vault as `FABRO_SLACK_BOT_TOKEN` and `FABRO_SLACK_APP_TOKEN` and are never returned. A token left out keeps the stored one. Once saved, these settings replace `[server.integrations.slack]` in `settings.toml`.
+         * @summary Update the Slack Integration
+         * @param {UpdateSlackIntegrationRequest} updateSlackIntegrationRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateSlackIntegration: async (updateSlackIntegrationRequest: UpdateSlackIntegrationRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'updateSlackIntegrationRequest' is not null or undefined
+            assertParamExists('updateSlackIntegration', 'updateSlackIntegrationRequest', updateSlackIntegrationRequest)
+            const localVarPath = `/api/v1/system/integrations/slack`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(updateSlackIntegrationRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -329,6 +450,18 @@ export const SystemApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.attachEvents(runId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['SystemApi.attachEvents']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The Slack app manifest Fabro needs (Socket Mode and interactivity on, its bot scopes and events), and a link that opens Slack\'s \"create an app\" page with it filled in.
+         * @summary Retrieve the Slack App Manifest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getSlackAppManifest(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SlackAppManifest>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getSlackAppManifest(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['SystemApi.getSlackAppManifest']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -393,6 +526,18 @@ export const SystemApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The public and private channels the Slack bot is a member of, for the channel pickers. Invite the bot to a channel to list it.
+         * @summary List Slack Channels
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listSlackChannels(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SlackChannelListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listSlackChannels(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['SystemApi.listSlackChannels']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
@@ -403,6 +548,19 @@ export const SystemApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.pruneRuns(pruneRunsRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['SystemApi.pruneRuns']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Saves Slack\'s settings and restarts only the Slack service. New tokens are checked against Slack first: the bot token with `auth.test`, the app-level token by opening a Socket Mode connection. They are written to the vault as `FABRO_SLACK_BOT_TOKEN` and `FABRO_SLACK_APP_TOKEN` and are never returned. A token left out keeps the stored one. Once saved, these settings replace `[server.integrations.slack]` in `settings.toml`.
+         * @summary Update the Slack Integration
+         * @param {UpdateSlackIntegrationRequest} updateSlackIntegrationRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async updateSlackIntegration(updateSlackIntegrationRequest: UpdateSlackIntegrationRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SystemIntegrationStatus>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updateSlackIntegration(updateSlackIntegrationRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['SystemApi.updateSlackIntegration']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
     }
@@ -423,6 +581,15 @@ export const SystemApiFactory = function (configuration?: Configuration, basePat
          */
         attachEvents(runId?: string, options?: RawAxiosRequestConfig): AxiosPromise<string> {
             return localVarFp.attachEvents(runId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The Slack app manifest Fabro needs (Socket Mode and interactivity on, its bot scopes and events), and a link that opens Slack\'s \"create an app\" page with it filled in.
+         * @summary Retrieve the Slack App Manifest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getSlackAppManifest(options?: RawAxiosRequestConfig): AxiosPromise<SlackAppManifest> {
+            return localVarFp.getSlackAppManifest(options).then((request) => request(axios, basePath));
         },
         /**
          * Returns disk usage for the server storage directory.
@@ -471,6 +638,15 @@ export const SystemApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.getSystemResources(options).then((request) => request(axios, basePath));
         },
         /**
+         * The public and private channels the Slack bot is a member of, for the channel pickers. Invite the bot to a channel to list it.
+         * @summary List Slack Channels
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listSlackChannels(options?: RawAxiosRequestConfig): AxiosPromise<SlackChannelListResponse> {
+            return localVarFp.listSlackChannels(options).then((request) => request(axios, basePath));
+        },
+        /**
          * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
@@ -479,6 +655,16 @@ export const SystemApiFactory = function (configuration?: Configuration, basePat
          */
         pruneRuns(pruneRunsRequest: PruneRunsRequest, options?: RawAxiosRequestConfig): AxiosPromise<PruneRunsResponse> {
             return localVarFp.pruneRuns(pruneRunsRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Saves Slack\'s settings and restarts only the Slack service. New tokens are checked against Slack first: the bot token with `auth.test`, the app-level token by opening a Socket Mode connection. They are written to the vault as `FABRO_SLACK_BOT_TOKEN` and `FABRO_SLACK_APP_TOKEN` and are never returned. A token left out keeps the stored one. Once saved, these settings replace `[server.integrations.slack]` in `settings.toml`.
+         * @summary Update the Slack Integration
+         * @param {UpdateSlackIntegrationRequest} updateSlackIntegrationRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateSlackIntegration(updateSlackIntegrationRequest: UpdateSlackIntegrationRequest, options?: RawAxiosRequestConfig): AxiosPromise<SystemIntegrationStatus> {
+            return localVarFp.updateSlackIntegration(updateSlackIntegrationRequest, options).then((request) => request(axios, basePath));
         },
     };
 };
@@ -496,6 +682,16 @@ export class SystemApi extends BaseAPI {
      */
     public attachEvents(runId?: string, options?: RawAxiosRequestConfig) {
         return SystemApiFp(this.configuration).attachEvents(runId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The Slack app manifest Fabro needs (Socket Mode and interactivity on, its bot scopes and events), and a link that opens Slack\'s \"create an app\" page with it filled in.
+     * @summary Retrieve the Slack App Manifest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getSlackAppManifest(options?: RawAxiosRequestConfig) {
+        return SystemApiFp(this.configuration).getSlackAppManifest(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -550,6 +746,16 @@ export class SystemApi extends BaseAPI {
     }
 
     /**
+     * The public and private channels the Slack bot is a member of, for the channel pickers. Invite the bot to a channel to list it.
+     * @summary List Slack Channels
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listSlackChannels(options?: RawAxiosRequestConfig) {
+        return SystemApiFp(this.configuration).listSlackChannels(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
      * @summary Prune Runs
      * @param {PruneRunsRequest} pruneRunsRequest
@@ -558,5 +764,16 @@ export class SystemApi extends BaseAPI {
      */
     public pruneRuns(pruneRunsRequest: PruneRunsRequest, options?: RawAxiosRequestConfig) {
         return SystemApiFp(this.configuration).pruneRuns(pruneRunsRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Saves Slack\'s settings and restarts only the Slack service. New tokens are checked against Slack first: the bot token with `auth.test`, the app-level token by opening a Socket Mode connection. They are written to the vault as `FABRO_SLACK_BOT_TOKEN` and `FABRO_SLACK_APP_TOKEN` and are never returned. A token left out keeps the stored one. Once saved, these settings replace `[server.integrations.slack]` in `settings.toml`.
+     * @summary Update the Slack Integration
+     * @param {UpdateSlackIntegrationRequest} updateSlackIntegrationRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public updateSlackIntegration(updateSlackIntegrationRequest: UpdateSlackIntegrationRequest, options?: RawAxiosRequestConfig) {
+        return SystemApiFp(this.configuration).updateSlackIntegration(updateSlackIntegrationRequest, options).then((request) => request(this.axios, this.basePath));
     }
 }

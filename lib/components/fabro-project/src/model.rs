@@ -343,11 +343,7 @@ fn normalize_settings(
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty());
     if let Some(channel_id) = &settings.slack.channel_id {
-        let valid = (2..=24).contains(&channel_id.len())
-            && channel_id
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
-        if !valid {
+        if !is_slack_channel_id(channel_id) {
             return Err(ProjectValidationError::InvalidSlackChannel {
                 value: channel_id.clone(),
             });
@@ -364,6 +360,15 @@ fn normalize_settings(
     settings.slack.notify.sort();
     settings.slack.notify.dedup();
     Ok(settings)
+}
+
+/// Whether `value` looks like a Slack channel id, such as `C0123ABCD`.
+#[must_use]
+pub fn is_slack_channel_id(value: &str) -> bool {
+    (2..=24).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
 
 #[cfg(test)]

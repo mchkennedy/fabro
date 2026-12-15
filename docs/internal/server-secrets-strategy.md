@@ -152,7 +152,11 @@ There is no startup-time secret generation or import of optional integration sec
 ## Rotation
 
 - Secret rotation requires restart.
-- Live rotation is intentionally unsupported.
+- Live rotation is intentionally unsupported, with one exception: the Slack
+  tokens (`FABRO_SLACK_BOT_TOKEN`, `FABRO_SLACK_APP_TOKEN`) are rotated
+  through `PUT /api/v1/system/integrations/slack`. It checks the new tokens
+  against Slack, writes them to the vault, and restarts only the Slack
+  service (`server/slack_supervisor.rs`). The endpoint never returns a token.
 
 ## Adding A New Server Secret
 

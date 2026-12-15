@@ -43,6 +43,8 @@ import type { ProjectWorkflowCatalog } from '../models';
 import type { ReplaceProjectRequest } from '../models';
 // @ts-ignore
 import type { Run } from '../models';
+// @ts-ignore
+import type { SlackTestMessageResult } from '../models';
 /**
  * ProjectsApi - axios parameter creator
  */
@@ -513,6 +515,46 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * Posts a short test message to the project\'s bound channel, to check that the bot can post there.
+         * @summary Post a test message to a project\'s Slack channel
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        testProjectSlackChannel: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('testProjectSlackChannel', 'id', id)
+            const localVarPath = `/api/v1/projects/{id}/integrations/slack/test`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -664,6 +706,19 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
             const localVarOperationServerBasePath = operationServerMap['ProjectsApi.retrieveProject']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
+        /**
+         * Posts a short test message to the project\'s bound channel, to check that the bot can post there.
+         * @summary Post a test message to a project\'s Slack channel
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async testProjectSlackChannel(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SlackTestMessageResult>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.testProjectSlackChannel(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ProjectsApi.testProjectSlackChannel']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
     }
 };
 
@@ -784,6 +839,16 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
          */
         retrieveProject(id: string, options?: RawAxiosRequestConfig): AxiosPromise<Project> {
             return localVarFp.retrieveProject(id, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Posts a short test message to the project\'s bound channel, to check that the bot can post there.
+         * @summary Post a test message to a project\'s Slack channel
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        testProjectSlackChannel(id: string, options?: RawAxiosRequestConfig): AxiosPromise<SlackTestMessageResult> {
+            return localVarFp.testProjectSlackChannel(id, options).then((request) => request(axios, basePath));
         },
     };
 };
@@ -912,6 +977,17 @@ export class ProjectsApi extends BaseAPI {
      */
     public retrieveProject(id: string, options?: RawAxiosRequestConfig) {
         return ProjectsApiFp(this.configuration).retrieveProject(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Posts a short test message to the project\'s bound channel, to check that the bot can post there.
+     * @summary Post a test message to a project\'s Slack channel
+     * @param {string} id Unique project identifier.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public testProjectSlackChannel(id: string, options?: RawAxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).testProjectSlackChannel(id, options).then((request) => request(this.axios, this.basePath));
     }
 }
 

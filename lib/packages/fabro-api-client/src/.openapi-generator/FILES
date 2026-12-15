@@ -564,8 +564,12 @@ models/session-summary.ts
 models/session-turn.ts
 models/skill-activation-source.ts
 models/skill-summary.ts
+models/slack-app-manifest.ts
+models/slack-channel-list-response.ts
+models/slack-channel.ts
 models/slack-integration-settings.ts
 models/slack-project-settings.ts
+models/slack-test-message-result.ts
 models/speed.ts
 models/ssh-access-request.ts
 models/ssh-access-response.ts
@@ -623,6 +627,7 @@ models/tool-source.ts
 models/tool-summary.ts
 models/update-run-parent-request.ts
 models/update-run-request.ts
+models/update-slack-integration-request.ts
 models/update-variable-request.ts
 models/usage-by-model.ts
 models/usage-model-ref.ts

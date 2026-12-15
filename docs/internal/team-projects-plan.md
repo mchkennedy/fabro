@@ -702,6 +702,27 @@ Not adopted:
   cursor; comments older than the project skipped; label events only with
   `label_triggers`; the delivery-mode default; `poll` resolves without
   `server.api.url`. Not verified against GitHub itself.
+- **Phase 6, Slack runtime configuration.** `fabro-slack`: `run_with_status`
+  takes a `CancellationToken`; `SlackClient` carries its API base (used for
+  `apps.connections.open` too) and gains `auth_test` and `member_channels`
+  (`users.conversations`, paged); new `manifest` module (the app manifest
+  and Slack's create-app link). `fabro-server/src/server/slack_supervisor.rs`
+  owns the running service: `apply` stops it and starts one from the given
+  settings and the vault's tokens; the event observer and the Socket Mode
+  connection share one cancellation token. New `integration_settings` table
+  (migration `2026121504`) and store. Endpoints `PUT
+  /system/integrations/slack` (tokens checked with `auth.test` and
+  `apps.connections.open`, written to the vault under the existing names,
+  never returned), `GET /system/integrations/slack/channels`, `GET
+  /system/integrations/slack/manifest` and `POST
+  /projects/{id}/integrations/slack/test` (`not_in_channel` reported as its
+  own code), with demo stubs and the TS client. `GET /system/integrations`
+  reads the saved settings. The secrets strategy's Rotation section names the
+  Slack exception. Tests run against an httpmock Slack: tokens checked and
+  stored, a refused token not stored, missing tokens and a bad channel id
+  refused, Slack turned off, channels listed, the manifest, the test
+  message's `not_in_channel` and success, no response carrying a token, and a
+  cancelled connection stopping. Not verified against Slack itself.
 
 ## Departures
 
@@ -780,3 +801,21 @@ Not adopted:
   than 100 is read over the following minutes; issue events cannot be
   filtered by time, so more than 100 issue events in one minute can drop
   labels.
+- **The first Slack service.** The server still builds its first Slack
+  service from `settings.toml` while building its state (the existing tests
+  read it there); when the router starts, the supervisor reads the stored
+  settings and, if there are any, replaces that service before it connects.
+  Changes to `[server.integrations.slack]` in `settings.toml` still need a
+  restart, as before.
+- **Integration settings store location.** `IntegrationSettingsStore` lives
+  in `fabro-server` (`src/integration_settings.rs`): it is server
+  configuration, not part of the project model.
+- **Slack save semantics.** A token left out of `PUT
+  /system/integrations/slack` keeps the stored one; enabling Slack without
+  both tokens (given or stored) is refused with `missing_credentials`; a
+  default channel must be a channel id. The app-level token is checked by
+  calling `apps.connections.open`, which issues a Socket Mode URL without
+  opening the WebSocket.
+- **Project test message.** `POST /projects/{id}/integrations/slack/test`
+  answers `409 slack_not_configured` when the Slack service is not running
+  and `422 no_project_channel` when the project has no channel.

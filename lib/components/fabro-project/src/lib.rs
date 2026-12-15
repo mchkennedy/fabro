@@ -14,7 +14,7 @@ pub use id::{ProjectId, ProjectRevision, ProjectRevisionParseError};
 pub use model::{
     GithubProjectSettings, MAX_ACTIVE_TRIGGERED_RUNS_LIMIT, PROJECT_SETTINGS_VERSION, Project,
     ProjectDraft, ProjectNotifyEvent, ProjectReplace, ProjectSettings, SlackProjectSettings,
-    canonical_repository, default_project_id, is_valid_workflow_slug,
+    canonical_repository, default_project_id, is_slack_channel_id, is_valid_workflow_slug,
 };
 pub use poll_cursors::{PollCursor, PollCursorStore, PollStream};
 pub use store::ProjectStore;

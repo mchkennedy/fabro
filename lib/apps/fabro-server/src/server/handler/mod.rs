@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::{HeaderMap, HeaderValue, header};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde::Serialize;
 
 use super::{ApiError, AppState, IntoResponse, Json, Response, StatusCode, demo};
@@ -29,6 +29,7 @@ mod sandbox;
 mod sandboxes;
 mod secrets;
 mod sessions;
+mod slack;
 mod steer;
 pub(in crate::server) mod system;
 mod usage;
@@ -209,6 +210,22 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
         .route("/settings", get(demo::get_server_settings))
         .route("/system/info", get(demo::get_system_info))
         .route("/system/integrations", get(demo::get_system_integrations))
+        .route(
+            "/system/integrations/slack",
+            put(demo::slack::update_slack_integration),
+        )
+        .route(
+            "/system/integrations/slack/channels",
+            get(demo::slack::list_slack_channels),
+        )
+        .route(
+            "/system/integrations/slack/manifest",
+            get(demo::slack::get_slack_app_manifest),
+        )
+        .route(
+            "/projects/{id}/integrations/slack/test",
+            post(demo::slack::test_project_slack_channel),
+        )
         .route("/system/resources", get(demo::get_system_resources))
         .route("/system/df", get(demo::get_system_disk_usage))
         .route("/system/repair/runs", get(demo::get_system_repair_runs))
@@ -268,5 +285,6 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(sessions::routes())
         .merge(run_mcp::routes())
         .merge(system::routes())
+        .merge(slack::routes())
         .merge(completions::routes())
 }

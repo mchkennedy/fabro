@@ -67,7 +67,7 @@ use fabro_petri::providers::SandboxProviderConfig;
 use fabro_petri::prune::{self, PruneError, PruneRequest};
 use fabro_project::{PollCursorStore, ProjectStore, TriggerEventStore};
 use fabro_redact::redact_jsonl_line;
-use fabro_slack::client::{PostedMessage as SlackPostedMessage, SlackClient};
+use fabro_slack::client::{self as slack_client, PostedMessage as SlackPostedMessage, SlackClient};
 use fabro_slack::config::{
     SlackCredentialResolution,
     resolve_credentials_status_with_lookup as resolve_slack_credentials_status_with_lookup,
@@ -115,7 +115,6 @@ use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::runtime::Builder as TokioRuntimeBuilder;
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
@@ -138,6 +137,7 @@ use crate::git_checkout::{GitIsolation, GitRepoCache};
 use crate::github_webhooks::{
     WEBHOOK_ROUTE, WEBHOOK_SECRET_ENV, parse_event_metadata, verify_signature,
 };
+use crate::integration_settings::IntegrationSettingsStore;
 use crate::jwt_auth::{self, AuthMode};
 use crate::petri_runs::PetriRuns;
 use crate::principal_middleware::{
@@ -176,6 +176,7 @@ mod pull_request_supervisor;
 pub(crate) mod resource_sampler;
 pub(crate) mod run_records;
 mod session_runtime;
+pub(crate) mod slack_supervisor;
 pub(crate) mod stream_follower;
 
 pub(crate) use automation_scheduler::spawn_automation_scheduler;
@@ -619,7 +620,7 @@ fn sanitize_integration_error(error: &str) -> String {
 }
 
 #[derive(Clone)]
-struct SlackService {
+pub(crate) struct SlackService {
     client:          SlackClient,
     app_token:       String,
     default_channel: Option<String>,
@@ -629,9 +630,13 @@ struct SlackService {
 }
 
 impl SlackService {
-    fn new(bot_token: String, app_token: String, default_channel: Option<String>) -> Self {
+    fn with_client(
+        client: SlackClient,
+        app_token: String,
+        default_channel: Option<String>,
+    ) -> Self {
         Self {
-            client: SlackClient::new(bot_token),
+            client,
             app_token,
             default_channel,
             posted_messages: Arc::new(Mutex::new(HashMap::new())),
@@ -1194,31 +1199,42 @@ pub struct AppState {
     shutting_down: AtomicBool,
     /// Test switch: execute runs in this process instead of a worker.
     execute_in_process: bool,
-    slack_service: Option<Arc<SlackService>>,
-    slack_started: AtomicBool,
+    /// The Slack service, restarted when its settings change.
+    pub(crate) slack: slack_supervisor::SlackSupervisor,
+    /// The Slack Web API base, replaced in tests.
+    slack_api_base_url: std::sync::RwLock<String>,
 }
 
 pub(crate) struct AppStores {
-    pub(crate) runs:            Arc<Database>,
-    pub(crate) run_summaries:   Arc<RunSummaryStore>,
+    pub(crate) runs:                 Arc<Database>,
+    pub(crate) run_summaries:        Arc<RunSummaryStore>,
     /// Ask Fabro conversations, keyed by session id.
-    pub(crate) session_records: Arc<RunSessionRecordStore>,
+    pub(crate) session_records:      Arc<RunSessionRecordStore>,
     /// The events of Ask Fabro sessions, numbered per session.
-    pub(crate) session_events:  Arc<RunSessionEventStore>,
-    pub(crate) auth_codes:      Arc<AuthCodeStore>,
-    pub(crate) auth_sessions:   Arc<AuthSessionStore>,
-    pub(crate) automations:     Arc<AutomationStore>,
-    pub(crate) projects:        Arc<ProjectStore>,
-    pub(crate) trigger_events:  Arc<TriggerEventStore>,
-    pub(crate) poll_cursors:    Arc<PollCursorStore>,
-    pub(crate) environments:    Arc<EnvironmentStore>,
-    pub(crate) mcp_servers:     Arc<McpServerStore>,
-    pub(crate) vault:           Arc<SecretStore>,
-    pub(crate) variables:       Arc<VariableStore>,
+    pub(crate) session_events:       Arc<RunSessionEventStore>,
+    pub(crate) auth_codes:           Arc<AuthCodeStore>,
+    pub(crate) auth_sessions:        Arc<AuthSessionStore>,
+    pub(crate) automations:          Arc<AutomationStore>,
+    pub(crate) projects:             Arc<ProjectStore>,
+    pub(crate) trigger_events:       Arc<TriggerEventStore>,
+    pub(crate) poll_cursors:         Arc<PollCursorStore>,
+    pub(crate) integration_settings: Arc<IntegrationSettingsStore>,
+    pub(crate) environments:         Arc<EnvironmentStore>,
+    pub(crate) mcp_servers:          Arc<McpServerStore>,
+    pub(crate) vault:                Arc<SecretStore>,
+    pub(crate) variables:            Arc<VariableStore>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl AppState {
+    /// Point Slack calls at a test server.
+    pub fn set_test_slack_api_base(&self, api_base: String) {
+        *self
+            .slack_api_base_url
+            .write()
+            .expect("slack api base lock poisoned") = api_base;
+    }
+
     /// Access the auth session store so tests can seed CLI sessions against
     /// the same SQLite pool the router reads from.
     #[must_use]
@@ -1288,6 +1304,22 @@ impl AppState {
 
     pub(crate) fn poll_cursor_store(&self) -> &PollCursorStore {
         &self.stores.poll_cursors
+    }
+
+    pub(crate) fn integration_settings_store(&self) -> &IntegrationSettingsStore {
+        &self.stores.integration_settings
+    }
+
+    /// The Slack service now running (or built at startup), if any.
+    pub(crate) fn slack_service(&self) -> Option<Arc<SlackService>> {
+        self.slack.service()
+    }
+
+    pub(crate) fn slack_api_base(&self) -> String {
+        self.slack_api_base_url
+            .read()
+            .expect("slack api base lock poisoned")
+            .clone()
     }
 
     pub(crate) fn environment_store(&self) -> &EnvironmentStore {
@@ -1879,57 +1911,6 @@ fn decode_secret_pem(name: &str, raw: &str) -> Result<String, String> {
         .map_err(|err| format!("{name} base64 decoded to invalid UTF-8: {err}"))
 }
 
-fn start_optional_slack_service(state: &Arc<AppState>) {
-    let Some(service) = state.slack_service.clone() else {
-        return;
-    };
-    if state.slack_started.swap(true, Ordering::SeqCst) {
-        return;
-    }
-
-    let event_state = Arc::clone(state);
-    let event_service = Arc::clone(&service);
-    tokio::spawn(async move {
-        let mut rx = event_state.global_event_tx.subscribe();
-        loop {
-            match rx.recv().await {
-                Ok(item) => {
-                    event_service
-                        .observe(
-                            event_state.as_ref(),
-                            item.run_id,
-                            std::slice::from_ref(&item),
-                        )
-                        .await;
-                }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
-        }
-    });
-
-    let socket_state = Arc::clone(state);
-    tokio::spawn(async move {
-        let submit_service = Arc::clone(&service);
-        let on_submit: Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync> =
-            Arc::new(move |submission| {
-                let state = Arc::clone(&socket_state);
-                let service = Arc::clone(&submit_service);
-                tokio::spawn(async move {
-                    service.submit_answer(state, submission).await;
-                });
-            });
-        slack_connection::run_with_status(
-            &service.client,
-            &service.app_token,
-            &service.thread_registry,
-            on_submit,
-            service.status_sink(),
-        )
-        .await;
-    });
-}
-
 /// Build the axum Router with all run endpoints and embedded static assets.
 #[allow(
     clippy::needless_pass_by_value,
@@ -1975,7 +1956,7 @@ pub fn build_router_with_options(
     auth_mode: &AuthMode,
     options: RouterOptions,
 ) -> Router {
-    start_optional_slack_service(&state);
+    slack_supervisor::SlackSupervisor::start(&state);
     let RouterOptions {
         web_enabled,
         static_asset_root,
@@ -2648,6 +2629,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let project_store = Arc::new(ProjectStore::new(db_pool.clone()));
     let trigger_event_store = Arc::new(TriggerEventStore::new(db_pool.clone()));
     let poll_cursor_store = Arc::new(PollCursorStore::new(db_pool.clone()));
+    let integration_settings_store = Arc::new(IntegrationSettingsStore::new(db_pool.clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
         .server
@@ -2718,6 +2700,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             http_client.clone(),
         )
     });
+    let slack_api_base_url = slack_client::default_api_base();
     let slack_service = {
         let slack_settings = &current_server_settings.server.integrations.slack;
         if slack_settings.enabled {
@@ -2730,8 +2713,16 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
                         default_channel_configured = default_channel.is_some(),
                         "Slack integration enabled"
                     );
-                    Some(Arc::new(SlackService::new(
-                        credentials.bot_token,
+                    let client = match &http_client {
+                        Some(http) => SlackClient::with_api_base_and_http(
+                            credentials.bot_token,
+                            slack_api_base_url.clone(),
+                            http.clone(),
+                        ),
+                        None => SlackClient::new(credentials.bot_token),
+                    };
+                    Some(Arc::new(SlackService::with_client(
+                        client,
                         credentials.app_token,
                         default_channel,
                     )))
@@ -2805,6 +2796,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             projects: project_store,
             trigger_events: trigger_event_store,
             poll_cursors: poll_cursor_store,
+            integration_settings: integration_settings_store,
             environments: environment_store,
             mcp_servers: mcp_server_store,
             vault: secret_store,
@@ -2860,8 +2852,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         shutdown,
         shutting_down: AtomicBool::new(false),
         execute_in_process,
-        slack_service,
-        slack_started: AtomicBool::new(false),
+        slack: slack_supervisor::SlackSupervisor::new(slack_service),
+        slack_api_base_url: std::sync::RwLock::new(slack_api_base_url),
     }))
 }
 
