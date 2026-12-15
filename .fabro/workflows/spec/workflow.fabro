@@ -1,0 +1,61 @@
+// Turns a request into a work spec at docs/specs/<slug>.md.
+//   fabro run spec -I slug=<slug> -I request="<what is wanted>"
+digraph Spec {
+    graph [goal="Write the work spec docs/specs/{{ inputs.slug }}.md", rankdir=LR, max_node_visits=12]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    inputs_ok [label="Check inputs", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="case {{ inputs.slug }} in ''|*[!a-z0-9-]*) echo 'slug must use only lowercase letters, digits and dashes' >&2; exit 1;; esac"]
+
+    draft [label="Draft spec",
+        prompt="Write a work spec for the request below.
+
+Request:
+{{ inputs.request }}
+
+Before writing, read AGENTS.md, CONTRIBUTING.md and README.md if they exist, and explore the code the request touches so the spec matches how the project works today.
+
+Save the spec at docs/specs/{{ inputs.slug }}.md and follow the structure in docs/specs/TEMPLATE.md.
+
+Rules:
+- State the problem and who has it before anything else.
+- Number every requirement. Each one must be specific enough that a test could show it is met.
+- Write acceptance criteria that cover every requirement.
+- State non-goals, so the scope is clear.
+- List what you could not decide under Open questions. Do not guess.
+- Describe what is needed, not how to build it. Do not change any code."]
+
+    critique [label="Critique spec",
+        prompt="Review docs/specs/{{ inputs.slug }}.md as an engineer who must build from it and cannot ask its author anything.
+
+Check:
+- Is every requirement unambiguous and testable?
+- Do the acceptance criteria cover every requirement?
+- Does any statement about the existing code disagree with the repository? Check the code.
+- Do any requirements contradict each other?
+- Is anything in scope that the request did not ask for?
+
+Fix what you find directly in the file. Move anything that only the requester can decide to Open questions. Change no other file."]
+
+    spec_exists [label="Spec written?", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="test -s docs/specs/{{ inputs.slug }}.md || { echo 'the spec file was not written' >&2; exit 1; }"]
+
+    gate [shape=hexagon, label="Review the spec at docs/specs/. Approve it, reject it, or type what to change."]
+    revise [label="Revise spec", fidelity="summary:high", max_visits=5,
+        prompt="A reviewer asked for changes to docs/specs/{{ inputs.slug }}.md. Their feedback is the latest human answer in the context (key human.gate.text). Apply it to the spec. Change no other file."]
+    rejected [label="Rejected", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="echo 'the spec was rejected by the reviewer' >&2; exit 1"]
+
+    done [label="Spec ready", shape=diamond]
+
+    start -> inputs_ok
+    inputs_ok -> draft -> critique -> spec_exists
+    spec_exists -> gate
+    gate -> done     [label="[A] Approve"]
+    gate -> rejected [label="[X] Reject"]
+    gate -> revise   [freeform=true]
+    revise -> gate
+    done -> exit
+}

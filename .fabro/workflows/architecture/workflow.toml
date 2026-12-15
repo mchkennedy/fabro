@@ -1,0 +1,20 @@
+_version = 1
+
+[workflow]
+graph = "workflow.fabro"
+description = "Audit the spec, then design and plan the change"
+
+# Human gates marked optional at init. Skip one for a run with -I <name>=off.
+[run.inputs]
+gate_architecture = "on"
+
+# Settings in .fabro/project.toml are not sent with a run, so each workflow
+# carries its own.
+[run.pull_request]
+enabled = true
+draft = true
+# auto_merge = true
+
+[run.checkpoint]
+exclude_globs = ["**/target/**", "**/node_modules/**", "**/dist/**"]
+

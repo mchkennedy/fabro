@@ -1,0 +1,45 @@
+// Reviews the branch's changes before a pull request is opened, fixes what
+// must be fixed, and runs the project checks.
+//   fabro run review
+digraph Review {
+    graph [goal="Review the changes on this branch against main and fix what must be fixed", rankdir=LR, max_node_visits=12]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    setup [import="../_shared/setup.fabro"]
+
+    fork [label="Review changes", shape=component]
+    review_correctness [label="Correctness",
+        prompt="Review the changes on this branch for correctness. See them with: git diff $(git merge-base HEAD origin/main)
+
+Read the code around each change, not only the diff. Look for logic errors, unhandled failures, race conditions, broken callers, and behavior that differs from the spec or plan under docs/ if this change has one. Do not edit any file. Report findings as a list with file and line. Mark each one must-fix or optional, and give the input or sequence that triggers it. Say so plainly if you find nothing."]
+    review_security [label="Security",
+        prompt="Review the changes on this branch for security and privacy. See them with: git diff $(git merge-base HEAD origin/main)
+
+Look at input validation, injection, authentication and authorization, secrets in code or logs, and new dependencies. Do not edit any file. Report findings as a list with file and line. Mark each one must-fix or optional. Say so plainly if you find nothing."]
+    review_maintainability [label="Maintainability",
+        prompt="Review the changes on this branch for maintainability. See them with: git diff $(git merge-base HEAD origin/main)
+
+Read AGENTS.md and CONTRIBUTING.md if they exist and check the change against them. Look for duplicated logic, code that ignores an existing helper or pattern, missing or weak tests, and names or comments that mislead. Do not edit any file. Report findings as a list with file and line. Mark each one must-fix or optional. Say so plainly if you find nothing."]
+    merge [label="Collect findings", shape=tripleoctagon,
+        prompt="Combine the reviewers' findings into one list. Remove duplicates. Check each must-fix finding against the code and drop any that is wrong. Keep the must-fix or optional mark on the rest."]
+    fix [label="Fix findings",
+        prompt="Fix every must-fix finding from the review above, with a test for each behavior you change. Apply an optional finding only where it is clearly an improvement and small. If there are no must-fix findings, change nothing. End with a short summary: what was found, what was fixed, and what was left and why."]
+
+    checks [import="../_shared/checks.fabro"]
+
+    done [label="Review complete", shape=diamond]
+
+    start -> setup
+    setup -> fork
+    fork -> review_correctness
+    fork -> review_security
+    fork -> review_maintainability
+    review_correctness -> merge
+    review_security -> merge
+    review_maintainability -> merge
+    merge -> fix -> checks
+    checks -> done
+    done -> exit
+}

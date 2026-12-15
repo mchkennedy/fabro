@@ -1,0 +1,31 @@
+// Implements the plan at docs/plans/<slug>.md and runs the project checks.
+//   fabro run implement -I slug=<slug>
+digraph Implement {
+    graph [goal="Implement docs/plans/{{ inputs.slug }}.md", rankdir=LR, max_node_visits=12]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    inputs_ok [label="Check inputs", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="case {{ inputs.slug }} in ''|*[!a-z0-9-]*) echo 'slug must use only lowercase letters, digits and dashes' >&2; exit 1;; esac; test -s docs/plans/{{ inputs.slug }}.md || { echo 'no plan found for this slug under docs/plans/' >&2; exit 1; }"]
+    setup [import="../_shared/setup.fabro"]
+
+    implement [label="Implement",
+        prompt="Implement every step of docs/plans/{{ inputs.slug }}.md. The requirements are in docs/specs/{{ inputs.slug }}.md if that file exists.
+
+Read AGENTS.md and CONTRIBUTING.md if they exist and follow them.
+
+Work test-first: for each step, write the test the plan calls for, watch it fail, then write the code that makes it pass. Run the tests for the code you touch as you go.
+
+If a step of the plan cannot work as written, do what the spec requires and record the deviation and its reason at the end of the plan file under Deviations. Do not leave work for later and do not add anything the plan does not ask for."]
+
+    simplify [label="Simplify",
+        prompt="Review the changes made on this branch for the plan docs/plans/{{ inputs.slug }}.md. Look at the diff against main.
+
+Remove what is not needed: duplicated logic that an existing helper already covers, unused code, needless abstraction, and comments that restate the code. Keep behavior the same and keep every test. If nothing needs to change, change nothing."]
+
+    checks [import="../_shared/checks.fabro"]
+
+    start -> inputs_ok
+    inputs_ok -> setup -> implement -> simplify -> checks -> exit
+}

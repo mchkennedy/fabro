@@ -1,0 +1,32 @@
+// Checks that the tests cover the spec's acceptance criteria, writes the
+// missing ones, and runs the project checks.
+//   fabro run test -I slug=<slug>
+digraph Test {
+    graph [goal="Cover the acceptance criteria of docs/specs/{{ inputs.slug }}.md with tests", rankdir=LR, max_node_visits=12]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    inputs_ok [label="Check inputs", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="case {{ inputs.slug }} in ''|*[!a-z0-9-]*) echo 'slug must use only lowercase letters, digits and dashes' >&2; exit 1;; esac; test -s docs/specs/{{ inputs.slug }}.md || { echo 'no spec found for this slug under docs/specs/' >&2; exit 1; }"]
+    setup [import="../_shared/setup.fabro"]
+
+    cover [label="Cover acceptance criteria",
+        prompt="Make sure the tests on this branch prove the acceptance criteria in docs/specs/{{ inputs.slug }}.md.
+
+For each acceptance criterion, find the test that would fail if the criterion were not met. Check that it really would: read the test, and where it is cheap, break the behavior briefly and run it.
+
+Write a test for every criterion that has none, in the style and location this project already uses. Cover the failure paths and edge cases the spec names, not only the main path.
+
+Rules:
+- Do not weaken or delete an existing test.
+- If a new test fails because the implementation is wrong, fix the implementation.
+- If a criterion cannot be tested automatically, say why in your reply.
+
+Finish with a table of criterion against test name."]
+
+    checks [import="../_shared/checks.fabro"]
+
+    start -> inputs_ok
+    inputs_ok -> setup -> cover -> checks -> exit
+}

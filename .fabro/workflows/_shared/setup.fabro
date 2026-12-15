@@ -1,0 +1,11 @@
+// Installs the toolchain and dependencies. Imported by the stage workflows.
+// This is the one place to change how the sandbox is prepared.
+digraph Setup {
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    setup [label="Setup", shape=parallelogram, timeout="20m", max_retries=0, on_failure="exit",
+        script="{ command -v cargo >/dev/null || { s=$(command -v sudo || true); curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && $s ln -sf \"$HOME\"/.cargo/bin/* /usr/local/bin/; } && { cargo nextest --version >/dev/null 2>&1 || cargo install cargo-nextest --locked; } && cargo fetch && command -v bun >/dev/null || { s=$(command -v sudo || true); curl -fsSL https://bun.sh/install | bash && $s ln -sf \"$HOME\"/.bun/bin/bun /usr/local/bin/bun; } && bun install --frozen-lockfile; } 2>&1"]
+
+    start -> setup -> exit
+}

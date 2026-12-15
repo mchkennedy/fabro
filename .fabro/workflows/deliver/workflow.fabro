@@ -1,0 +1,18 @@
+// The whole path from a request to a pull request: spec, architecture
+// review, implementation, tests and review. Each stage is the workflow of the
+// same name, imported, so a change to a stage changes it here too.
+//   fabro run deliver -I slug=<slug> -I request="<what is wanted>"
+digraph Deliver {
+    graph [goal="Deliver {{ inputs.slug }}: {{ inputs.request }}", rankdir=LR, max_node_visits=12]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    spec         [import="../spec/workflow.fabro"]
+    architecture [import="../architecture/workflow.fabro"]
+    implement    [import="../implement/workflow.fabro"]
+    test         [import="../test/workflow.fabro"]
+    review       [import="../review/workflow.fabro"]
+
+    start -> spec -> architecture -> implement -> test -> review -> exit
+}
