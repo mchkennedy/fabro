@@ -409,7 +409,7 @@ impl Decided {
     }
 }
 
-const ACTIVE_STATUSES: [RunStatusKind; 7] = [
+pub(super) const ACTIVE_STATUSES: [RunStatusKind; 7] = [
     RunStatusKind::Submitted,
     RunStatusKind::Pending,
     RunStatusKind::Runnable,
@@ -553,7 +553,7 @@ async fn active_triggered_runs(state: &AppState, project: &Project) -> Result<u6
 }
 
 /// The `detail` of an API error response, for the issue reply.
-async fn error_detail(response: Response) -> String {
+pub(super) async fn error_detail(response: Response) -> String {
     let fallback = format!("the run could not be created ({})", response.status());
     let Ok(bytes) = body::to_bytes(response.into_body(), 64 * 1024).await else {
         return fallback;
@@ -850,6 +850,15 @@ pub(super) mod tests {
 
         async fn run(fixture: &Fixture, event: TriggerEvent) -> Option<Handled> {
             handle(Arc::clone(&fixture.state), event, actor()).await
+        }
+
+        /// Start `brief` on the fixture's project from a GitHub comment.
+        pub(in crate::server) async fn start_brief(fixture: &Fixture) -> fabro_types::RunId {
+            let handled = run(fixture, comment("start-brief", "ada", "/fabro brief look"))
+                .await
+                .unwrap();
+            assert_eq!(handled.outcome, TriggerOutcome::Started, "{handled:?}");
+            handled.detail.parse().unwrap()
         }
 
         #[tokio::test]

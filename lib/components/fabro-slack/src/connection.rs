@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 use crate::client::{SlackApiError, SlackClient, parse_wss_url};
+use crate::commands::SlackCommand;
 use crate::dispatch::{DispatchAction, dispatch};
 use crate::payload::SlackAnswerSubmission;
 use crate::socket::{SocketAck, SocketEnvelope};
@@ -37,6 +38,24 @@ pub enum ConnectionStatusUpdate {
 }
 
 pub type ConnectionStatusSink = Arc<dyn Fn(ConnectionStatusUpdate) + Send + Sync>;
+
+/// What the connection hands to the server: answers to questions, and
+/// `@fabro` commands.
+#[derive(Clone)]
+pub struct SlackHandlers {
+    pub on_submit:  Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync>,
+    pub on_command: Arc<dyn Fn(SlackCommand) + Send + Sync>,
+}
+
+impl SlackHandlers {
+    /// Handlers that take answers and drop commands.
+    pub fn answers_only(on_submit: Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync>) -> Self {
+        Self {
+            on_submit,
+            on_command: Arc::new(|_| {}),
+        }
+    }
+}
 
 fn notify_status(sink: Option<&ConnectionStatusSink>, update: ConnectionStatusUpdate) {
     if let Some(sink) = sink {
@@ -100,7 +119,7 @@ pub async fn open_socket_url(
 async fn run_event_loop_inner(
     wss_url: &str,
     thread_registry: &ThreadRegistry,
-    on_submit: &Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync>,
+    handlers: &SlackHandlers,
     status_sink: Option<&ConnectionStatusSink>,
 ) -> Result<(), ConnectionError> {
     let (ws_stream, _) = tokio_tungstenite::connect_async(wss_url)
@@ -148,7 +167,11 @@ async fn run_event_loop_inner(
                     qid = submission.qid.as_str(),
                     "Submitting answer from Slack"
                 );
-                on_submit(submission);
+                (handlers.on_submit)(submission);
+            }
+            DispatchAction::Command(command) => {
+                debug!(channel = command.channel.as_str(), "Slack command received");
+                (handlers.on_command)(*command);
             }
             DispatchAction::Connected => {
                 info!("Slack Socket Mode handshake complete");
@@ -172,7 +195,8 @@ pub async fn run_event_loop(
     thread_registry: &ThreadRegistry,
     on_submit: &Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync>,
 ) -> Result<(), ConnectionError> {
-    run_event_loop_inner(wss_url, thread_registry, on_submit, None).await
+    let handlers = SlackHandlers::answers_only(Arc::clone(on_submit));
+    run_event_loop_inner(wss_url, thread_registry, &handlers, None).await
 }
 
 /// Top-level runner: connects, runs the event loop, and reconnects on
@@ -181,7 +205,7 @@ async fn run_inner(
     slack_client: &SlackClient,
     app_token: &str,
     thread_registry: &ThreadRegistry,
-    on_submit: Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync>,
+    handlers: SlackHandlers,
     status_sink: Option<ConnectionStatusSink>,
 ) {
     let mut backoff = std::time::Duration::from_secs(1);
@@ -207,8 +231,7 @@ async fn run_inner(
                 }
             };
 
-        match run_event_loop_inner(&wss_url, thread_registry, &on_submit, status_sink.as_ref())
-            .await
+        match run_event_loop_inner(&wss_url, thread_registry, &handlers, status_sink.as_ref()).await
         {
             Ok(()) => {
                 info!("Slack Socket Mode event loop ended; reconnecting");
@@ -233,7 +256,14 @@ pub async fn run(
     thread_registry: &ThreadRegistry,
     on_submit: Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync>,
 ) {
-    run_inner(slack_client, app_token, thread_registry, on_submit, None).await;
+    run_inner(
+        slack_client,
+        app_token,
+        thread_registry,
+        SlackHandlers::answers_only(on_submit),
+        None,
+    )
+    .await;
 }
 
 /// Run the connection, reporting its status, until `cancel` fires. Cancelling
@@ -242,7 +272,7 @@ pub async fn run_with_status(
     slack_client: &SlackClient,
     app_token: &str,
     thread_registry: &ThreadRegistry,
-    on_submit: Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync>,
+    handlers: SlackHandlers,
     status_sink: ConnectionStatusSink,
     cancel: CancellationToken,
 ) {
@@ -254,7 +284,7 @@ pub async fn run_with_status(
             slack_client,
             app_token,
             thread_registry,
-            on_submit,
+            handlers,
             Some(status_sink),
         ) => {}
     }
@@ -475,8 +505,13 @@ mod tests {
         };
 
         let _server_task = tokio::spawn(server);
-        let loop_result =
-            run_event_loop_inner(&url, &registry, &on_submit, Some(&status_sink)).await;
+        let loop_result = run_event_loop_inner(
+            &url,
+            &registry,
+            &SlackHandlers::answers_only(on_submit),
+            Some(&status_sink),
+        )
+        .await;
         assert!(loop_result.is_ok());
 
         let updates = updates.lock().unwrap();
@@ -510,7 +545,7 @@ mod tests {
                 &client,
                 "xapp-test",
                 &registry,
-                Arc::new(|_| {}),
+                SlackHandlers::answers_only(Arc::new(|_| {})),
                 sink,
                 cancel,
             ),

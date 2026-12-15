@@ -11,18 +11,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fabro_slack::client::SlackClient;
+use fabro_slack::commands::SlackCommand;
 use fabro_slack::config::{
     SlackCredentialResolution, SlackCredentials, resolve_credentials_status_with_lookup,
 };
-use fabro_slack::connection as slack_connection;
+use fabro_slack::connection::{self as slack_connection, SlackHandlers};
 use fabro_slack::payload::SlackAnswerSubmission;
+use fabro_slack::threads::ThreadRegistry;
 use fabro_static::EnvVars;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
-use super::{AppState, SlackService};
+use super::{AppState, SlackService, slack_commands};
 use crate::integration_settings::SlackRuntimeSettings;
 
 /// A running service and the token that stops it.
@@ -164,25 +166,54 @@ impl SlackSupervisor {
 
         let socket_state = Arc::clone(state);
         tokio::spawn(async move {
+            // Freeform replies to questions asked before a restart still
+            // reach their run.
+            load_open_questions(&socket_state, &service.thread_registry).await;
+            let submit_state = Arc::clone(&socket_state);
             let submit_service = Arc::clone(&service);
             let on_submit: Arc<dyn Fn(SlackAnswerSubmission) + Send + Sync> =
                 Arc::new(move |submission| {
-                    let state = Arc::clone(&socket_state);
+                    let state = Arc::clone(&submit_state);
                     let service = Arc::clone(&submit_service);
                     tokio::spawn(async move {
                         service.submit_answer(state, submission).await;
                     });
                 });
+            let command_state = Arc::clone(&socket_state);
+            let command_service = Arc::clone(&service);
+            let on_command: Arc<dyn Fn(SlackCommand) + Send + Sync> = Arc::new(move |command| {
+                let state = Arc::clone(&command_state);
+                let service = Arc::clone(&command_service);
+                tokio::spawn(slack_commands::handle(state, service, command));
+            });
             slack_connection::run_with_status(
                 &service.client,
                 &service.app_token,
                 &service.thread_registry,
-                on_submit,
+                SlackHandlers {
+                    on_submit,
+                    on_command,
+                },
                 service.status_sink(),
                 cancel,
             )
             .await;
         });
+    }
+}
+
+/// Register the open question threads stored in `slack_threads`, so
+/// replies to questions asked before a restart reach their run.
+pub(crate) async fn load_open_questions(state: &AppState, registry: &ThreadRegistry) {
+    match state.slack_thread_store().open_questions().await {
+        Ok(questions) => {
+            for question in questions {
+                if let Some(qid) = question.question_id {
+                    registry.register(&question.thread_ts, &question.run_id, &qid);
+                }
+            }
+        }
+        Err(err) => warn!(error = %err, "Loading open Slack questions failed"),
     }
 }
 

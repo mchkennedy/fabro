@@ -1,3 +1,4 @@
+use crate::commands::{self, SlackCommand};
 use crate::interaction;
 use crate::payload::{self, SlackAnswerSubmission};
 use crate::socket::{SocketEnvelope, SocketEventKind, classify_envelope};
@@ -7,6 +8,8 @@ use crate::threads::{self, ThreadRegistry};
 pub enum DispatchAction {
     Connected,
     SubmitAnswer(Box<SlackAnswerSubmission>),
+    /// A top-level `@fabro` mention.
+    Command(Box<SlackCommand>),
     Reconnect,
     Ignored,
 }
@@ -28,7 +31,10 @@ pub fn dispatch(envelope: &SocketEnvelope, thread_registry: &ThreadRegistry) -> 
                 return DispatchAction::Ignored;
             };
             let Some((thread_ts, text)) = threads::parse_thread_reply(payload) else {
-                return DispatchAction::Ignored;
+                return match commands::parse_mention(payload) {
+                    Some(command) => DispatchAction::Command(Box::new(command)),
+                    None => DispatchAction::Ignored,
+                };
             };
             let Some(question_ref) = thread_registry.resolve(&thread_ts) else {
                 return DispatchAction::Ignored;
@@ -145,6 +151,56 @@ mod tests {
         };
         let action = dispatch(&envelope, &registry);
         assert!(matches!(action, DispatchAction::Ignored));
+    }
+
+    #[test]
+    fn events_api_top_level_mention_produces_a_command() {
+        let registry = ThreadRegistry::new();
+        let envelope = SocketEnvelope {
+            envelope_type: "events_api".to_string(),
+            envelope_id:   Some("env-7".to_string()),
+            payload:       Some(serde_json::json!({
+                "team_id": "T123",
+                "event": {
+                    "type": "app_mention",
+                    "channel": "C1",
+                    "ts": "1.1",
+                    "user": "U123",
+                    "text": "<@UBOT> waiting"
+                }
+            })),
+        };
+        match dispatch(&envelope, &registry) {
+            DispatchAction::Command(command) => {
+                assert_eq!(command.channel, "C1");
+                assert_eq!(command.text, "waiting");
+            }
+            other => panic!("expected Command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn events_api_bot_mention_is_ignored() {
+        let registry = ThreadRegistry::new();
+        let envelope = SocketEnvelope {
+            envelope_type: "events_api".to_string(),
+            envelope_id:   Some("env-8".to_string()),
+            payload:       Some(serde_json::json!({
+                "team_id": "T123",
+                "event": {
+                    "type": "app_mention",
+                    "channel": "C1",
+                    "ts": "1.1",
+                    "user": "U123",
+                    "bot_id": "B1",
+                    "text": "<@UBOT> status"
+                }
+            })),
+        };
+        assert!(matches!(
+            dispatch(&envelope, &registry),
+            DispatchAction::Ignored
+        ));
     }
 
     #[test]

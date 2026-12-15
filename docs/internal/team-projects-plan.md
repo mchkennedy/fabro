@@ -723,6 +723,27 @@ Not adopted:
   refused, Slack turned off, channels listed, the manifest, the test
   message's `not_in_channel` and success, no response carrying a token, and a
   cancelled connection stopping. Not verified against Slack itself.
+- **Phase 7, Slack commands and threads.** `fabro-slack` gains `commands`
+  (a top-level `app_mention` parsed into help, status, waiting, projects,
+  brief, explore, `run <workflow>`; bot messages, edits and thread mentions
+  are not commands), a `Command` dispatch action, and `SlackHandlers`
+  (answers and commands) for the connection.
+  `fabro-server/src/server/slack_commands.rs` answers in the thread under the
+  mention: `projects` anywhere, the rest only in a channel bound to a
+  project; launches need `allow_start` and a workflow in
+  `trigger_workflows`, go through the D4 launch with input `request`, label
+  `fabro.trigger=slack` and the `Principal::Slack` creator, and record the
+  thread in the new `slack_threads` table (migration `2026121505`). Gate
+  questions go to the run's thread, else its project's channel, else the
+  default channel; freeform question threads are stored and loaded into the
+  registry when a service starts, and removed when answered. Lifecycle
+  notifications post into a Slack-started run's thread, or to the project
+  channel for the events in the project's `notify`, once each (recorded as
+  `notification.sent`). Tests: command parsing, bot and thread mentions
+  ignored, an unbound channel, a launch and its thread row, `allow_start`
+  off, a workflow outside the allowlist, a missing request, status and
+  waiting, question threads surviving a service restart, and where a run's
+  questions and notifications go.
 
 ## Departures
 
@@ -819,3 +840,16 @@ Not adopted:
 - **Project test message.** `POST /projects/{id}/integrations/slack/test`
   answers `409 slack_not_configured` when the Slack service is not running
   and `422 no_project_channel` when the project has no channel.
+- **The thread registry stays as a cache.** `fabro-slack` dispatch resolves
+  thread replies synchronously, so the in-memory registry is kept; the
+  `slack_threads` table is the record, and a new service loads the open
+  question rows into its registry before connecting.
+- **Questions in a run thread.** A question posted in a run's thread is
+  answered by replying in that thread, so its row is keyed by the thread,
+  not the question message. Two freeform questions open in one run thread
+  at once share it, and replies go to the newer.
+- **Project notifications.** Besides the run's own notification routes, a
+  lifecycle event posts once into a Slack-started run's thread (route
+  `slack.thread`), or to the project channel when the project's `notify`
+  names it (route `project.slack`). A run's project is found by its
+  `fabro.project` label, else by its GitHub repository.

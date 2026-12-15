@@ -55,6 +55,7 @@ pub mod security_headers;
 pub mod serve;
 pub mod server;
 mod server_secrets;
+mod slack_threads;
 mod spawn_env;
 mod startup;
 pub mod static_files;

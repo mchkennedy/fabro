@@ -154,6 +154,7 @@ use crate::sandbox_access::{
     SandboxInventory,
 };
 use crate::server_secrets::ServerSecrets;
+use crate::slack_threads::SlackThreadStore;
 use crate::spawn_env::apply_render_graph_env;
 use crate::worker_control::{
     LocalWorkerControlBus, WORKER_CONTROL_ACK_WAIT, WorkerControlAcks, WorkerControlBus,
@@ -176,6 +177,7 @@ mod pull_request_supervisor;
 pub(crate) mod resource_sampler;
 pub(crate) mod run_records;
 mod session_runtime;
+pub(crate) mod slack_commands;
 pub(crate) mod slack_supervisor;
 pub(crate) mod stream_follower;
 
@@ -592,8 +594,23 @@ struct SlackLifecyclePullRequest {
 /// the update that closes it.
 #[derive(Debug, Clone)]
 struct SlackPostedQuestion {
-    message: SlackPostedMessage,
-    text:    String,
+    message:   SlackPostedMessage,
+    text:      String,
+    /// The thread replies to the question arrive under: the question's own
+    /// message, or the run's thread it was posted in.
+    reply_key: String,
+}
+
+/// The notification route of posts into a run's own Slack thread.
+const SLACK_THREAD_ROUTE: &str = "slack.thread";
+/// The notification route of posts to a run's project channel.
+const PROJECT_CHANNEL_ROUTE: &str = "project.slack";
+
+/// Where a run's Slack messages go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SlackDestination {
+    channel:   String,
+    thread_ts: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -697,6 +714,7 @@ impl SlackService {
                     match record {
                         PlatformRecord::InterviewAnswered(answered) => {
                             self.finish_interview(
+                                state,
                                 run_id,
                                 &answered.question,
                                 answered.text.as_deref().unwrap_or_default(),
@@ -743,8 +761,14 @@ impl SlackService {
                                 parsed.get("question").and_then(serde_json::Value::as_str)
                             {
                                 let text = self.posted_question_text(run_id, question_id);
-                                self.finish_interview(run_id, question_id, &text, "Timed out")
-                                    .await;
+                                self.finish_interview(
+                                    state,
+                                    run_id,
+                                    question_id,
+                                    &text,
+                                    "Timed out",
+                                )
+                                .await;
                             }
                         }
                         _ => {}
@@ -754,7 +778,42 @@ impl SlackService {
         }
     }
 
-    /// Post a pending question to the default channel, once.
+    /// Where `run_id`'s questions go: the thread it was started from in
+    /// Slack, else its project's channel, else the default channel.
+    async fn destination(&self, state: &AppState, run_id: RunId) -> Option<SlackDestination> {
+        match state
+            .slack_thread_store()
+            .run_thread(&run_id.to_string())
+            .await
+        {
+            Ok(Some(thread)) => {
+                return Some(SlackDestination {
+                    channel:   thread.channel_id,
+                    thread_ts: Some(thread.thread_ts),
+                });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                warn!(run_id = %run_id, error = %err, "Reading the run's Slack thread failed");
+            }
+        }
+        if let Some(project) = slack_commands::run_project(state, &run_id).await {
+            if let Some(channel) = project.settings.slack.channel_id {
+                return Some(SlackDestination {
+                    channel,
+                    thread_ts: None,
+                });
+            }
+        }
+        self.default_channel
+            .clone()
+            .map(|channel| SlackDestination {
+                channel,
+                thread_ts: None,
+            })
+    }
+
+    /// Post a pending question where the run's messages go, once.
     async fn post_question(
         &self,
         state: &AppState,
@@ -762,9 +821,6 @@ impl SlackService {
         question_id: &str,
         run_web_url: Option<&str>,
     ) {
-        let Some(default_channel) = self.default_channel.as_deref() else {
-            return;
-        };
         let key = (run_id, question_id.to_string());
         if self
             .posted_messages
@@ -792,21 +848,46 @@ impl SlackService {
             &question,
             run_web_url,
         );
+        let Some(destination) = self.destination(state, run_id).await else {
+            return;
+        };
         if let Ok(posted) = self
             .client
-            .post_message(default_channel, &blocks, None)
+            .post_message(
+                &destination.channel,
+                &blocks,
+                destination.thread_ts.as_deref(),
+            )
             .await
         {
+            let reply_key = destination
+                .thread_ts
+                .clone()
+                .unwrap_or_else(|| posted.ts.clone());
             if question.allow_freeform || question.question_type == QuestionType::Freeform {
                 self.thread_registry
-                    .register(&posted.ts, &run_id.to_string(), question_id);
+                    .register(&reply_key, &run_id.to_string(), question_id);
+                if let Err(err) = state
+                    .slack_thread_store()
+                    .put_question(
+                        &posted.channel_id,
+                        &reply_key,
+                        &run_id.to_string(),
+                        question_id,
+                        Utc::now(),
+                    )
+                    .await
+                {
+                    warn!(run_id = %run_id, error = %err, "Recording a Slack question thread failed");
+                }
             }
             self.posted_messages
                 .lock()
                 .expect("slack posted messages lock poisoned")
                 .insert(key, SlackPostedQuestion {
                     message: posted,
-                    text:    pending.question.text.clone(),
+                    text: pending.question.text.clone(),
+                    reply_key,
                 });
         }
     }
@@ -862,10 +943,11 @@ impl SlackService {
                     && route.events.iter().any(|event| event == event_name)
             })
             .collect();
-        if routes.is_empty() {
+        routes.sort_by_key(|(route_name, _)| *route_name);
+        let project_post = self.project_notification(state, run_id, event_name).await;
+        if routes.is_empty() && project_post.is_none() {
             return;
         }
-        routes.sort_by_key(|(route_name, _)| *route_name);
 
         // A notification is sent once per route and event: the `notification.sent`
         // record is the memory that survives a restart.
@@ -950,15 +1032,94 @@ impl SlackService {
             })
         });
         join_all(posts).await;
+
+        if let Some((route_name, destination)) = project_post {
+            if sent.contains(&(route_name.to_string(), event_name.to_string())) {
+                return;
+            }
+            match self
+                .client
+                .post_message(
+                    &destination.channel,
+                    blocks,
+                    destination.thread_ts.as_deref(),
+                )
+                .await
+            {
+                Ok(posted) => {
+                    let record = PlatformRecord::NotificationSent(NotificationSentRecord {
+                        route:      route_name.to_string(),
+                        event:      event_name.to_string(),
+                        channel:    Some(posted.channel_id.clone()),
+                        thread:     destination.thread_ts.clone(),
+                        message_id: Some(posted.ts.clone()),
+                        question:   None,
+                        operation:  None,
+                    });
+                    if let Err(err) = run_records::append(state, run_id, record).await {
+                        warn!(run_id = %run_id, error = %err, "the Slack notification was sent but not recorded");
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        run_id = %run_id,
+                        event = event_name,
+                        error = %err,
+                        "Failed to post a project's Slack lifecycle notification"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The project-side post for a lifecycle event: into the thread a run
+    /// started from Slack owns (every event), else to the run's project
+    /// channel when the project's `notify` names the event.
+    async fn project_notification(
+        &self,
+        state: &AppState,
+        run_id: RunId,
+        event_name: &str,
+    ) -> Option<(&'static str, SlackDestination)> {
+        if let Ok(Some(thread)) = state
+            .slack_thread_store()
+            .run_thread(&run_id.to_string())
+            .await
+        {
+            return Some((SLACK_THREAD_ROUTE, SlackDestination {
+                channel:   thread.channel_id,
+                thread_ts: Some(thread.thread_ts),
+            }));
+        }
+        let project = slack_commands::run_project(state, &run_id).await?;
+        let channel = project.settings.slack.channel_id?;
+        let notifies = project
+            .settings
+            .slack
+            .notify
+            .iter()
+            .any(|event| <&'static str>::from(*event) == event_name);
+        notifies.then_some((PROJECT_CHANNEL_ROUTE, SlackDestination {
+            channel,
+            thread_ts: None,
+        }))
     }
 
     async fn finish_interview(
         &self,
+        state: &AppState,
         run_id: RunId,
         qid: &str,
         question_text: &str,
         answer_text: &str,
     ) {
+        if let Err(err) = state
+            .slack_thread_store()
+            .remove_question(&run_id.to_string(), qid)
+            .await
+        {
+            warn!(run_id = %run_id, error = %err, "Forgetting a Slack question thread failed");
+        }
         let key = (run_id, qid.to_string());
         let posted = self
             .posted_messages
@@ -974,7 +1135,7 @@ impl SlackService {
             question_text
         };
 
-        self.thread_registry.remove(&posted.message.ts);
+        self.thread_registry.remove(&posted.reply_key);
         let blocks = slack_blocks::answered_blocks(question_text, answer_text);
         let _ = self
             .client
@@ -1219,6 +1380,7 @@ pub(crate) struct AppStores {
     pub(crate) trigger_events:       Arc<TriggerEventStore>,
     pub(crate) poll_cursors:         Arc<PollCursorStore>,
     pub(crate) integration_settings: Arc<IntegrationSettingsStore>,
+    pub(crate) slack_threads:        Arc<SlackThreadStore>,
     pub(crate) environments:         Arc<EnvironmentStore>,
     pub(crate) mcp_servers:          Arc<McpServerStore>,
     pub(crate) vault:                Arc<SecretStore>,
@@ -1308,6 +1470,10 @@ impl AppState {
 
     pub(crate) fn integration_settings_store(&self) -> &IntegrationSettingsStore {
         &self.stores.integration_settings
+    }
+
+    pub(crate) fn slack_thread_store(&self) -> &SlackThreadStore {
+        &self.stores.slack_threads
     }
 
     /// The Slack service now running (or built at startup), if any.
@@ -2630,6 +2796,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let trigger_event_store = Arc::new(TriggerEventStore::new(db_pool.clone()));
     let poll_cursor_store = Arc::new(PollCursorStore::new(db_pool.clone()));
     let integration_settings_store = Arc::new(IntegrationSettingsStore::new(db_pool.clone()));
+    let slack_thread_store = Arc::new(SlackThreadStore::new(db_pool.clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
         .server
@@ -2797,6 +2964,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             trigger_events: trigger_event_store,
             poll_cursors: poll_cursor_store,
             integration_settings: integration_settings_store,
+            slack_threads: slack_thread_store,
             environments: environment_store,
             mcp_servers: mcp_server_store,
             vault: secret_store,
