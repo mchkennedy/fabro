@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import type {
   Project,
@@ -42,10 +42,13 @@ export function SlackPanel({
   project,
   slack,
   onChanged,
+  workspaceForm,
 }: {
   project: Project;
   slack: ProjectSlackIntegration | undefined;
   onChanged: () => void;
+  /** Shown in place of the link to Settings when no workspace is connected. */
+  workspaceForm?: ReactNode;
 }) {
   const { save, saving } = useSaveProject(project);
   const settings = slackSettings(project);
@@ -68,7 +71,8 @@ export function SlackPanel({
           <span className="text-sm text-fg-muted">Checking…</span>
         )}
       </IntegrationRow>
-      {slack && !ready ? (
+      {slack && !ready && workspaceForm ? workspaceForm : null}
+      {slack && !ready && !workspaceForm ? (
         <div className="px-4 py-3.5 text-sm text-fg-3">
           Connect a Slack workspace first, in{" "}
           <Link to="/settings/integrations" className="text-mint hover:text-fg">

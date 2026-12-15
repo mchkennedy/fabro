@@ -765,6 +765,19 @@ Not adopted:
   Slack without a service, the route and a 404; the guides, request helpers
   and checks; the settings page's panels, saves and Slack states.
 
+- **Phase 9, onboarding wizard.** `projects/new` and `projects/new/:step`
+  (`routes/projects-new.tsx`) replace the single form with six steps:
+  repository, workflows, GitHub, Slack, coding agents, done. State is a
+  reducer in `lib/project-onboarding.ts`, kept in sessionStorage through
+  `useSyncExternalStore` like `project-setup.ts`; a step that is not
+  reachable redirects to the first one that is. Steps 3 to 5 are the
+  settings panels acting on the created project; Slack and coding agents can
+  be skipped, and the Slack step embeds the workspace form when no workspace
+  is connected. The workflows panel moved to
+  `components/projects/workflows-panel.tsx` for both pages. Tests: the
+  reducer and step guards, stored-state parsing, and the route (redirects,
+  project creation, skip rules, the Slack workspace form, the summary).
+
 ## Departures
 
 - **Environment check.** `resolve_automation_environment` is now a wrapper
@@ -890,3 +903,10 @@ Not adopted:
   write-only (blank keeps the stored token). The project Slack panel links
   there when no workspace is connected; the wizard (phase 9) embeds the same
   form.
+- **Wizard step 2 creates the project before showing the catalog.** The
+  catalog endpoint needs a project, so step 2 first asks for the
+  environment and creates the project, then shows the project's workflows
+  (with the trigger switches, and the setup-wizard link and refresh when the
+  branch is `not_set_up`). Leaving after step 2 still leaves a working
+  project. A created project fixes the repository: the repository step is
+  then unreachable, and "Add another" starts a new wizard.

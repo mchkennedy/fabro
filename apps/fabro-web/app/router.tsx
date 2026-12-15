@@ -123,6 +123,7 @@ export const routes: RouteObject[] = [
           route("ask-fabro", AskFabro),
           route("projects", Projects),
           route("projects/new", ProjectsNew),
+          route("projects/new/:step", ProjectsNew),
           route("projects/:id", ProjectDetail),
           route("projects/:id/settings", ProjectSettings),
           route("automations", Automations),

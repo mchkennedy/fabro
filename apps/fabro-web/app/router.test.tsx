@@ -52,6 +52,7 @@ describe("browser router", () => {
 
     expect(paths).toContain("/projects");
     expect(paths).toContain("/projects/new");
+    expect(paths).toContain("/projects/new/:step");
     expect(paths).toContain("/projects/:id");
     expect(paths).toContain("/projects/:id/settings");
   });
