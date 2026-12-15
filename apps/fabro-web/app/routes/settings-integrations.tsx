@@ -1,17 +1,13 @@
-import { useState } from "react";
-import type { ReactNode } from "react";
-import type {
-  IntegrationStatus,
-  SystemIntegrationStatus,
-} from "@qltysh/fabro-api-client";
+import type { SystemIntegrationStatus } from "@qltysh/fabro-api-client";
 import { useSystemIntegrations } from "../lib/queries";
 import {
   Panel,
   PanelSkeleton,
-  Row,
   SettingsPageIntro,
-  Toggle,
 } from "../components/settings-panel";
+import { Link } from "react-router";
+import { IntegrationRow, IntegrationValue } from "../components/integration-status";
+import { SlackWorkspaceForm } from "../components/slack-workspace-form";
 
 export function meta() {
   return [{ title: "Integrations — Fabro" }];
@@ -102,6 +98,13 @@ function SlackPanel({ status }: { status: SystemIntegrationStatus }) {
       >
         <IntegrationValue status={status} detail={slackDetail(status)} />
       </IntegrationRow>
+      <SlackWorkspaceForm status={status} />
+      <div className="px-4 py-3 text-sm text-fg-3">
+        Pick each project's channel and notifications in its settings:{" "}
+        <Link to="/projects" className="text-teal-300 hover:text-teal-500">
+          Projects
+        </Link>
+      </div>
       <IntegrationRow
         slug="microsoft-teams"
         name="Microsoft Teams"
@@ -118,120 +121,6 @@ function SlackPanel({ status }: { status: SystemIntegrationStatus }) {
       </IntegrationRow>
     </Panel>
   );
-}
-
-function IntegrationRow({
-  slug,
-  name,
-  help,
-  children,
-}: {
-  slug: string;
-  name: string;
-  help: string;
-  children: ReactNode;
-}) {
-  return (
-    <Row
-      title={
-        <span className="flex items-center gap-4">
-          <IntegrationLogo slug={slug} name={name} />
-          <span className="flex min-w-0 flex-col">
-            <span className="text-sm text-fg-2">{name}</span>
-            <span className="text-xs/5 text-fg-3">{help}</span>
-          </span>
-        </span>
-      }
-    >
-      {children}
-    </Row>
-  );
-}
-
-function IntegrationLogo({ slug, name }: { slug: string; name: string }) {
-  const [failed, setFailed] = useState(false);
-  const chip =
-    "grid size-10 shrink-0 place-items-center rounded-md bg-ice-50 ring-1 ring-line-strong";
-
-  if (failed) {
-    const initial = name.charAt(0).toUpperCase() || "?";
-    return (
-      <span className={`${chip} text-base font-medium text-page`}>
-        {initial}
-      </span>
-    );
-  }
-
-  return (
-    <span className={chip}>
-      <img
-        alt=""
-        src={`/images/integrations/${slug}.svg`}
-        onError={() => setFailed(true)}
-        className="size-7"
-      />
-    </span>
-  );
-}
-
-function IntegrationValue({
-  status,
-  detail,
-}: {
-  status: SystemIntegrationStatus;
-  detail?: string;
-}) {
-  const label = status.status === "disabled" ? null : statusLabel(status.status);
-  return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      <Toggle on={status.enabled} />
-      {label ? (
-        <RuntimeStatusLabel status={status.status}>{label}</RuntimeStatusLabel>
-      ) : null}
-      {detail ? (
-        <span
-          className="min-w-0 max-w-full truncate font-mono text-xs text-fg-3"
-          title={detail}
-        >
-          {detail}
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
-function RuntimeStatusLabel({
-  status,
-  children,
-}: {
-  status: IntegrationStatus;
-  children: ReactNode;
-}) {
-  const tone =
-    status === "error" || status === "missing_credentials"
-      ? "text-amber-500"
-      : status === "connected"
-        ? "text-emerald-500"
-        : "text-fg-2";
-
-  return <span className={tone}>{children}</span>;
-}
-
-function statusLabel(status: IntegrationStatus): string {
-  switch (status) {
-    case "connected":
-      return "Connected";
-    case "connecting":
-      return "Connecting";
-    case "configured":
-      return "Configured";
-    case "error":
-      return "Error";
-    case "missing_credentials":
-      return "Missing credentials";
-    case "disabled":
-      return "Disabled";
-  }
 }
 
 function githubDetail(status: SystemIntegrationStatus): string | undefined {

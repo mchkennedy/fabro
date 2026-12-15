@@ -1,9 +1,9 @@
 use fabro_api::types::{
-    CreateProjectRequest as ApiCreateProjectRequest, Project as ApiProject,
-    ProjectListResponse as ApiProjectListResponse, ProjectSettings as ApiProjectSettings,
-    ReplaceProjectRequest as ApiReplaceProjectRequest,
+    CreateProjectRequest as ApiCreateProjectRequest, GithubTriggerOutcome as ApiTriggerOutcome,
+    Project as ApiProject, ProjectListResponse as ApiProjectListResponse,
+    ProjectSettings as ApiProjectSettings, ReplaceProjectRequest as ApiReplaceProjectRequest,
 };
-use fabro_project::{Project, ProjectDraft, ProjectReplace, ProjectSettings};
+use fabro_project::{Project, ProjectDraft, ProjectReplace, ProjectSettings, TriggerOutcome};
 use serde_json::json;
 
 // Compile-time witnesses that the generated API types resolve to the
@@ -12,6 +12,7 @@ const _: fn(ApiProject) -> Project = |value| value;
 const _: fn(ApiProjectSettings) -> ProjectSettings = |value| value;
 const _: fn(ApiCreateProjectRequest) -> ProjectDraft = |value| value;
 const _: fn(ApiReplaceProjectRequest) -> ProjectReplace = |value| value;
+const _: fn(ApiTriggerOutcome) -> TriggerOutcome = |value| value;
 
 fn settings_json() -> serde_json::Value {
     json!({
@@ -74,4 +75,12 @@ fn create_and_replace_requests_round_trip_public_json_shape() {
     });
     let api: ApiReplaceProjectRequest = serde_json::from_value(replace.clone()).unwrap();
     assert_eq!(serde_json::to_value(api).unwrap(), replace);
+}
+
+#[test]
+fn trigger_outcome_round_trips_the_schema_values() {
+    for value in ["received", "started", "ignored", "refused"] {
+        let outcome: ApiTriggerOutcome = serde_json::from_value(json!(value)).unwrap();
+        assert_eq!(serde_json::to_value(outcome).unwrap(), json!(value));
+    }
 }

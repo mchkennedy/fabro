@@ -4,6 +4,7 @@ import type {
   SystemIntegrationStatus,
 } from "@qltysh/fabro-api-client";
 import TestRenderer, { act } from "react-test-renderer";
+import { MemoryRouter } from "react-router";
 import { setupReactTestEnv } from "../lib/test-utils";
 
 let systemIntegrations: SystemIntegrationsResponse | undefined;
@@ -11,6 +12,7 @@ let teardownReactTestEnv: (() => void) | undefined;
 
 mock.module("../lib/queries", () => ({
   useSystemIntegrations: () => ({ data: systemIntegrations }),
+  useSlackAppManifest: () => ({ data: undefined }),
 }));
 
 const { default: SettingsIntegrations } = await import("./settings-integrations");
@@ -20,7 +22,11 @@ const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 function renderSettingsIntegrations() {
   let renderer: TestRenderer.ReactTestRenderer | undefined;
   act(() => {
-    renderer = TestRenderer.create(<SettingsIntegrations />);
+    renderer = TestRenderer.create(
+      <MemoryRouter>
+        <SettingsIntegrations />
+      </MemoryRouter>,
+    );
   });
   mountedRenderers.push(renderer!);
   return renderer!;
@@ -113,5 +119,23 @@ describe("SettingsIntegrations route", () => {
 
     expect(text).toContain("Missing credentials");
     expect(text).toContain("missing: SLACK_APP_TOKEN, SLACK_BOT_TOKEN");
+  });
+
+  test("connects a Slack workspace here and sends per-project settings to Projects", () => {
+    systemIntegrations = sampleIntegrations();
+
+    const renderer = renderSettingsIntegrations();
+    const text = textContent(renderer.toJSON());
+
+    expect(text).toContain("Connect a workspace");
+    expect(text).toContain("connections:write");
+    const inputs = renderer.root.findAll((node) => node.type === "input");
+    const labels = inputs.map((input) => input.props["aria-label"]);
+    expect(labels).toContain("Slack bot token");
+    expect(labels).toContain("Slack app-level token");
+    for (const input of inputs.filter((node) => node.props.type === "password")) {
+      expect(input.props.value).toBe("");
+    }
+    expect(renderer.root.findAll((node) => node.props.to === "/projects").length).toBe(1);
   });
 });

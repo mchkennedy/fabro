@@ -13,6 +13,7 @@ import * as AskFabro from "./routes/ask-fabro";
 import * as Projects from "./routes/projects";
 import * as ProjectsNew from "./routes/projects-new";
 import * as ProjectDetail from "./routes/project-detail";
+import * as ProjectSettings from "./routes/project-settings";
 import * as Automations from "./routes/automations";
 import * as AutomationsNew from "./routes/automations-new";
 import * as AutomationsEdit from "./routes/automations-edit";
@@ -123,6 +124,7 @@ export const routes: RouteObject[] = [
           route("projects", Projects),
           route("projects/new", ProjectsNew),
           route("projects/:id", ProjectDetail),
+          route("projects/:id/settings", ProjectSettings),
           route("automations", Automations),
           route("automations/new", AutomationsNew),
           route("automations/:id/edit", AutomationsEdit),

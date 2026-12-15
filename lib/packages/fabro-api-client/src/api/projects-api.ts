@@ -36,6 +36,8 @@ import type { PaginatedRunList } from '../models';
 // @ts-ignore
 import type { Project } from '../models';
 // @ts-ignore
+import type { ProjectIntegrations } from '../models';
+// @ts-ignore
 import type { ProjectListResponse } from '../models';
 // @ts-ignore
 import type { ProjectWorkflowCatalog } from '../models';
@@ -173,6 +175,46 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
             if (ifMatch != null) {
                 localVarHeaderParameter['If-Match'] = String(ifMatch);
             }
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Everything the project\'s GitHub, Slack and MCP panels show, computed on the server: whether the GitHub App reaches the repository and what it lacks, how GitHub events arrive and the last one, the Slack workspace and channel, and the server URL coding agents connect to.
+         * @summary Retrieve a project\'s integration status
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getProjectIntegrations: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('getProjectIntegrations', 'id', id)
+            const localVarPath = `/api/v1/projects/{id}/integrations`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
@@ -606,6 +648,19 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Everything the project\'s GitHub, Slack and MCP panels show, computed on the server: whether the GitHub App reaches the repository and what it lacks, how GitHub events arrive and the last one, the Slack workspace and channel, and the server URL coding agents connect to.
+         * @summary Retrieve a project\'s integration status
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getProjectIntegrations(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ProjectIntegrations>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getProjectIntegrations(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ProjectsApi.getProjectIntegrations']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first. Only runs on a project\'s repository are included.
          * @summary List what needs a response across projects
          * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
@@ -761,6 +816,16 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.deleteProject(id, ifMatch, options).then((request) => request(axios, basePath));
         },
         /**
+         * Everything the project\'s GitHub, Slack and MCP panels show, computed on the server: whether the GitHub App reaches the repository and what it lacks, how GitHub events arrive and the last one, the Slack workspace and channel, and the server URL coding agents connect to.
+         * @summary Retrieve a project\'s integration status
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getProjectIntegrations(id: string, options?: RawAxiosRequestConfig): AxiosPromise<ProjectIntegrations> {
+            return localVarFp.getProjectIntegrations(id, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Runs waiting on a person, derived from run summaries: a `question` (blocked on a human answer), an `approval` (waiting for approval to start), or a `failed` run that completed in the last 7 days, was not retried and is not archived. Newest first. Only runs on a project\'s repository are included.
          * @summary List what needs a response across projects
          * @param {boolean} [mine] Keep only runs the caller started as a user. Runs started by a GitHub or Slack trigger are never the caller\&#39;s.
@@ -890,6 +955,17 @@ export class ProjectsApi extends BaseAPI {
      */
     public deleteProject(id: string, ifMatch: string, options?: RawAxiosRequestConfig) {
         return ProjectsApiFp(this.configuration).deleteProject(id, ifMatch, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Everything the project\'s GitHub, Slack and MCP panels show, computed on the server: whether the GitHub App reaches the repository and what it lacks, how GitHub events arrive and the last one, the Slack workspace and channel, and the server URL coding agents connect to.
+     * @summary Retrieve a project\'s integration status
+     * @param {string} id Unique project identifier.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getProjectIntegrations(id: string, options?: RawAxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).getProjectIntegrations(id, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

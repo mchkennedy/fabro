@@ -1,9 +1,9 @@
 import { useCallback, useState } from "react";
 import { Link, useParams } from "react-router";
-import { ChevronRightIcon } from "@heroicons/react/20/solid";
 import {
   ArrowPathIcon,
   ArrowTopRightOnSquareIcon,
+  Cog6ToothIcon,
   CubeTransparentIcon,
   FolderIcon,
 } from "@heroicons/react/24/outline";
@@ -23,6 +23,7 @@ import type { ToggleableColumn } from "../components/runs-list/toggleable-column
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { AttentionPanel } from "../components/projects/attention-panel";
 import { LaunchDialog } from "../components/projects/launch-dialog";
+import { ProjectBreadcrumb } from "../components/projects/breadcrumb";
 import {
   COMPACT_SECONDARY_BUTTON_CLASS,
   PRIMARY_BUTTON_CLASS,
@@ -108,28 +109,6 @@ function ProjectOverview({ project }: { project: Project }) {
   );
 }
 
-export function ProjectBreadcrumb({ project, current }: { project: Project; current?: string }) {
-  return (
-    <nav className="flex items-center gap-1 text-sm text-fg-muted">
-      <Link to="/projects" className="text-fg-3 hover:text-fg">
-        Projects
-      </Link>
-      <ChevronRightIcon className="size-3" aria-hidden="true" />
-      {current ? (
-        <>
-          <Link to={`/projects/${encodeURIComponent(project.id)}`} className="text-fg-3 hover:text-fg">
-            {project.name}
-          </Link>
-          <ChevronRightIcon className="size-3" aria-hidden="true" />
-          <span>{current}</span>
-        </>
-      ) : (
-        <span>{project.name}</span>
-      )}
-    </nav>
-  );
-}
-
 function ProjectHeader({
   project,
   shortcuts,
@@ -165,9 +144,15 @@ function ProjectHeader({
             </span>
           </div>
         </div>
-        {shortcuts.length > 0 ? (
-          <div className="flex shrink-0 gap-2">
-            {shortcuts.map((workflow, index) => (
+        <div className="flex shrink-0 gap-2">
+          <Link
+            to={`/projects/${encodeURIComponent(project.id)}/settings`}
+            className={SECONDARY_BUTTON_CLASS}
+          >
+            <Cog6ToothIcon className="size-4" aria-hidden="true" />
+            Settings
+          </Link>
+          {shortcuts.map((workflow, index) => (
               <button
                 key={workflow.slug}
                 type="button"
@@ -178,8 +163,7 @@ function ProjectHeader({
                 {launchTitle(workflow.slug)}
               </button>
             ))}
-          </div>
-        ) : null}
+        </div>
       </div>
     </div>
   );

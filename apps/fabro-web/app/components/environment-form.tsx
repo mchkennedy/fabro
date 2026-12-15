@@ -1,4 +1,4 @@
-import { Disclosure, DisclosureButton, DisclosurePanel, Switch } from "@headlessui/react";
+import { Disclosure, DisclosureButton, DisclosurePanel } from "@headlessui/react";
 import { ChevronRightIcon } from "@heroicons/react/20/solid";
 import {
   EnvironmentApiDockerfileSourceInlineTypeEnum,
@@ -16,7 +16,7 @@ import type {
 
 import { DOCKER_PROVIDER, isCloneBasedProvider } from "../lib/environment-providers";
 import { Label, Panel, Row } from "./settings-panel";
-import { INPUT_CLASS } from "./ui";
+import { INPUT_CLASS, Switch } from "./ui";
 import {
   KeyValueEditor,
   entriesFromMap,
@@ -377,7 +377,7 @@ export function EnvironmentFormFields({
               title="Block all network access"
               help="Block all outbound network access from the sandbox."
             >
-              <ToggleSwitch
+              <Switch
                 checked={values.blockNetwork}
                 onChange={(blockNetwork) => patch({ blockNetwork })}
                 label="Block all network access"
@@ -387,14 +387,14 @@ export function EnvironmentFormFields({
 
           <Panel title="Lifecycle">
             <Row title="Preserve" help="Keep the sandbox after the run finishes instead of tearing it down.">
-              <ToggleSwitch
+              <Switch
                 checked={values.preserve}
                 onChange={(preserve) => patch({ preserve })}
                 label="Preserve sandbox after run"
               />
             </Row>
             <Row title="Stop on terminal" help="Stop the sandbox when the run reaches a terminal state.">
-              <ToggleSwitch
+              <Switch
                 checked={values.stopOnTerminal}
                 onChange={(stopOnTerminal) => patch({ stopOnTerminal })}
                 label="Stop sandbox on terminal state"
@@ -465,23 +465,3 @@ function ResourceSlider({
   );
 }
 
-function ToggleSwitch({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <Switch
-      checked={checked}
-      onChange={onChange}
-      aria-label={label}
-      className="group relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full bg-overlay-strong outline-1 -outline-offset-1 outline-line-strong transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 data-checked:bg-teal-500"
-    >
-      <span className="pointer-events-none inline-block size-4 translate-x-0.5 rounded-full bg-fg shadow-sm transition-transform duration-150 group-data-checked:translate-x-[1.125rem]" />
-    </Switch>
-  );
-}

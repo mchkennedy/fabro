@@ -745,6 +745,26 @@ Not adopted:
   waiting, question threads surviving a service restart, and where a run's
   questions and notifications go.
 
+- **Phase 8, status and project settings.** `GET /projects/{id}/integrations`
+  (`server/project_integrations.rs`, demo stub in `demo/slack.rs`) reports
+  GitHub access, missing permissions (from the installation's grant, via the
+  new `fabro_github::repository_installation_permissions`), delivery mode,
+  webhook URL, subscribed and missing events, the App settings and install
+  links, and the last trigger delivery; Slack workspace status, team, and
+  whether the bot is in the project's channel; and the MCP server URL. The
+  poller uses the generated `GithubDeliveryMode`, and `GithubTriggerOutcome`
+  is `fabro_project::TriggerOutcome` through `with_replacement`. Web: route
+  `projects/:id/settings` with General, Workflows, GitHub, Slack, Coding
+  agents (MCP) and Danger zone panels (`components/projects/*-panel.tsx`,
+  each switch saving against the project revision); `Switch` in
+  `components/ui.tsx` (the two form-local copies now use it);
+  `components/integration-status.tsx` (moved from Settings → Integrations);
+  `lib/integration-guides.ts`; `lib/project-settings.ts`; Settings →
+  Integrations gains the Slack workspace form and a link to Projects. Tests:
+  the status with missing permissions and events, an unreachable repository,
+  Slack without a service, the route and a 404; the guides, request helpers
+  and checks; the settings page's panels, saves and Slack states.
+
 ## Departures
 
 - **Environment check.** `resolve_automation_environment` is now a wrapper
@@ -853,3 +873,20 @@ Not adopted:
   `slack.thread`), or to the project channel when the project's `notify`
   names it (route `project.slack`). A run's project is found by its
   `fabro.project` label, else by its GitHub repository.
+- **Integration status never fails on GitHub or Slack.** A failed GitHub or
+  Slack call in `GET /projects/{id}/integrations` is logged and reported as
+  "not reachable" (`repository_access: false`, `channel_reachable: null`),
+  so the panels still render. The response adds `configured`,
+  `install_url` and `app_settings_url` to D9's fields, for the panels'
+  links. With a token instead of an App, access means the token can read
+  the repository, and permissions and events are not checked.
+- **Funnel webhook URL.** In `funnel` mode `webhook_url` is null: the
+  funnel's URL is only known to the running funnel manager.
+- **App settings URL.** `AppOwner` now reads the owner's `type`, so
+  `AppInfo::settings_url()` links an organization's or a user's App page.
+- **Project breadcrumb.** `ProjectBreadcrumb` moved to
+  `components/projects/breadcrumb.tsx`, shared by the overview and settings.
+- **Slack workspace panel.** The Settings → Integrations form keeps tokens
+  write-only (blank keeps the stored token). The project Slack panel links
+  there when no workspace is connected; the wizard (phase 9) embeds the same
+  form.

@@ -800,6 +800,7 @@ fn main() {
             "fabro_project::ProjectNotifyEvent",
             &[],
         ),
+        ("GithubTriggerOutcome", "fabro_project::TriggerOutcome", &[]),
         ("CreateProjectRequest", "fabro_project::ProjectDraft", &[]),
         ("ReplaceProjectRequest", "fabro_project::ProjectReplace", &[
         ]),

@@ -132,7 +132,7 @@ async fn get_system_integrations(
     (StatusCode::OK, Json(response)).into_response()
 }
 
-fn github_integration_status(
+pub(in crate::server) fn github_integration_status(
     settings: &GithubIntegrationSettings,
     vault: &Vault,
 ) -> SystemIntegrationStatus {

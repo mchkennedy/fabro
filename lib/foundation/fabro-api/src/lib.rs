@@ -22,6 +22,7 @@ pub mod types {
     pub use fabro_project::{
         GithubProjectSettings, Project, ProjectDraft as CreateProjectRequest, ProjectNotifyEvent,
         ProjectReplace as ReplaceProjectRequest, ProjectSettings, SlackProjectSettings,
+        TriggerOutcome as GithubTriggerOutcome,
     };
     /// Project setup reuses the scaffold crate's types under the schema
     /// names.

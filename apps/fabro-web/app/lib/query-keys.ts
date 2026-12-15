@@ -40,6 +40,8 @@ export const queryKeys = {
   system: {
     info: () => ["system", "info"] as const,
     integrations: () => ["system", "integrations"] as const,
+    slackChannels: () => ["system", "integrations", "slack", "channels"] as const,
+    slackManifest: () => ["system", "integrations", "slack", "manifest"] as const,
     resources: () => ["system", "resources"] as const,
     attachUrl: () => "/api/v1/attach",
   },
@@ -102,6 +104,7 @@ export const queryKeys = {
     detail: (id: string) => ["projects", "detail", id] as const,
     runs: (id: string, opts: object = {}) => ["projects", "runs", id, opts] as const,
     workflows: (id: string) => ["projects", "workflows", id] as const,
+    integrations: (id: string) => ["projects", "integrations", id] as const,
     attention: (id: string, mine: boolean) => ["projects", "attention", id, { mine }] as const,
     allAttention: (mine: boolean) => ["projects", "attention", "all", { mine }] as const,
   },

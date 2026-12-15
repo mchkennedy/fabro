@@ -173,6 +173,7 @@ pub(crate) mod github_poller;
 pub(crate) mod github_triggers;
 mod handler;
 pub(crate) mod petri_runs;
+mod project_integrations;
 mod pull_request_supervisor;
 pub(crate) mod resource_sampler;
 pub(crate) mod run_records;
@@ -1307,6 +1308,10 @@ pub struct AppState {
     /// The GitHub calls of the poller, replaced in tests.
     #[cfg(test)]
     pub(crate) github_poll_host: std::sync::Mutex<Option<Arc<dyn github_poller::PollHost>>>,
+    /// The GitHub calls of the project integrations status, replaced in tests.
+    #[cfg(test)]
+    pub(crate) github_status_host:
+        std::sync::Mutex<Option<Arc<dyn project_integrations::GithubStatusHost>>>,
     /// Analysis jobs and the clone cache of web project setup.
     pub(crate) project_setup: Arc<ProjectSetup>,
     #[cfg(any(test, feature = "test-support"))]
@@ -2979,6 +2984,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         github_trigger_host: std::sync::Mutex::new(None),
         #[cfg(test)]
         github_poll_host: std::sync::Mutex::new(None),
+        #[cfg(test)]
+        github_status_host: std::sync::Mutex::new(None),
         project_setup,
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override,

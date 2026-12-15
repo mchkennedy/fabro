@@ -182,9 +182,12 @@ models/git-context.ts
 models/git-identity-source.ts
 models/git-identity.ts
 models/git-run-target.ts
+models/github-delivery-mode.ts
 models/github-integration-settings.ts
 models/github-integration-strategy.ts
 models/github-project-settings.ts
+models/github-trigger-delivery.ts
+models/github-trigger-outcome.ts
 models/health-response.ts
 models/history-entry.ts
 models/hook-definition.ts
@@ -348,7 +351,10 @@ models/project-ecosystem-kind.ts
 models/project-ecosystem.ts
 models/project-gate-policy.ts
 models/project-gates.ts
+models/project-github-integration.ts
+models/project-integrations.ts
 models/project-list-response.ts
+models/project-mcp-integration.ts
 models/project-namespace.ts
 models/project-notify-event.ts
 models/project-pack.ts
@@ -369,6 +375,7 @@ models/project-setup-mode.ts
 models/project-setup-preview-request.ts
 models/project-setup-preview.ts
 models/project-setup-pull-request.ts
+models/project-slack-integration.ts
 models/project-stack.ts
 models/project-workflow-catalog.ts
 models/project-workflow-input.ts

@@ -2,6 +2,7 @@ import type {
   AttentionItem,
   PaginatedRunList,
   Project,
+  ProjectIntegrations,
   ProjectWorkflowCatalog,
   Run,
 } from "@qltysh/fabro-api-client";
@@ -106,5 +107,39 @@ export function makeAttentionItem(overrides: Partial<AttentionItem> = {}): Atten
     summary: "Known enough to build?",
     at: "2026-12-01T12:04:00Z",
     ...overrides,
+  };
+}
+
+/** A project's integration status, for tests: everything ready. */
+export function makeIntegrations(
+  overrides: {
+    github?: Partial<ProjectIntegrations["github"]>;
+    slack?: Partial<ProjectIntegrations["slack"]>;
+    mcp?: Partial<ProjectIntegrations["mcp"]>;
+  } = {},
+): ProjectIntegrations {
+  return {
+    github: {
+      configured: true,
+      repository_access: true,
+      install_url: null,
+      missing_permissions: [],
+      delivery_mode: "webhook",
+      webhook_url: "https://fabro.example.com/api/v1/webhooks/github",
+      subscribed_events: ["issue_comment", "issues", "push"],
+      missing_events: [],
+      app_settings_url: "https://github.com/settings/apps/fabro",
+      last_delivery: null,
+      ...overrides.github,
+    },
+    slack: {
+      status: "connected",
+      team: "Acme",
+      channel_id: null,
+      channel_name: null,
+      channel_reachable: null,
+      ...overrides.slack,
+    },
+    mcp: { server_url: "https://fabro.example.com", ...overrides.mcp },
   };
 }

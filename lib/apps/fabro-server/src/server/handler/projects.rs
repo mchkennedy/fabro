@@ -22,7 +22,7 @@ use tokio::task;
 
 use super::super::{
     ApiError, AppState, IntoResponse, Json, Path, RequiredUser, Response, Router, State,
-    StatusCode, get,
+    StatusCode, get, project_integrations,
 };
 use super::automations::resolve_git_environment;
 use super::project_setup::github_host;
@@ -61,7 +61,33 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         )
         .route("/projects/{id}/workflows", get(list_project_workflows))
         .route("/projects/{id}/attention", get(list_project_attention))
+        .route("/projects/{id}/integrations", get(get_project_integrations))
         .route("/attention", get(list_attention))
+}
+
+async fn get_project_integrations(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let vault = state.stores.vault.snapshot().await.map_err(|err| {
+        tracing::error!(error = %err, "Loading integration secrets failed");
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "secret store operation failed",
+        )
+    })?;
+    let integrations = project_integrations::project_integrations(&state, &project, &vault)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, project = %project.id, "Reading project integrations failed");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "reading the project's integrations failed",
+            )
+        })?;
+    Ok(Json(integrations).into_response())
 }
 
 #[derive(serde::Deserialize)]

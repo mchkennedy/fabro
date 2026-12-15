@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use fabro_api::types::GithubDeliveryMode;
 use fabro_github::issues::{self, IssueComment, IssueEvent, IssueRef, Polled};
 use fabro_project::{PollCursor, PollStream, Project};
 use fabro_types::Principal;
@@ -26,40 +27,28 @@ use super::github_triggers::{self, TriggerEvent, TriggerKind};
 /// How often the poller runs.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_mins(1);
 
-/// How GitHub events reach the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display)]
-#[strum(serialize_all = "snake_case")]
-pub(crate) enum DeliveryMode {
-    /// Webhooks to the server's public URL.
-    Webhook,
-    /// Webhooks through a Tailscale funnel.
-    Funnel,
-    /// The poller.
-    Poll,
-}
-
 /// The effective delivery mode: the configured strategy, or, with none set,
 /// webhooks when the server's public origin is HTTPS and polling otherwise.
 pub(crate) fn delivery_mode(
     strategy: Option<WebhookStrategy>,
     public_origin: Option<&str>,
-) -> DeliveryMode {
+) -> GithubDeliveryMode {
     match strategy {
-        Some(WebhookStrategy::ServerUrl) => DeliveryMode::Webhook,
-        Some(WebhookStrategy::TailscaleFunnel) => DeliveryMode::Funnel,
-        Some(WebhookStrategy::Poll) => DeliveryMode::Poll,
+        Some(WebhookStrategy::ServerUrl) => GithubDeliveryMode::Webhook,
+        Some(WebhookStrategy::TailscaleFunnel) => GithubDeliveryMode::Funnel,
+        Some(WebhookStrategy::Poll) => GithubDeliveryMode::Poll,
         None => {
             if public_origin.is_some_and(|origin| origin.starts_with("https://")) {
-                DeliveryMode::Webhook
+                GithubDeliveryMode::Webhook
             } else {
-                DeliveryMode::Poll
+                GithubDeliveryMode::Poll
             }
         }
     }
 }
 
 /// The server's current delivery mode.
-pub(crate) fn current_delivery_mode(state: &AppState) -> DeliveryMode {
+pub(crate) fn current_delivery_mode(state: &AppState) -> GithubDeliveryMode {
     let settings = state.server_settings();
     let strategy = settings
         .server
@@ -149,7 +138,7 @@ pub(crate) fn spawn_github_poller(state: Arc<AppState>) {
 
 /// One pass over every project, when the server polls.
 pub(crate) async fn poll_once(state: &Arc<AppState>) {
-    if current_delivery_mode(state) != DeliveryMode::Poll {
+    if current_delivery_mode(state) != GithubDeliveryMode::Poll {
         return;
     }
     let host = match poll_host(state).await {
@@ -354,27 +343,27 @@ mod tests {
     fn with_no_strategy_an_https_server_expects_webhooks_and_others_poll() {
         assert_eq!(
             delivery_mode(None, Some("https://fabro.example.com")),
-            DeliveryMode::Webhook
+            GithubDeliveryMode::Webhook
         );
         assert_eq!(
             delivery_mode(None, Some("http://fabro.tailnet:32276")),
-            DeliveryMode::Poll
+            GithubDeliveryMode::Poll
         );
-        assert_eq!(delivery_mode(None, None), DeliveryMode::Poll);
+        assert_eq!(delivery_mode(None, None), GithubDeliveryMode::Poll);
         assert_eq!(
             delivery_mode(
                 Some(WebhookStrategy::Poll),
                 Some("https://fabro.example.com")
             ),
-            DeliveryMode::Poll
+            GithubDeliveryMode::Poll
         );
         assert_eq!(
             delivery_mode(Some(WebhookStrategy::TailscaleFunnel), None),
-            DeliveryMode::Funnel
+            GithubDeliveryMode::Funnel
         );
         assert_eq!(
             delivery_mode(Some(WebhookStrategy::ServerUrl), None),
-            DeliveryMode::Webhook
+            GithubDeliveryMode::Webhook
         );
     }
 

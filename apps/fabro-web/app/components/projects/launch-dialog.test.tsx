@@ -32,6 +32,14 @@ mock.module("@headlessui/react", () => ({
   Dialog: ({ children }: any) => createElement("div", null, children),
   DialogPanel: ({ children }: any) => createElement("div", null, children),
   DialogTitle: ({ children }: any) => createElement("h2", null, children),
+  Switch: ({ checked, onChange, ...props }: any) =>
+    createElement("button", {
+      ...props,
+      type: "button",
+      role: "switch",
+      "aria-checked": checked,
+      onClick: () => onChange?.(!checked),
+    }),
 }));
 
 const { LaunchDialog } = await import("./launch-dialog");

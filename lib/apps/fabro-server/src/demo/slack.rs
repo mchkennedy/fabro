@@ -1,4 +1,5 @@
-//! Demo Slack configuration: saves are acknowledged but never stored.
+//! Demo integration configuration: saves are acknowledged but never stored,
+//! and a project's integration status is fixed.
 
 use std::sync::Arc;
 
@@ -90,6 +91,49 @@ pub(crate) async fn test_project_slack_channel(
     Ok(Json(json!({
         "channel_id": channel,
         "message_ts": "1765000000.000100"
+    }))
+    .into_response())
+}
+
+/// A demo project's integration panels: GitHub delivers by webhook with
+/// every permission and event, Slack is connected, and the channel is
+/// reachable when the project names one.
+pub(crate) async fn get_project_integrations(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let project = projects::find(&id)?;
+    let channel_id = project.settings.slack.channel_id;
+    let reachable = channel_id.is_some();
+    Ok(Json(json!({
+        "github": {
+            "configured": true,
+            "repository_access": true,
+            "install_url": null,
+            "missing_permissions": [],
+            "delivery_mode": "webhook",
+            "webhook_url": "https://fabro.example.com/api/v1/webhooks/github",
+            "subscribed_events": ["issue_comment", "issues", "push"],
+            "missing_events": [],
+            "app_settings_url": "https://github.com/organizations/acme/settings/apps/fabro",
+            "last_delivery": {
+                "at": "2026-12-15T09:30:00Z",
+                "event": "issue_comment",
+                "outcome": "started",
+                "detail": "Started a brief"
+            }
+        },
+        "slack": {
+            "status": "configured",
+            "team": "Acme",
+            "channel_id": channel_id,
+            "channel_name": reachable.then_some("eng-fabro"),
+            "channel_reachable": reachable.then_some(true)
+        },
+        "mcp": {
+            "server_url": "https://fabro.example.com"
+        }
     }))
     .into_response())
 }

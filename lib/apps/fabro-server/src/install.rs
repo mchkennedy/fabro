@@ -2025,7 +2025,7 @@ fn generate_ephemeral_secret() -> String {
 
 /// The events team projects react to: `/fabro` comments, `fabro:` labels,
 /// and pushes that change a project's workflows.
-const GITHUB_APP_EVENTS: [&str; 3] = ["issue_comment", "issues", "push"];
+pub(crate) const GITHUB_APP_EVENTS: [&str; 3] = ["issue_comment", "issues", "push"];
 
 /// The App manifest. GitHub delivers webhooks only to a public HTTPS URL, so
 /// the hook is set only when `canonical_url` is HTTPS; otherwise the server

@@ -28,6 +28,9 @@ import type {
   Project,
   ProjectListResponse,
   ProjectWorkflowCatalog,
+  ProjectIntegrations,
+  SlackChannelListResponse,
+  SlackAppManifest,
   AttentionListResponse,
   RepoHostList,
   ProviderList,
@@ -144,6 +147,24 @@ export function useSystemIntegrations() {
     queryKeys.system.integrations(),
     () => apiData(() => systemApi.getSystemIntegrations()),
     { refreshInterval: 5_000 },
+  );
+}
+
+/** The channels the Slack bot is a member of; only fetched when `enabled`. */
+export function useSlackChannels(enabled: boolean) {
+  return useSWR<SlackChannelListResponse>(
+    enabled ? queryKeys.system.slackChannels() : null,
+    () => apiData(() => systemApi.listSlackChannels()),
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  );
+}
+
+/** The Slack app manifest and its "create app" link. */
+export function useSlackAppManifest() {
+  return useSWR<SlackAppManifest>(
+    queryKeys.system.slackManifest(),
+    () => apiData(() => systemApi.getSlackAppManifest()),
+    { revalidateOnFocus: false },
   );
 }
 
@@ -546,6 +567,15 @@ export function useAttention(opts: AttentionOptions = {}) {
     queryKeys.projects.allAttention(mine),
     () => apiData(() => projectsApi.listAttention(mine)),
     { refreshInterval: opts.refreshInterval },
+  );
+}
+
+/** Everything a project's integration panels show. */
+export function useProjectIntegrations(id: string | undefined) {
+  return useSWR<ProjectIntegrations | null>(
+    id ? queryKeys.projects.integrations(id) : null,
+    () => apiNullableData(() => projectsApi.getProjectIntegrations(id!)),
+    { revalidateOnFocus: false },
   );
 }
 

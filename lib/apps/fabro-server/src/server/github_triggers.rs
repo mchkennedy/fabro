@@ -180,6 +180,21 @@ pub(super) struct ServerTriggerHost {
 }
 
 impl ServerTriggerHost {
+    pub(super) fn credentials(&self) -> &fabro_github::GitHubCredentials {
+        &self.credentials
+    }
+
+    pub(super) fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub(super) fn http_client(&self) -> anyhow::Result<fabro_http::HttpClient> {
+        match &self.http_client {
+            Some(client) => Ok(client.clone()),
+            None => Ok(fabro_http::http_client()?),
+        }
+    }
+
     pub(super) fn context(&self) -> fabro_github::GitHubContext<'_> {
         match &self.http_client {
             Some(client) => fabro_github::GitHubContext::with_http_client(

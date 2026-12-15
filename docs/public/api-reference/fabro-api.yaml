@@ -6401,6 +6401,35 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/projects/{id}/integrations:
+    get:
+      operationId: getProjectIntegrations
+      tags: [Projects]
+      summary: Retrieve a project's integration status
+      description: |
+        Everything the project's GitHub, Slack and MCP panels show, computed
+        on the server: whether the GitHub App reaches the repository and what
+        it lacks, how GitHub events arrive and the last one, the Slack
+        workspace and channel, and the server URL coding agents connect to.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: Integration status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectIntegrations"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects/{id}/integrations/slack/test:
     post:
       operationId: testProjectSlackChannel
@@ -17935,6 +17964,119 @@ components:
           type: integer
           format: int64
           description: Runs currently occupying scheduler concurrency slots.
+
+    ProjectIntegrations:
+      description: A project's integration status, for its settings panels.
+      type: object
+      required: [github, slack, mcp]
+      properties:
+        github:
+          $ref: "#/components/schemas/ProjectGithubIntegration"
+        slack:
+          $ref: "#/components/schemas/ProjectSlackIntegration"
+        mcp:
+          $ref: "#/components/schemas/ProjectMcpIntegration"
+
+    ProjectGithubIntegration:
+      type: object
+      required:
+        - configured
+        - repository_access
+        - missing_permissions
+        - delivery_mode
+        - webhook_url
+        - subscribed_events
+        - missing_events
+        - last_delivery
+      properties:
+        configured:
+          type: boolean
+          description: Whether the server has GitHub credentials.
+        repository_access:
+          type: boolean
+          description: Whether the server's GitHub credentials reach the repository.
+        install_url:
+          type: ["string", "null"]
+          description: Where to install the GitHub App on the repository's owner, when it is an App.
+        missing_permissions:
+          type: array
+          description: "Repository permissions the GitHub App lacks, such as `issues: write`."
+          items:
+            type: string
+        delivery_mode:
+          $ref: "#/components/schemas/GithubDeliveryMode"
+        webhook_url:
+          type: ["string", "null"]
+          description: The URL GitHub delivers webhooks to, in `webhook` mode.
+        subscribed_events:
+          type: array
+          description: The webhook events the GitHub App subscribes to.
+          items:
+            type: string
+        missing_events:
+          type: array
+          description: Events triggers need that the App does not subscribe to. Always empty in `poll` mode.
+          items:
+            type: string
+        app_settings_url:
+          type: ["string", "null"]
+          description: The GitHub App's settings page, where its events are changed.
+        last_delivery:
+          oneOf:
+            - $ref: "#/components/schemas/GithubTriggerDelivery"
+            - type: "null"
+
+    GithubDeliveryMode:
+      description: How GitHub events reach the server.
+      type: string
+      enum: [webhook, funnel, poll]
+
+    GithubTriggerDelivery:
+      description: The newest GitHub event recorded for the project.
+      type: object
+      required: [at, event, outcome, detail]
+      properties:
+        at:
+          type: string
+          format: date-time
+        event:
+          type: string
+          description: The GitHub event, such as `issue_comment`.
+        outcome:
+          $ref: "#/components/schemas/GithubTriggerOutcome"
+        detail:
+          type: ["string", "null"]
+          description: The run started, or why nothing started.
+
+    GithubTriggerOutcome:
+      description: What a GitHub event led to.
+      type: string
+      enum: [received, started, ignored, refused]
+
+    ProjectSlackIntegration:
+      type: object
+      required: [status, team, channel_id, channel_name, channel_reachable]
+      properties:
+        status:
+          $ref: "#/components/schemas/IntegrationStatus"
+        team:
+          type: ["string", "null"]
+          description: The Slack workspace's name, when Slack is connected.
+        channel_id:
+          type: ["string", "null"]
+        channel_name:
+          type: ["string", "null"]
+        channel_reachable:
+          type: ["boolean", "null"]
+          description: Whether the bot is a member of the project's channel. Null when it cannot be checked.
+
+    ProjectMcpIntegration:
+      type: object
+      required: [server_url]
+      properties:
+        server_url:
+          type: ["string", "null"]
+          description: The server URL to log in to with `fabro auth login --server`.
 
     UpdateSlackIntegrationRequest:
       description: Slack's settings. Tokens are write-only.
