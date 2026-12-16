@@ -98,7 +98,7 @@ None of this stops an agent that runs a tool without asking, or that labels a wr
 Other differences from Ask Fabro on the API:
 
 - The agent gets Fabro's two read-only run tools (`fabro_run_get`, `fabro_run_events`) over MCP, scoped to this run, as well as the snapshot each question carries, unless `[run.agent.acp] fabro_mcp = "off"`; the sandbox must reach the server for them. See [Run Fabro on an ACP agent](/agents/acp#ask-fabro).
-- The agent process gets the sandbox's environment and the agent's own `env`; Fabro does not pass it the run's secrets. Install and log in the agent in the sandbox image, or give it its key in `config.env`.
+- The agent process gets the sandbox's environment and the agent's own `env`; Fabro does not pass it the run's secrets. Install and log in the agent in the sandbox image, or give it its key in `config.env`. [Build a sandbox image for an ACP agent](/agents/acp-sandbox-image) walks through it.
 - The web UI marks such a session "ACP agent" and shows Fabro's notes (rejected tools, a changed workspace, an unavailable `read_only_mode`) in the conversation; `fabro ask` prints them on stderr.
 - When the server restarts, the next turn starts a new agent. Fabro offers it the earlier agent session (`session/load`); an agent that cannot load it gets the earlier messages as text, and the conversation shows a note.
 
