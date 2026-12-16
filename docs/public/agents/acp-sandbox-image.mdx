@@ -1,0 +1,271 @@
+---
+title: "Build a sandbox image for an ACP agent"
+description: "Put Claude or Antigravity in a Docker image, sign it in with your subscription through the server vault, and check that it works inside a sandbox"
+---
+
+An [ACP](/agents/acp) agent runs inside the run's sandbox, and Fabro neither installs it nor logs it in: the agent's command must be in the sandbox image, and its credential must be in the sandbox's environment. This page sets that up for Claude on the Docker provider, end to end:
+
+1. [Build an image](#1-build-the-image) with Node.js and the adapter.
+2. [Store the credential](#2-store-the-credential) as a server secret.
+3. [Create an environment](#3-create-the-environment) that names the image and passes the secret.
+4. [Point runs at the agent](#4-point-runs-at-the-agent).
+5. [Check it from inside a sandbox](#5-check-it-from-inside-a-sandbox).
+
+[Antigravity](#antigravity) follows the same five steps with a different image and sign-in; its section lists only what differs. Other ACP agents follow the same pattern with their own install command and credential.
+
+## 1. Build the image
+
+The Claude adapter is the npm package `@agentclientprotocol/claude-agent-acp`. It needs Node.js 22 or later and brings Claude Code with it; its command is `claude-agent-acp`.
+
+```dockerfile title="Dockerfile"
+FROM buildpack-deps:noble
+
+# Node.js 22 (the adapter needs >= 22).
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+ && apt-get install -y --no-install-recommends nodejs \
+ && rm -rf /var/lib/apt/lists/*
+
+# The Claude ACP adapter. Pin the version you tested.
+RUN npm install -g @agentclientprotocol/claude-agent-acp@0.118.0
+```
+
+```bash
+docker build -t fabro-claude-acp:1 .
+```
+
+Three rules the image must meet:
+
+- **The command is on the non-login `PATH`.** Fabro runs every sandbox command in a non-login Bash, so anything `nvm` or a login profile would add is missing. A global `npm install` from a system Node.js puts `claude-agent-acp` in `/usr/bin`, which works; an `nvm`-managed Node.js does not unless you set `ENV PATH=...` in the Dockerfile.
+- **The image has `/bin/bash`.** See [Docker environments](/execution/environments#docker).
+- **The Docker daemon can find the image.** The Docker provider does not build `image.dockerfile` (it warns and ignores it), so build the image yourself. A local tag is enough when Fabro uses the same daemon; otherwise push it to a registry that daemon pulls from. On Daytona, give the same Dockerfile as the environment's inline `image.dockerfile` instead.
+
+<Note>
+The older packages `@zed-industries/claude-code-acp` (command `claude-code-acp`) and `@zed-industries/claude-agent-acp` are deprecated in favor of this one. If your settings still name `claude-code-acp`, either install that package or change the command.
+</Note>
+
+## 2. Store the credential
+
+Claude in a sandbox cannot open a browser to sign in, so sign in once on your own machine and hand the sandbox a long-lived token. This is the only step that needs a person:
+
+```bash
+claude setup-token                          # opens the browser; prints a token starting with sk-ant-oat
+fabro secret set CLAUDE_CODE_OAUTH_TOKEN    # prompts for the token and stores it on the server
+```
+
+`claude setup-token` needs a Claude subscription, and runs on that token use the subscription, not API billing. Fabro still shows a cost for each run; that figure is computed from token counts, not a charge.
+
+Do not bake the token or a `claude login` into the image: anyone who can pull the image can read it.
+
+**Renewing.** When the token expires or is revoked, agent stages fail with `Authentication required`. Run the same two commands again. The secret is read each time a sandbox starts, so the next run uses the new token; nothing else changes.
+
+**An API key instead.** To bill an Anthropic API key, store it as `ANTHROPIC_API_KEY` and map that name in the next step. Set only one of the two variables: with both, Claude Code uses the API key.
+
+## 3. Create the environment
+
+`fabro run` selects a **server-managed** environment by slug. `[environments.<slug>]` tables in `workflow.toml`, the CLI machine's `settings.toml` or `.fabro/project.toml` are not sent with the run, so create the environment on the server, through the web UI or the API:
+
+```json title="POST /api/v1/environments"
+{
+  "id": "claude-acp",
+  "provider": "docker",
+  "cwd": null,
+  "image": { "docker": "fabro-claude-acp:1", "dockerfile": null },
+  "resources": { "cpu": 2, "memory": "4GB", "disk": null },
+  "network": { "mode": "allow_all", "allow": [] },
+  "lifecycle": { "preserve": false, "stop_on_terminal": true, "auto_stop": null },
+  "labels": {},
+  "env": { "CLAUDE_CODE_OAUTH_TOKEN": "{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" }
+}
+```
+
+The `env` value is an [interpolation token](/execution/environments#environment-value-interpolation), not the credential. Fabro resolves it just before the sandbox starts and sets it in the container's environment, which the agent process inherits. The run's stored settings keep the token text, not the secret.
+
+The agent needs the network to reach its model provider, so `network.mode = "block"` does not work for it.
+
+## 4. Point runs at the agent
+
+Name the adapter's command where the run's settings come from (`workflow.toml`, `.fabro/project.toml` or the server's `settings.toml`):
+
+```toml title="workflow.toml"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-agent-acp"
+```
+
+[Run Fabro on an ACP agent](/agents/acp) covers the rest of this block: Fabro's run tools, MCP servers and Ask Fabro.
+
+For Fabro's run tools (`fabro_tools = true`) the sandbox must also reach the server. If the server's `settings.toml` sets `server.api.url`, that is the address every sandbox is given, so it must be one a container reaches, written as an origin with no path:
+
+```toml title="server settings.toml"
+[server.api]
+url = "http://host.docker.internal:32276"   # not 127.0.0.1, and no /api/v1
+```
+
+Restart the server after changing it. See [Network reachability](/agents/acp#network-reachability) for Linux Docker hosts and Daytona.
+
+## 5. Check it from inside a sandbox
+
+`fabro doctor` checks the agent's command on the machine it runs on, not in a sandbox image. To check the image, run a small workflow on the environment: one command stage that looks for the adapter and the token, one agent stage, and one command stage that checks what the agent did.
+
+```dot title="workflow.fabro"
+digraph AcpSmoke {
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    check  [label="Check image", shape=parallelogram, max_retries=0,
+        script="command -v claude-agent-acp && node --version && test -n \"$CLAUDE_CODE_OAUTH_TOKEN\" && echo token-present"]
+    agent  [label="Agent", max_retries=0,
+        prompt="Create a file named hello.txt in the current directory containing exactly the text: acp works"]
+    verify [label="Verify", shape=parallelogram, max_retries=0, goal_gate=true,
+        script="grep -q 'acp works' hello.txt && echo ok"]
+
+    start -> check -> agent -> verify -> exit
+}
+```
+
+```toml title="workflow.toml"
+_version = 1
+
+[workflow]
+graph = "workflow.fabro"
+
+[run.clone]
+enabled = false
+
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-agent-acp"
+```
+
+```bash
+fabro run workflow.toml --environment claude-acp
+```
+
+```text
+    ✓ Start  153ms
+    ✓ Check image  59ms
+    ✓ Agent  3s
+    ✓ Verify  54ms
+    ✓ Exit  0ms
+
+Status:    SUCCEEDED
+```
+
+`goal_gate=true` on the last stage is what fails the run when the agent did not do its work; without it, a failed stage follows its unconditional edge and the run still ends as succeeded.
+
+## When it fails
+
+The failing stage's error is on the run's page and in `fabro events <run>`.
+
+| What you see | Cause | Fix |
+|---|---|---|
+| `Check image` fails with exit status 1 and no output | The run is not on your image, or the command is not on the non-login `PATH`. | Pass `--environment <slug>`; without it the run uses `default`. Then check the `PATH` rule in [step 1](#1-build-the-image). |
+| `the agent process exited before the protocol completed: exit code 127; stderr: env: 'claude-agent-acp': No such file or directory` | The same, seen from the agent stage. | As above. |
+| `Check image` prints the command's path but fails before `token-present` | The environment's `env` does not set the variable. | Add the `{{ secrets.NAME }}` entry in [step 3](#3-create-the-environment). |
+| `the agent answered session/prompt with an error: Authentication required` | The agent has a credential it cannot use: a wrong, revoked or expired token or key. | [Renew it](#2-store-the-credential). |
+| The agent's answer starts with `MCP server "fabro" failed to start` and mentions a refused connection to `127.0.0.1` | The run tools were offered at a loopback `server.api.url`, which inside a container is the container itself. The stage still runs, without Fabro's tools. | Set `server.api.url` as in [step 4](#4-point-runs-at-the-agent). |
+| The same message with `ENDPOINT_NOT_FOUND` | `server.api.url` has a path such as `/api/v1`; Fabro appends the route to it. | Remove the path. |
+
+To try a different credential on one run without changing the environment, override the variable in the workflow; `env` merges by key. A literal value written here is stored with the run, so use it only for throwaway tests:
+
+```toml title="workflow.toml"
+[run.environment.env]
+CLAUDE_CODE_OAUTH_TOKEN = "{{ secrets.CLAUDE_CODE_OAUTH_TOKEN_STAGING }}"
+```
+
+## Antigravity
+
+Antigravity's CLI, `agy`, has its own ACP server (`agy acp`), so there is no adapter to install. It can run on the Google account your Antigravity plan is on. That sign-in normally lives in the operating system's keyring, which a sandbox does not have; without one, `agy` keeps it in a file, and that file is what you store on the server.
+
+### Image
+
+```dockerfile title="Dockerfile"
+FROM buildpack-deps:noble
+
+# The Antigravity CLI. The installer puts it in ~/.local/bin, which a
+# non-login shell does not search, so link it onto the PATH.
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash \
+ && ln -s /root/.local/bin/agy /usr/local/bin/agy
+
+# Writes the sign-in from the environment, then starts `agy acp`.
+COPY agy-acp /usr/local/bin/agy-acp
+```
+
+```bash title="agy-acp"
+#!/bin/bash
+# Starts Antigravity's ACP server signed in with the Google account whose
+# token file is in ANTIGRAVITY_OAUTH_TOKEN. A sandbox has no keyring, so agy
+# reads the sign-in from two files: the token, and an empty "-session" marker
+# without which it ignores the token. They are written once per sandbox, so a
+# token agy refreshed later in the same sandbox is kept.
+set -euo pipefail
+token_file="$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+if [ -n "${ANTIGRAVITY_OAUTH_TOKEN:-}" ] && [ ! -s "$token_file" ]; then
+    mkdir -p "$(dirname "$token_file")"
+    (umask 077 && printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$token_file" && : > "$token_file-session")
+fi
+unset ANTIGRAVITY_OAUTH_TOKEN
+exec agy acp "$@"
+```
+
+```bash
+chmod +x agy-acp
+docker build -t fabro-agy-acp:1 .
+```
+
+### Sign in
+
+This is the step that needs a person. Sign in inside a throwaway container of the image, so the sign-in lands in a file, and store that file as a secret:
+
+```bash
+docker run -i --rm fabro-agy-acp:1 bash -c \
+  'agy login --no-browser >&2 && tr -d "\n" < ~/.gemini/antigravity-cli/antigravity-oauth-token-unified' \
+  > agy-token.json \
+  && fabro secret set ANTIGRAVITY_OAUTH_TOKEN --value-stdin < agy-token.json
+rm -f agy-token.json
+```
+
+The command prints a Google sign-in URL. Open it, approve, and paste the authorization code it shows back into the terminal. If the sign-in fails, nothing is stored.
+
+The stored file holds a refresh token, so `agy` renews its own access inside each sandbox; you do not repeat this hourly. Repeat it when Google revokes the sign-in or you change accounts. Signing in on your own machine with `agy login` does not help here: there the sign-in goes to the keyring, not to a file. It is also unaffected by the sign-in you store.
+
+### Environment and settings
+
+Create the environment as in [step 3](#3-create-the-environment), with this image and variable:
+
+```json
+"image": { "docker": "fabro-agy-acp:1", "dockerfile": null },
+"env": { "ANTIGRAVITY_OAUTH_TOKEN": "{{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}" }
+```
+
+and name the wrapper as the agent:
+
+```toml title="workflow.toml"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "agy-acp"
+```
+
+`agy acp` takes HTTP MCP servers, so Fabro's run tools reach it the same way they reach Claude.
+
+### Check
+
+Use the [smoke test](#5-check-it-from-inside-a-sandbox) with `command = "agy-acp"` and this first stage:
+
+```dot
+check [label="Check image", shape=parallelogram, max_retries=0,
+    script="command -v agy-acp && agy --version && test -n \"$ANTIGRAVITY_OAUTH_TOKEN\" && echo token-present"]
+```
+
+| What you see | Cause | Fix |
+|---|---|---|
+| ``the agent answered `authenticate` with an error: GEMINI_API_KEY is not set`` | `agy` found no usable sign-in, and Fabro fell back to the API-key method the agent offers. Either the run is not on the environment that sets `ANTIGRAVITY_OAUTH_TOKEN`, the agent command is `agy acp` rather than the wrapper, or the wrapper did not write the `-session` marker. | Use `--environment`, `command = "agy-acp"`, and the wrapper above unchanged. |
+| The same, after it used to work | Google revoked the sign-in. | [Sign in](#sign-in) again. |
+
+To bill a Gemini API key instead, Antigravity's documentation says to set `GEMINI_API_KEY` in the environment and `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`; the key alone has no effect.

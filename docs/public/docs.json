@@ -86,6 +86,7 @@
               "agents/tools",
               "agents/mcp",
               "agents/acp",
+              "agents/acp-sandbox-image",
               "agents/hooks",
               "agents/subagents",
               "agents/permissions",
