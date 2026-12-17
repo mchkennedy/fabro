@@ -5,11 +5,9 @@ name: Release
 # runners and the Homebrew tap belong to fabro-sh/fabro; any other repository
 # builds on GitHub's standard runners and skips the tap.
 on:
-  push:
-    tags:
-      - "v*"
-  # For a tag pushed with the workflow token, which starts no workflow: the
-  # Nightly workflow dispatches this one on the tag it made. Run it on a tag.
+  # No automatic trigger in this fork: upstream runs this on a pushed `v*` tag;
+  # here a tag push starts nothing. Run it by hand on a tag (the Nightly
+  # workflow dispatches it on the tag it made).
   workflow_dispatch:
 
 permissions: {}

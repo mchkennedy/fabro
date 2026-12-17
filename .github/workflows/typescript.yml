@@ -1,30 +1,8 @@
 name: TypeScript
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/**"
-      - "lib/apps/fabro-spa/**"
-      - "lib/packages/**"
-      - "package.json"
-      - "bun.lock"
-      - ".gitattributes"
-      - "scripts/**"
-      - ".github/workflows/typescript.yml"
-      - ".github/workflows/nightly.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "apps/**"
-      - "lib/apps/fabro-spa/**"
-      - "lib/packages/**"
-      - "package.json"
-      - "bun.lock"
-      - ".gitattributes"
-      - "scripts/**"
-      - ".github/workflows/typescript.yml"
-      - ".github/workflows/nightly.yml"
+  # No automatic triggers in this fork: upstream runs this on pushes and pull
+  # requests to main; here it runs only when started by hand.
   workflow_dispatch:
 
 concurrency:

@@ -1,18 +1,9 @@
 name: Installer
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "installer/**"
-      - ".github/workflows/installer.yml"
-      - ".github/workflows/release.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "installer/**"
-      - ".github/workflows/installer.yml"
-      - ".github/workflows/release.yml"
+  # No automatic triggers in this fork: upstream runs this on pushes and pull
+  # requests to main; here it runs only when started by hand.
+  workflow_dispatch:
 
 permissions: {}
 

@@ -1,40 +1,8 @@
 name: Rust
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "lib/apps/**"
-      - "lib/components/**"
-      - "lib/foundation/**"
-      - "test/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - ".config/**"
-      - "bin/dev/**"
-      - "docs/public/reference/cli.mdx"
-      - "docs/public/reference/user-configuration.mdx"
-      - "openapi/**"
-      - ".github/workflows/rust.yml"
-      - ".github/workflows/release.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "lib/apps/**"
-      - "lib/components/**"
-      - "lib/foundation/**"
-      - "test/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - ".config/**"
-      - "bin/dev/**"
-      - "docs/public/reference/cli.mdx"
-      - "docs/public/reference/user-configuration.mdx"
-      - "openapi/**"
-      - ".github/workflows/rust.yml"
-      - ".github/workflows/release.yml"
+  # No automatic triggers in this fork: upstream runs this on pushes and pull
+  # requests to main; here it runs only when started by hand.
   workflow_dispatch:
 
 concurrency:
