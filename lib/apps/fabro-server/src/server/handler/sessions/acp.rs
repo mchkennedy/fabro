@@ -487,6 +487,10 @@ async fn start_agent(
     // `WORKER_TOKEN_TTL_SECS`.
     let run_tools_expire_at = attached
         .then(|| time::Instant::now() + Duration::from_secs(worker_token::WORKER_TOKEN_TTL_SECS));
+    // The run's model and reasoning effort for the agent. One it does not
+    // offer does not stop the session: it runs on the agent's own, and says
+    // so.
+    apply_agent_defaults(&mut session, &command, &mut pending_notices).await;
     if let Some(mode) = read_only_mode {
         if session.info().has_mode(&mode) {
             if let Err(err) = session.set_mode(&mode).await {
@@ -540,6 +544,24 @@ async fn start_agent(
         pending_notices,
         replay,
     })
+}
+
+/// Put the session on the model and reasoning effort the run's settings name
+/// for the agent; one it does not offer or will not take becomes a notice.
+async fn apply_agent_defaults(
+    session: &mut AcpSession,
+    command: &AcpCommand,
+    notices: &mut Vec<(SessionNoticeCode, String)>,
+) {
+    for note in session
+        .apply_defaults(
+            command.model.as_deref(),
+            command.reasoning_effort.as_deref(),
+        )
+        .await
+    {
+        notices.push((SessionNoticeCode::AgentOptionUnavailable, note));
+    }
 }
 
 /// Fabro's read-only run tools for an Ask Fabro agent, offered once the
@@ -898,7 +920,13 @@ where
 {
     let shutdown = state.shutdown_token();
     let canceller = runtime.session.canceller();
-    let agent_name = runtime.agent_name.clone();
+    // The model the turn runs on, when the agent says; else the agent.
+    let agent_name = runtime
+        .session
+        .info()
+        .current_model
+        .clone()
+        .unwrap_or_else(|| runtime.agent_name.clone());
     let mut output = None;
     let mut turn = match runtime.session.prompt(prompt).await {
         Ok(turn) => turn,
@@ -1172,7 +1200,11 @@ mod server_tests {
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
     use fabro_acp::test_support::{ScriptedAcpAgent, Step};
+    use fabro_acp::{
+        AcpCommand, AcpSession, HostEnvironment, HostTransport, RejectAll, SessionConfig,
+    };
     use fabro_config::{RunAgentLayer, RunEnvironmentLayer, RunLayer};
+    use fabro_types::session_event::SessionNoticeCode;
     use fabro_types::settings::run::AcpAgentSettings;
     use fabro_types::{AgentBackend, RunId, SessionId};
     use serde_json::{Value, json};
@@ -1931,5 +1963,44 @@ mod server_tests {
         );
         assert!(missing.requests("session/set_mode").is_empty());
         assert!(names(&events).contains(&"run.session.turn.succeeded"));
+    }
+
+    // Petri's admission at the pinned revision refuses `model` and
+    // `reasoning_effort` in `[run.agent.acp]`, so no run can be created
+    // with them here: the defaults are exercised on a session directly.
+    #[tokio::test]
+    async fn the_runs_model_and_effort_are_selected_and_one_not_offered_is_a_notice() {
+        let agent = ScriptedAcpAgent::new()
+            .models(&[("sonnet", "Sonnet"), ("opus", "Opus")], "sonnet")
+            .efforts(&["low", "high"], "low");
+        let mut settings = agent.settings();
+        settings.model = Some("opus".into());
+        settings.reasoning_effort = Some("extreme".into());
+        let command = AcpCommand::from_settings(&settings).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let transport = HostTransport::new(workspace.path(), HostEnvironment::Inherit);
+        let mut session = AcpSession::start(
+            &transport,
+            &command,
+            SessionConfig::new(Arc::new(RejectAll)),
+        )
+        .await
+        .expect("the session starts");
+
+        let mut notices = Vec::new();
+        super::apply_agent_defaults(&mut session, &command, &mut notices).await;
+
+        assert_eq!(agent.requests("session/set_config_option"), [json!({
+            "sessionId": "sess-1", "configId": "model", "value": "opus",
+        })]);
+        assert_eq!(session.info().current_model.as_deref(), Some("opus"));
+        // The effort is not offered: the session goes on, and says so.
+        assert_eq!(notices, [(
+            SessionNoticeCode::AgentOptionUnavailable,
+            "The agent does not offer the reasoning effort `extreme` (it offers: low, high); it \
+             runs on its own."
+                .to_string()
+        )]);
+        session.shutdown().await;
     }
 }

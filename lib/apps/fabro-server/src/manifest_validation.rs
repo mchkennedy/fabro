@@ -29,6 +29,7 @@ pub fn validate_manifest(
         manifest_run_defaults,
         &fabro_environment::seeded_catalog_layer(),
         &HashMap::new(),
+        &HashMap::new(),
         manifest,
     )?;
     let validated = run_manifest::validate_prepared_manifest(
@@ -56,15 +57,16 @@ fn offline_runtime(run: Option<&RunLayer>) -> RuntimeSpec {
         ..SettingsLayer::default()
     };
     RuntimeSpec {
-        stage_credentials: None,
-        sandbox:           SandboxProviderConfig::default(),
-        settings_toml:     toml::to_string(&layer).ok(),
-        mcp_catalog_toml:  None,
-        model_client:      None,
-        dry_run:           false,
-        fabro_home:        None,
-        run_tools:         None,
-        run_mcp:           None,
+        stage_credentials:      None,
+        sandbox:                SandboxProviderConfig::default(),
+        settings_toml:          toml::to_string(&layer).ok(),
+        mcp_catalog_toml:       None,
+        acp_agent_catalog_toml: None,
+        model_client:           None,
+        dry_run:                false,
+        fabro_home:             None,
+        run_tools:              None,
+        run_mcp:                None,
     }
 }
 

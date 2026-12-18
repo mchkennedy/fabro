@@ -143,4 +143,9 @@ export const queryKeys = {
     list: () => ["mcp-servers", "list"] as const,
     detail: (id: string) => ["mcp-servers", "detail", id] as const,
   },
+  acpAgents: {
+    list: () => ["acp-agents", "list"] as const,
+    detail: (id: string) => ["acp-agents", "detail", id] as const,
+    runDefault: () => ["acp-agents", "run-default"] as const,
+  },
 };

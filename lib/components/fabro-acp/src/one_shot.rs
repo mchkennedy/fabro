@@ -21,19 +21,40 @@ use crate::error::AcpError;
 use crate::session::{AcpEvent, AcpSession, RejectAll, SessionConfig};
 use crate::transport::{HostEnvironment, HostTransport};
 
+/// What one turn of an agent came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// The text the agent answered with.
+    pub text:  String,
+    /// The model the session was on, when the agent says.
+    pub model: Option<String>,
+}
+
 /// Send `prompt` to the agent as one turn of a fresh session and return the
-/// text it answered with, within `timeout`.
+/// text it answered with, within `timeout`. The session is first put on the
+/// model and reasoning effort `command` names; one the agent does not offer
+/// or will not take is a warning, and the turn runs on the agent's own.
 pub async fn complete_text(
     command: &AcpCommand,
     prompt: &str,
     timeout: Duration,
-) -> Result<String, AcpError> {
+) -> Result<Completion, AcpError> {
     let workspace = tempfile::tempdir()?;
     let transport = HostTransport::new(workspace.path(), HostEnvironment::Allowlist);
     let mut config = SessionConfig::new(Arc::new(RejectAll));
     config.handshake_timeout = timeout;
     let exchange = async {
         let mut session = AcpSession::start(&transport, command, config).await?;
+        for note in session
+            .apply_defaults(
+                command.model.as_deref(),
+                command.reasoning_effort.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(agent = %command.program, note = %note, "ACP agent default not applied");
+        }
+        let model = session.info().current_model.clone();
         let result = async {
             let mut turn = session.prompt(prompt).await?;
             let mut text = String::new();
@@ -42,7 +63,7 @@ pub async fn complete_text(
                     text.push_str(&delta);
                 }
             }
-            Ok(text)
+            Ok(Completion { text, model })
         }
         .await;
         // Stopped on every path: a finished turn and a failure alike.
@@ -76,7 +97,6 @@ pub fn last_json_object(text: &str) -> Option<serde_json::Map<String, Value>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::time::Instant;
 
     use serde_json::json;
@@ -106,10 +126,11 @@ mod tests {
             .reply("A short title")
             .ask_permission()
             .env("SCRIPTED_MARKER", "from-config");
-        let text = complete_text(&agent.command(), "Name this run.", Duration::from_secs(20))
+        let completion = complete_text(&agent.command(), "Name this run.", Duration::from_secs(20))
             .await
             .expect("the agent answers");
-        assert_eq!(text, "A short title");
+        assert_eq!(completion.text, "A short title");
+        assert_eq!(completion.model, None);
         assert_eq!(agent.prompts(), ["Name this run."]);
         let answer = agent
             .permission_answers()
@@ -132,6 +153,25 @@ mod tests {
             );
         }
         assert!(agent.ran_in_an_empty_directory());
+    }
+
+    #[tokio::test]
+    async fn the_commands_model_and_effort_are_selected_and_one_not_offered_is_skipped() {
+        let agent = ScriptedAcpAgent::new()
+            .models(&[("sonnet", "Sonnet"), ("opus", "Opus")], "sonnet")
+            .efforts(&["low", "high"], "low")
+            .reply("A short title");
+        let mut command = agent.command();
+        command.model = Some("opus".into());
+        command.reasoning_effort = Some("extreme".into());
+        let completion = complete_text(&command, "Name this run.", Duration::from_secs(20))
+            .await
+            .expect("an effort the agent does not offer does not fail the turn");
+        assert_eq!(completion.text, "A short title");
+        assert_eq!(completion.model.as_deref(), Some("opus"));
+        assert_eq!(agent.requests("session/set_config_option"), [json!({
+            "sessionId": "sess-1", "configId": "model", "value": "opus",
+        })]);
     }
 
     #[tokio::test]
@@ -165,8 +205,7 @@ mod tests {
     async fn a_missing_program_is_a_spawn_error_with_its_cause() {
         let command = AcpCommand {
             program: "fabro-no-such-acp-agent".into(),
-            args:    Vec::new(),
-            env:     BTreeMap::new(),
+            ..AcpCommand::default()
         };
         let error = complete_text(&command, "x", Duration::from_secs(5))
             .await

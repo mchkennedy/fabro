@@ -47,6 +47,14 @@ describe("browser router", () => {
     expect(paths).toContain("/settings/mcps/:id/edit");
   });
 
+  test("exposes ACP agent settings pages", () => {
+    const paths = collectPaths(routes);
+
+    expect(paths).toContain("/settings/acp-agents");
+    expect(paths).toContain("/settings/acp-agents/new");
+    expect(paths).toContain("/settings/acp-agents/:id/edit");
+  });
+
   test("exposes the projects pages", () => {
     const paths = collectPaths(routes);
 

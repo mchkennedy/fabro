@@ -128,7 +128,7 @@ async fn acp_title(command: &AcpCommand, prompt: &str, run_id: &RunId) -> Option
         title_response_schema()
     );
     let text = match acp::complete_text(command, &prompt, ACP_TITLE_TIMEOUT).await {
-        Ok(text) => text,
+        Ok(completion) => completion.text,
         Err(err) => {
             let rendered_error = error::collect_chain(&err).join(": ");
             tracing::warn!(run_id = %run_id, error = %rendered_error, "Run title generation on the ACP agent failed");

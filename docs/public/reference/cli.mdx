@@ -73,7 +73,7 @@ command = "claude-code-acp"
 
 The agent owns its model, provider, login and tools, so on ACP:
 
-- `--model`, `--provider`, `--skills-dir` and a server target (`--server` or `FABRO_SERVER`) are errors; `[cli.exec.model]` is ignored with a note. `--backend api` with `--acp-command` is an error.
+- `--model`, `--provider`, `--skills-dir` and a server target (`--server` or `FABRO_SERVER`) are errors; `[cli.exec.model]` is ignored with a note. To choose the agent's model, set `model` and `reasoning_effort` in `[cli.exec.agent.acp]`; a value the agent does not offer is noted on stderr and the agent keeps its own. `--backend api` with `--acp-command` is an error.
 - `--permissions` answers the permission requests the agent makes, by the tool kind it reports: `read`, `search` and `think` at `read-only`; also `edit`, `delete` and `move` at `read-write`; everything at `full`. A request outside the level is asked in the terminal when interactive (`always` raises the level for the session), and refused with `--auto-approve` or without a TTY. An agent that runs a tool without asking is not stopped by this.
 - MCP servers from `[cli.exec.agent.mcps]` reach the agent when it accepts their transport (stdio always; HTTP and SSE when it says it supports them). stderr lists each server offered and each left out. `fabro exec` has no run, so it offers no run tools. See [Run Fabro on an ACP agent](/agents/acp).
 - Ctrl-C sends `session/cancel`, waits a few seconds for the agent to stop, then stops it. The session ends as interrupted, with the same exit code as an interrupted API session.

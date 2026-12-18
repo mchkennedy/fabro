@@ -22,6 +22,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
+use fabro_acp_agent_store::AcpAgentStore;
 pub use fabro_api::types::{
     AggregateUsage, AggregateUsageTotals, ApiQuestion, ArtifactEntry, ArtifactListResponse,
     BatchDeleteRunsRequest, BatchDeleteRunsResponse, BatchDeleteRunsResult,
@@ -88,7 +89,7 @@ use fabro_store::{
 #[cfg(test)]
 use fabro_types::BlockedReason;
 use fabro_types::settings::RunNamespace;
-use fabro_types::settings::run::NotificationRouteSettings;
+use fabro_types::settings::run::{AcpAgentCatalogEntry, NotificationRouteSettings};
 use fabro_types::settings::server::{
     GithubIntegrationSettings, GithubIntegrationStrategy, LogDestination,
 };
@@ -165,7 +166,8 @@ use crate::worker_token::{
     McpGrant, WorkerScopeSet, WorkerTokenKeys, issue_mcp_token, issue_worker_token_with_scopes,
 };
 use crate::{
-    canonical_host, demo, diagnostics, run_manifest, security_headers, static_files, web_auth,
+    canonical_host, demo, diagnostics, run_agent_default, run_manifest, security_headers,
+    static_files, web_auth,
 };
 
 mod automation_scheduler;
@@ -1351,7 +1353,9 @@ pub struct AppState {
     /// The database pool the stores share, for the Petri run store a
     /// server-process run writes its records through.
     pub(crate) db_pool: DbPool,
-    manifest_run_defaults: RwLock<Arc<RunLayer>>,
+    /// The `[run]` defaults of `settings.toml`, before the stored default
+    /// run agent overlays them (see [`AppState::manifest_run_defaults`]).
+    manifest_run_file_defaults: RwLock<Arc<RunLayer>>,
     manifest_run_settings: RwLock<std::result::Result<RunNamespace, SharedError>>,
     pub(crate) server_settings: RwLock<Arc<ServerSettings>>,
     effective_web_url: RwLock<String>,
@@ -1388,6 +1392,7 @@ pub(crate) struct AppStores {
     pub(crate) slack_threads:        Arc<SlackThreadStore>,
     pub(crate) environments:         Arc<EnvironmentStore>,
     pub(crate) mcp_servers:          Arc<McpServerStore>,
+    pub(crate) acp_agents:           Arc<AcpAgentStore>,
     pub(crate) vault:                Arc<SecretStore>,
     pub(crate) variables:            Arc<VariableStore>,
 }
@@ -1499,6 +1504,10 @@ impl AppState {
 
     pub(crate) fn mcp_server_store(&self) -> &McpServerStore {
         &self.stores.mcp_servers
+    }
+
+    pub(crate) fn acp_agent_store(&self) -> &AcpAgentStore {
+        &self.stores.acp_agents
     }
 
     pub(crate) async fn materialize_automation_run(
@@ -1659,10 +1668,26 @@ fn accumulate_usage_rollup(accumulator: &mut UsageAccumulator, rollup: &Projecti
 }
 
 impl AppState {
+    /// The server's `[run]` defaults: those of `settings.toml`, with the
+    /// default run agent the web UI stored (if any) laid over `[run.agent]`
+    /// (see [`run_agent_default::overlay`]). Every consumer of the defaults
+    /// reads them here (the settings resolver and the settings TOML handed
+    /// to Petri alike), so a stored default applies from startup, across
+    /// `settings.toml` reloads, and from the moment it is written.
     pub(crate) fn manifest_run_defaults(&self) -> Arc<RunLayer> {
+        let file = self.manifest_run_file_defaults();
+        match self.stores.acp_agents.default_run_agent() {
+            Some(stored) => Arc::new(run_agent_default::overlay(&file, &stored)),
+            None => file,
+        }
+    }
+
+    /// The `[run]` defaults of `settings.toml` alone, without the stored
+    /// default run agent.
+    pub(crate) fn manifest_run_file_defaults(&self) -> Arc<RunLayer> {
         Arc::clone(
             &self
-                .manifest_run_defaults
+                .manifest_run_file_defaults
                 .read()
                 .expect("manifest run defaults lock poisoned"),
         )
@@ -1698,6 +1723,7 @@ impl AppState {
             manifest_run_defaults.as_ref(),
             &self.stores.environments,
             &self.stores.mcp_servers,
+            self.stores.acp_agents.catalog_settings(),
         );
         *self
             .manifest_run_settings
@@ -2025,11 +2051,6 @@ impl AppState {
         let manifest_run_defaults = Arc::new(manifest_run_defaults);
         let effective_web_url =
             effective_web_url(&server_settings.server, |name| (self.env_lookup)(name));
-        let manifest_run_settings = resolve_manifest_run_settings_with_catalog(
-            manifest_run_defaults.as_ref(),
-            &self.stores.environments,
-            &self.stores.mcp_servers,
-        );
         let catalog = Arc::new(
             fabro_llm::build_catalog(&llm_overlay, &|name| (self.env_lookup)(name))
                 .context("building LLM model catalog")?,
@@ -2037,13 +2058,12 @@ impl AppState {
         canonical_origin_from_effective_web_url(&effective_web_url).map_err(anyhow::Error::msg)?;
 
         *self
-            .manifest_run_defaults
+            .manifest_run_file_defaults
             .write()
             .expect("manifest run defaults lock poisoned") = manifest_run_defaults;
-        *self
-            .manifest_run_settings
-            .write()
-            .expect("manifest run settings lock poisoned") = manifest_run_settings;
+        // After the file defaults are in place, so the resolved settings
+        // carry the stored default run agent over the reloaded file.
+        self.refresh_manifest_run_settings_from_catalogs();
         *self
             .server_settings
             .write()
@@ -2632,6 +2652,7 @@ fn resolve_manifest_run_settings_with_catalog(
     manifest_run_defaults: &RunLayer,
     environment_store: &EnvironmentStore,
     mcp_server_store: &McpServerStore,
+    acp_agent_catalog: HashMap<String, AcpAgentCatalogEntry>,
 ) -> std::result::Result<RunNamespace, SharedError> {
     WorkflowSettingsBuilder::new()
         .server_manifest_defaults(
@@ -2639,6 +2660,7 @@ fn resolve_manifest_run_settings_with_catalog(
             (*environment_store.catalog_layer()).clone(),
         )
         .server_mcp_catalog(mcp_server_store.catalog_settings())
+        .server_acp_agent_catalog(acp_agent_catalog)
         .build()
         .map(|settings| settings.run)
         .map_err(|err| SharedError::new(anyhow::Error::msg(err.to_string())))
@@ -2830,6 +2852,15 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         })
         .context("load mcp servers")?,
     );
+    let acp_agent_pool = db_pool.clone();
+    let acp_agent_store = Arc::new(
+        load_store_blocking("ACP agent store", move || async move {
+            AcpAgentStore::load(acp_agent_pool)
+                .await
+                .map_err(anyhow::Error::new)
+        })
+        .context("load acp agents")?,
+    );
     let variables = Arc::new(VariableStore::new(db_pool.clone()));
     let petri_runs = PetriRuns::new(db_pool.clone());
     // Petri's records live on the shared pool; the view tables live where the
@@ -2855,11 +2886,21 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let current_effective_web_url =
         effective_web_url(&current_server_settings.server, |name| env_lookup(name));
     let current_manifest_run_defaults = Arc::new(resolved_settings.manifest_run_defaults);
-    let current_manifest_run_settings = resolve_manifest_run_settings_with_catalog(
-        current_manifest_run_defaults.as_ref(),
-        &environment_store,
-        &mcp_server_store,
-    );
+    let current_manifest_run_settings = {
+        // The stored default run agent applies from startup.
+        let effective = match acp_agent_store.default_run_agent() {
+            Some(stored) => {
+                run_agent_default::overlay(current_manifest_run_defaults.as_ref(), &stored)
+            }
+            None => current_manifest_run_defaults.as_ref().clone(),
+        };
+        resolve_manifest_run_settings_with_catalog(
+            &effective,
+            &environment_store,
+            &mcp_server_store,
+            acp_agent_store.catalog_settings(),
+        )
+    };
     let current_catalog = Arc::new(
         fabro_llm::build_catalog(&resolved_settings.llm_overlay, &|name| env_lookup(name))
             .context("building LLM model catalog")?,
@@ -2972,6 +3013,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             slack_threads: slack_thread_store,
             environments: environment_store,
             mcp_servers: mcp_server_store,
+            acp_agents: acp_agent_store,
             vault: secret_store,
             variables,
         },
@@ -3014,7 +3056,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         server_secrets,
         llm_source,
         db_pool: store_pool,
-        manifest_run_defaults: RwLock::new(current_manifest_run_defaults),
+        manifest_run_file_defaults: RwLock::new(current_manifest_run_defaults),
         manifest_run_settings: RwLock::new(current_manifest_run_settings),
         server_settings: RwLock::new(current_server_settings),
         effective_web_url: RwLock::new(current_effective_web_url),

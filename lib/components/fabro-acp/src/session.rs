@@ -25,6 +25,14 @@
 //! values, in everything the session reports: its events, its errors (the
 //! agent's stderr included) and its logs.
 //!
+//! An agent may offer a choice of model and of reasoning effort: as session
+//! config options (`configOptions` on the `session/new` or `session/load`
+//! answer, set with `session/set_config_option`), or, an older agent, as
+//! `models` (set with `session/set_model`, no effort). [`AgentInfo`] carries
+//! what is offered and what is current, kept up to date by every answer and
+//! every `config_option_update` the agent sends;
+//! [`AcpSession::select_model`] and [`AcpSession::select_effort`] choose.
+//!
 //! One reader task owns the agent's stdout. It answers responses to their
 //! requests, queues `session/update` notifications for the turn, and serves
 //! permission requests on their own tasks so a slow policy (a terminal
@@ -539,8 +547,106 @@ pub struct SessionMode {
     pub name: String,
 }
 
-/// What the agent said it can do at `initialize`, and the modes its
-/// session offers.
+/// One value an agent offers for a session option (a model, a reasoning
+/// effort).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct OptionValue {
+    /// The value to select.
+    pub value:       String,
+    /// The agent's label for it.
+    pub name:        String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The agent's label for the group the value is in, when it groups them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group:       Option<String>,
+}
+
+/// How a session option is set on the agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Selector {
+    /// The agent offers no such option.
+    #[default]
+    None,
+    /// `session/set_config_option` with this config id.
+    ConfigOption(String),
+    /// `session/set_model`: an agent that predates config options.
+    LegacyModel,
+}
+
+/// Which of a session's options a selection is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::Display)]
+#[strum(serialize_all = "snake_case")]
+enum OptionKind {
+    Model,
+    #[strum(serialize = "reasoning effort")]
+    Effort,
+}
+
+/// The config option categories and ids that carry the model and the
+/// reasoning effort. The category decides; the ids are the fallback for an
+/// agent that sets none (Claude's agent: `model` in category `model`,
+/// `effort` in category `thought_level`).
+const MODEL_CATEGORY: &str = "model";
+const MODEL_IDS: [&str; 1] = ["model"];
+const EFFORT_CATEGORY: &str = "thought_level";
+const EFFORT_IDS: [&str; 3] = ["effort", "thought_level", "reasoning_effort"];
+
+/// What became of selecting a model or a reasoning effort.
+#[derive(Debug)]
+pub enum OptionOutcome {
+    /// The agent took the value; `value` is the agent's own spelling of it.
+    Applied { value: String },
+    /// The value was the session's already; nothing was sent.
+    AlreadyCurrent { value: String },
+    /// The agent does not offer the value. `offered` is what it does offer:
+    /// empty when it offers no choice of the option at all.
+    Unavailable {
+        requested: String,
+        offered:   Vec<OptionValue>,
+    },
+    /// The agent offers the value and refused to set it, or went away.
+    AgentError {
+        requested: String,
+        error:     AcpError,
+    },
+}
+
+impl OptionOutcome {
+    /// Whether the session now runs on the requested value.
+    #[must_use]
+    pub fn is_in_effect(&self) -> bool {
+        matches!(self, Self::Applied { .. } | Self::AlreadyCurrent { .. })
+    }
+
+    /// Why the requested value is not in effect, for a person: `None` when
+    /// it is. `what` names the option (`model`, `reasoning effort`).
+    #[must_use]
+    pub fn note(&self, what: &str) -> Option<String> {
+        match self {
+            Self::Applied { .. } | Self::AlreadyCurrent { .. } => None,
+            Self::Unavailable { requested, offered } if offered.is_empty() => Some(format!(
+                "The agent offers no choice of {what}, so `{requested}` was not selected; it \
+                 runs on its own."
+            )),
+            Self::Unavailable { requested, offered } => Some(format!(
+                "The agent does not offer the {what} `{requested}` (it offers: {}); it runs on \
+                 its own.",
+                offered
+                    .iter()
+                    .map(|value| value.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            Self::AgentError { requested, error } => Some(format!(
+                "The agent did not take the {what} `{requested}` ({error}); it runs on its own."
+            )),
+        }
+    }
+}
+
+/// What the agent said it can do at `initialize`, and the modes, models and
+/// reasoning efforts its session offers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentInfo {
     /// The protocol version the agent answered `initialize` with.
@@ -554,6 +660,17 @@ pub struct AgentInfo {
     pub auth_methods:            Vec<Value>,
     pub modes:                   Vec<SessionMode>,
     pub current_mode:            Option<String>,
+    /// The models the session offers; empty when the agent offers no choice.
+    pub models:                  Vec<OptionValue>,
+    /// The model the session is on, when the agent says.
+    pub current_model:           Option<String>,
+    /// The reasoning efforts the session offers on its current model;
+    /// another model may offer others. Empty when the agent offers none.
+    pub efforts:                 Vec<OptionValue>,
+    /// The reasoning effort the session is on, when the agent says.
+    pub current_effort:          Option<String>,
+    model_selector:              Selector,
+    effort_selector:             Selector,
 }
 
 impl AgentInfo {
@@ -561,20 +678,32 @@ impl AgentInfo {
         let caps = result.get("agentCapabilities").unwrap_or(&Value::Null);
         let flag = |pointer: &str| caps.pointer(pointer).and_then(Value::as_bool) == Some(true);
         Self {
-            protocol_version:        result.get("protocolVersion").and_then(Value::as_u64),
-            load_session:            flag("/loadSession"),
-            mcp_http:                flag("/mcpCapabilities/http"),
-            mcp_sse:                 flag("/mcpCapabilities/sse"),
-            prompt_image:            flag("/promptCapabilities/image"),
-            prompt_audio:            flag("/promptCapabilities/audio"),
+            protocol_version: result.get("protocolVersion").and_then(Value::as_u64),
+            load_session: flag("/loadSession"),
+            mcp_http: flag("/mcpCapabilities/http"),
+            mcp_sse: flag("/mcpCapabilities/sse"),
+            prompt_image: flag("/promptCapabilities/image"),
+            prompt_audio: flag("/promptCapabilities/audio"),
             prompt_embedded_context: flag("/promptCapabilities/embeddedContext"),
-            auth_methods:            result
+            auth_methods: result
                 .get("authMethods")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
-            modes:                   Vec::new(),
-            current_mode:            None,
+            ..Self::default()
+        }
+    }
+
+    /// Read what a `session/new` or `session/load` answer says the session
+    /// offers: its modes, and its models and efforts (config options, or
+    /// the older `models`).
+    fn read_session(&mut self, session: &Value) {
+        self.read_modes(session);
+        if let Some(models) = session.get("models") {
+            self.read_legacy_models(models);
+        }
+        if let Some(options) = session.get("configOptions") {
+            self.read_config_options(options);
         }
     }
 
@@ -597,11 +726,184 @@ impl AgentInfo {
             .collect();
     }
 
+    /// The models of an agent that predates config options:
+    /// `{ availableModels: [{ modelId, name, description? }], currentModelId
+    /// }`.
+    fn read_legacy_models(&mut self, models: &Value) {
+        let offered: Vec<OptionValue> = models
+            .get("availableModels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|model| {
+                let value = string_at(model, "modelId")?;
+                Some(OptionValue {
+                    name: string_at(model, "name").unwrap_or_else(|| value.clone()),
+                    value,
+                    description: string_at(model, "description"),
+                    group: None,
+                })
+            })
+            .collect();
+        if offered.is_empty() {
+            return;
+        }
+        self.models = offered;
+        self.current_model = string_at(models, "currentModelId");
+        self.model_selector = Selector::LegacyModel;
+    }
+
+    /// Replace the session's config options with `options` (the full list,
+    /// as every answer and update carries it): the model option and the
+    /// effort option among them, with their values and current value. An
+    /// option the list no longer carries is no longer offered. A model the
+    /// agent offers the older way stays when the list has no model option.
+    fn read_config_options(&mut self, options: &Value) {
+        let Some(options) = options.as_array() else {
+            return;
+        };
+        let find = |category: &str, ids: &[&str]| {
+            let select = |option: &&Value| {
+                option
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("select")
+                    == "select"
+            };
+            options
+                .iter()
+                .filter(select)
+                .find(|option| option.get("category").and_then(Value::as_str) == Some(category))
+                .or_else(|| {
+                    options.iter().filter(select).find(|option| {
+                        option
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| ids.contains(&id))
+                    })
+                })
+                .and_then(|option| Some((string_at(option, "id")?, option)))
+        };
+        match find(MODEL_CATEGORY, &MODEL_IDS) {
+            Some((id, option)) => {
+                self.models = option_values(option);
+                self.current_model = string_at(option, "currentValue");
+                self.model_selector = Selector::ConfigOption(id);
+            }
+            None if matches!(self.model_selector, Selector::ConfigOption(_)) => {
+                self.models.clear();
+                self.current_model = None;
+                self.model_selector = Selector::None;
+            }
+            None => {}
+        }
+        if let Some((id, option)) = find(EFFORT_CATEGORY, &EFFORT_IDS) {
+            self.efforts = option_values(option);
+            self.current_effort = string_at(option, "currentValue");
+            self.effort_selector = Selector::ConfigOption(id);
+        } else {
+            self.efforts.clear();
+            self.current_effort = None;
+            self.effort_selector = Selector::None;
+        }
+    }
+
     /// Whether the session offers the mode `id`.
     #[must_use]
     pub fn has_mode(&self, id: &str) -> bool {
         self.modes.iter().any(|mode| mode.id == id)
     }
+
+    /// The offered model `requested` names, if any: by its value exactly,
+    /// else by its value whatever the case, else by its name whatever the
+    /// case.
+    #[must_use]
+    pub fn find_model(&self, requested: &str) -> Option<&OptionValue> {
+        find_value(&self.models, requested)
+    }
+
+    /// The offered reasoning effort `requested` names, matched as
+    /// [`Self::find_model`] matches.
+    #[must_use]
+    pub fn find_effort(&self, requested: &str) -> Option<&OptionValue> {
+        find_value(&self.efforts, requested)
+    }
+
+    fn option(&self, kind: OptionKind) -> (&Selector, &[OptionValue], Option<&str>) {
+        match kind {
+            OptionKind::Model => (
+                &self.model_selector,
+                &self.models,
+                self.current_model.as_deref(),
+            ),
+            OptionKind::Effort => (
+                &self.effort_selector,
+                &self.efforts,
+                self.current_effort.as_deref(),
+            ),
+        }
+    }
+
+    fn set_current(&mut self, kind: OptionKind, value: &str) {
+        let current = match kind {
+            OptionKind::Model => &mut self.current_model,
+            OptionKind::Effort => &mut self.current_effort,
+        };
+        *current = Some(value.to_string());
+    }
+}
+
+/// A select option's values, flat or grouped (`{ group, name, options }`),
+/// each grouped value carrying its group's label.
+fn option_values(option: &Value) -> Vec<OptionValue> {
+    let value_of = |item: &Value, group: Option<&str>| {
+        let value = string_at(item, "value")?;
+        Some(OptionValue {
+            name: string_at(item, "name").unwrap_or_else(|| value.clone()),
+            value,
+            description: string_at(item, "description"),
+            group: group.map(str::to_string),
+        })
+    };
+    let mut values = Vec::new();
+    for item in option
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        match item.get("options").and_then(Value::as_array) {
+            Some(grouped) => {
+                let label = string_at(item, "name").or_else(|| string_at(item, "group"));
+                values.extend(
+                    grouped
+                        .iter()
+                        .filter_map(|value| value_of(value, label.as_deref())),
+                );
+            }
+            None => values.extend(value_of(item, None)),
+        }
+    }
+    values
+}
+
+/// The offered value `requested` names: by its value exactly, else by its
+/// value whatever the case, else by its name whatever the case.
+fn find_value<'a>(offered: &'a [OptionValue], requested: &str) -> Option<&'a OptionValue> {
+    let requested = requested.trim();
+    offered
+        .iter()
+        .find(|value| value.value == requested)
+        .or_else(|| {
+            offered
+                .iter()
+                .find(|value| value.value.eq_ignore_ascii_case(requested))
+        })
+        .or_else(|| {
+            offered
+                .iter()
+                .find(|value| value.name.eq_ignore_ascii_case(requested))
+        })
 }
 
 /// How a started session came to be.
@@ -1110,11 +1412,13 @@ impl AcpSession {
                 match self.authenticated("session/load", params).await {
                     Ok(result) => {
                         self.session_id.clone_from(stored);
-                        self.info.read_modes(&result);
                         self.origin = SessionOrigin::Loaded;
                         // A load replays the conversation as updates; they
-                        // are history, not this session's news.
+                        // are history, not this session's news. The answer
+                        // is read after them: it is the newer word on what
+                        // the session offers.
                         self.drain_inbound();
+                        self.info.read_session(&result);
                         return Ok(());
                     }
                     Err(AcpError::Refused { message, .. }) => {
@@ -1140,7 +1444,8 @@ impl AcpSession {
             message: "the answer names no sessionId".to_string(),
             code:    None,
         })?;
-        self.info.read_modes(&result);
+        self.drain_inbound();
+        self.info.read_session(&result);
         Ok(())
     }
 
@@ -1223,6 +1528,92 @@ impl AcpSession {
         Ok(())
     }
 
+    /// Put the session on the model `requested` names among those the agent
+    /// offers ([`AgentInfo::find_model`]). Never fails: the outcome says
+    /// whether the model is in effect, and why not. Selecting a model may
+    /// change the reasoning efforts on offer, so select the model first.
+    pub async fn select_model(&mut self, requested: &str) -> OptionOutcome {
+        self.select(OptionKind::Model, requested).await
+    }
+
+    /// Put the session on the reasoning effort `requested` names among those
+    /// the agent offers on its current model ([`AgentInfo::find_effort`]).
+    /// Never fails: the outcome says whether the effort is in effect.
+    pub async fn select_effort(&mut self, requested: &str) -> OptionOutcome {
+        self.select(OptionKind::Effort, requested).await
+    }
+
+    /// Select the agent's default `model`, then its default
+    /// `reasoning_effort` (the model first: it decides which efforts there
+    /// are), and return a note for each that is not in effect. The session
+    /// goes on either way, on the agent's own value.
+    pub async fn apply_defaults(
+        &mut self,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(model) = model {
+            notes.extend(self.select_model(model).await.note("model"));
+        }
+        if let Some(effort) = reasoning_effort {
+            notes.extend(self.select_effort(effort).await.note("reasoning effort"));
+        }
+        notes
+    }
+
+    async fn select(&mut self, kind: OptionKind, requested: &str) -> OptionOutcome {
+        // A `config_option_update` the agent sent since the last turn is
+        // the newer word on what it offers.
+        self.drain_inbound();
+        let (selector, offered, current) = self.info.option(kind);
+        let Some(value) = find_value(offered, requested).map(|value| value.value.clone()) else {
+            return OptionOutcome::Unavailable {
+                requested: requested.to_string(),
+                offered:   offered.to_vec(),
+            };
+        };
+        if current == Some(value.as_str()) {
+            return OptionOutcome::AlreadyCurrent { value };
+        }
+        let sent = match selector.clone() {
+            Selector::ConfigOption(config_id) => self
+                .connection
+                .request(
+                    "session/set_config_option",
+                    json!({ "sessionId": self.session_id, "configId": config_id, "value": value }),
+                )
+                .await,
+            Selector::LegacyModel => {
+                self.connection
+                    .request(
+                        "session/set_model",
+                        json!({ "sessionId": self.session_id, "modelId": value }),
+                    )
+                    .await
+            }
+            // Unreachable: with no selector nothing is offered, so nothing
+            // matched above.
+            Selector::None => Ok(Value::Null),
+        };
+        match sent {
+            Ok(result) => {
+                self.info.set_current(kind, &value);
+                // The answer carries the full list as it now stands: another
+                // model's efforts, say.
+                if let Some(options) = result.get("configOptions") {
+                    self.info.read_config_options(options);
+                }
+                tracing::debug!(option = %kind, value = %value, "ACP session option selected");
+                OptionOutcome::Applied { value }
+            }
+            Err(error) => OptionOutcome::AgentError {
+                requested: requested.to_string(),
+                error,
+            },
+        }
+    }
+
     /// A handle that cancels this session's running turn from elsewhere.
     #[must_use]
     pub fn canceller(&self) -> AcpCanceller {
@@ -1262,8 +1653,22 @@ impl AcpSession {
 
     fn drain_inbound(&mut self) {
         while let Ok(message) = self.inbound.try_recv() {
-            if matches!(message, Inbound::Closed) {
-                self.gone = true;
+            match message {
+                Inbound::Closed => self.gone = true,
+                // What the session offers is state, not a turn's news.
+                Inbound::Update(params) => self.on_config_update(&params),
+                Inbound::Event(_) => {}
+            }
+        }
+    }
+
+    /// Take a `config_option_update`: the full list of config options as it
+    /// now stands. Any other update is left alone.
+    fn on_config_update(&mut self, params: &Value) {
+        let update = params.get("update").unwrap_or(&Value::Null);
+        if update.get("sessionUpdate").and_then(Value::as_str) == Some("config_option_update") {
+            if let Some(options) = update.get("configOptions") {
+                self.info.read_config_options(options);
             }
         }
     }
@@ -1448,6 +1853,7 @@ impl Turn<'_> {
                     .mask_value(update.get("entries").unwrap_or(&Value::Null)),
             }),
             Some("tool_call" | "tool_call_update") => self.on_tool_call(update),
+            Some("config_option_update") => self.session.on_config_update(params),
             _ => {}
         }
     }

@@ -425,16 +425,19 @@ pub struct RunAgentLayer {
     pub backend: Option<AgentBackend>,
 
     /// The ACP agent LLM uses on `backend = "acp"` run when the graph and
-    /// the node name none: `command = "..."`, or a `config` table with
-    /// `command`, `args` and `env`. Also `read_only_mode` (a session mode
+    /// the node name none: `command = "..."`, a `config` table with
+    /// `command`, `args` and `env`, or `id = "..."` naming an agent of the
+    /// server's ACP agent catalog. Also `model` and `reasoning_effort` (the
+    /// agent's defaults, as values the agent offers; a node's own win),
+    /// `read_only_mode` (a session mode
     /// Ask Fabro selects) and `fabro_mcp`: how Fabro's tools reach the
     /// agent (the run tools of a stage's agent when `fabro_tools` is on, and
     /// Ask Fabro's read-only tools), `"auto"` (default: HTTP when the agent
     /// takes it and can reach the server, else stdio through `fabro mcp
     /// start`), `"http"`, `"stdio"` or `"off"`. Layers merge by field, with
-    /// the agent (`command` or `config`) as one unit, so a layer can set
-    /// `fabro_mcp` or `read_only_mode` alone; a table that names no agent
-    /// gives the run none of its own.
+    /// the agent (`command`, `config` or `id`) as one unit, so a layer can
+    /// set `fabro_mcp`, `read_only_mode`, `model` or `reasoning_effort`
+    /// alone; a table that names no agent gives the run none of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[option(value_type = "table")]
     pub acp: Option<AcpAgentSettings>,

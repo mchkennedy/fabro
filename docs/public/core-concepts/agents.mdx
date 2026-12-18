@@ -33,7 +33,7 @@ Fabro manages the agent loop directly — it calls the LLM provider's API, execu
 
 Fabro can run Agent Client Protocol (ACP) stdio agents with `backend="acp"`. ACP agents run inside the active Fabro sandbox, so local, Docker, and Daytona runs keep the same workspace isolation, cancellation, and file-change tracking behavior as other agent stages.
 
-ACP stages do not use Fabro model/provider credentials. The ACP process owns its auth, tools, and model behavior. Configure the process with exactly one of:
+ACP stages do not use Fabro model/provider credentials. The ACP process owns its auth and tools, and offers its own models; a stage's `model` and `reasoning_effort` choose among them ([Model and reasoning effort](/agents/acp#model-and-reasoning-effort)). Configure the process with exactly one of:
 
 - `acp.command`: a shell command string
 - `acp.config`: a JSON stdio ACP config
@@ -75,7 +75,7 @@ command = "claude-code-acp"
 # or: config = { command = "gemini", args = ["--acp"], env = { MODE = "ci" } }
 ```
 
-The default is the lowest precedence: a graph `backend`, a stylesheet rule or a node's `backend="api"` keeps a stage on the API, and a node's or the graph's `acp.command`/`acp.config` wins over `[run.agent.acp]`. A node that is on ACP only because of this default ignores its `model`, `provider`, `reasoning_effort`, `speed` and `max_tokens` with a warning (a node that names `backend="acp"` itself is still refused for them). Restricted `permissions` on an agent node stay an error under ACP; set `backend="api"` on that node.
+The default is the lowest precedence: a graph `backend`, a stylesheet rule or a node's `backend="api"` keeps a stage on the API, and a node's or the graph's `acp.command`/`acp.config` wins over `[run.agent.acp]`. An ACP stage takes `model` and `reasoning_effort` and asks the agent for them ([details](/agents/acp#model-and-reasoning-effort)). `provider`, `speed` and `max_tokens` are API-only: a node that is on ACP only because of this default ignores them with a warning, and a node that names `backend="acp"` itself is refused for them. Restricted `permissions` on an agent node stay an error under ACP; set `backend="api"` on that node.
 
 #### Ask Fabro on ACP
 
@@ -113,6 +113,7 @@ Other differences from Ask Fabro on the API:
 | Sub-agents | Supported | Not supported through Fabro tools |
 | Provider failover | Supported | Not supported |
 | Model/provider credentials | Resolved by Fabro | Not used by Fabro |
+| Model and reasoning effort | `model`, `provider`, `reasoning_effort` on the node, a stylesheet, the graph or `[run.model]` | `model` and `reasoning_effort` on the node, a stylesheet or the graph, then the agent's defaults in `[run.agent.acp]`; values are the agent's own ([details](/agents/acp#model-and-reasoning-effort)) |
 | File tracking | Tool call events | `git diff` before/after |
 | Ask Fabro | Fabro's analyst loop with the run tools | The run's `[run.agent.acp]` agent in the run's sandbox; read-only on a best-effort basis, with the two read-only run tools ([above](#ask-fabro-on-acp)) |
 | `fabro exec` | Pebble agent loop with Fabro's tools | `--backend acp` or `[cli.exec.agent] backend = "acp"`: an ACP agent started on this machine ([CLI reference](/reference/cli#fabro-exec-on-an-acp-agent)) |

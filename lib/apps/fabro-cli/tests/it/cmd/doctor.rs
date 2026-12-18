@@ -213,7 +213,7 @@ name = "gpt-5"
       • Fabro server — Check that the server is reachable and responding to /health.
 
     Warnings:
-      • API-only settings — Configure the model in the agent itself, and give it MCP servers over a transport it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings.
+      • API-only settings — Set the agent's model and reasoning effort in [run.agent.acp] (model, reasoning_effort), and give it MCP servers over a transport it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings.
     ----- stderr -----
     "#);
 }

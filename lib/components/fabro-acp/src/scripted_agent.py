@@ -261,6 +261,10 @@ def run_turn(message, session, history):
             send({"jsonrpc": "2.0", "id": request_id, "method": step["call"],
                   "params": {"sessionId": session}})
             append("calls.jsonl", json.dumps(await_response(request_id)) + "\n")
+        elif "config_update" in step:
+            config["options"] = step["config_update"]
+            update(session, {"sessionUpdate": "config_option_update",
+                             "configOptions": config["options"]})
         elif "write" in step:
             with open(step["write"], "w", encoding="utf-8") as file:
                 file.write("written by the scripted agent\n")
@@ -317,6 +321,36 @@ caps = {"loadSession": bool(script.get("load_session")),
         "mcpCapabilities": script.get("mcp", {"http": False, "sse": False}),
         "promptCapabilities": {"image": False, "audio": False, "embeddedContext": False}}
 
+# The session's config options (a model, a reasoning effort), as the script
+# gives them and as `session/set_config_option` changes them; the model an
+# older agent's `models` is on.
+config = {"options": script.get("config_options"),
+          "legacy": script.get("legacy_models")}
+
+
+def set_config_option(config_id, value):
+    """Set an option; False when the agent has no such option or value."""
+    for option in config["options"] or []:
+        if option.get("id") != config_id:
+            continue
+        values = []
+        for item in option.get("options", []):
+            values.extend(item["options"] if "options" in item else [item])
+        if value not in [item.get("value") for item in values]:
+            return False
+        option["currentValue"] = value
+        # A model decides which efforts there are.
+        efforts = (script.get("efforts_by_model") or {}).get(value)
+        if option.get("category") == "model" and efforts is not None:
+            for other in config["options"]:
+                if other.get("category") == "thought_level":
+                    other["options"] = [{"value": effort, "name": effort} for effort in efforts]
+                    if other.get("currentValue") not in efforts:
+                        other["currentValue"] = efforts[0]
+        return True
+    return False
+
+
 while True:
     message = read_message()
     method = message.get("method")
@@ -337,6 +371,10 @@ while True:
         result = {}
         if script.get("modes"):
             result["modes"] = script["modes"]
+        if config["options"] is not None:
+            result["configOptions"] = config["options"]
+        if config["legacy"] is not None:
+            result["models"] = config["legacy"]
         if method == "session/new":
             session = "sess-%d" % (len(sessions) + 1)
             sessions[session] = []
@@ -357,6 +395,24 @@ while True:
             respond(message, result)
     elif method == "session/set_mode":
         respond(message, {})
+    elif method == "session/set_config_option":
+        params = message.get("params", {})
+        if params.get("configId") in script.get("fail_set", []):
+            error(message, -32603, "the scripted agent refuses to set " + params["configId"])
+        elif set_config_option(params.get("configId"), params.get("value")):
+            respond(message, {"configOptions": config["options"]})
+        else:
+            error(message, -32602, "unknown config option or value")
+    elif method == "session/set_model":
+        model = message.get("params", {}).get("modelId")
+        offered = [item.get("modelId") for item in (config["legacy"] or {}).get("availableModels", [])]
+        if "session/set_model" in script.get("fail_set", []):
+            error(message, -32603, "the scripted agent refuses to set the model")
+        elif model in offered:
+            config["legacy"]["currentModelId"] = model
+            respond(message, {})
+        else:
+            error(message, -32602, "unknown model")
     elif method == "session/prompt":
         session = message.get("params", {}).get("sessionId")
         history = sessions.setdefault(session, [])

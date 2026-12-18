@@ -1,4 +1,5 @@
 api.ts
+api/acpagents-api.ts
 api/auth-api.ts
 api/automations-api.ts
 api/completions-api.ts
@@ -29,7 +30,12 @@ base.ts
 common.ts
 configuration.ts
 index.ts
+models/acp-agent-list-meta.ts
+models/acp-agent-list-response.ts
+models/acp-agent-option-value.ts
+models/acp-agent-options.ts
 models/acp-agent-settings.ts
+models/acp-agent.ts
 models/acp-stdio-config.ts
 models/agent-error-data.ts
 models/agent-error-kind.ts
@@ -116,6 +122,7 @@ models/context-window-staleness.ts
 models/context-window-warning.ts
 models/cost-source.ts
 models/cost.ts
+models/create-acp-agent-request.ts
 models/create-automation-request.ts
 models/create-automation-run-request.ts
 models/create-completion-request.ts
@@ -132,6 +139,7 @@ models/delete-run-response.ts
 models/delete-run-sandbox.ts
 models/delete-secret-request.ts
 models/deny-run-request.ts
+models/detect-acp-agent-options-request.ts
 models/dev-token-login-request.ts
 models/dev-token-login-response.ts
 models/diagnostics-check.ts
@@ -415,6 +423,7 @@ models/related-workflow-diagnostic.ts
 models/render-workflow-graph-direction.ts
 models/render-workflow-graph-format.ts
 models/render-workflow-graph-request.ts
+models/replace-acp-agent-request.ts
 models/replace-automation-request.ts
 models/replace-environment-request.ts
 models/replace-mcp-server-request.ts
@@ -434,6 +443,8 @@ models/rewind-request.ts
 models/rewind-response.ts
 models/root-response-urls.ts
 models/root-response.ts
+models/run-agent-backend.ts
+models/run-agent-default.ts
 models/run-agent-settings.ts
 models/run-approval-state.ts
 models/run-approval.ts
@@ -632,6 +643,7 @@ models/tool-source-native.ts
 models/tool-source-skill.ts
 models/tool-source.ts
 models/tool-summary.ts
+models/update-run-agent-default-request.ts
 models/update-run-parent-request.ts
 models/update-run-request.ts
 models/update-slack-integration-request.ts
