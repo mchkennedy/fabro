@@ -28,7 +28,7 @@ use fabro_llm::lithos_catalog::{Catalog, CatalogProvider};
 use fabro_llm::probe::{self, ApiKeyProbeError, ModelTestStatus};
 use fabro_static::EnvVars;
 use fabro_store::ArtifactStore;
-use fabro_types::settings::server::ObjectStoreSettings;
+use fabro_types::settings::server::{ObjectStoreSettings, ServerArtifactsSettings};
 use fabro_types::settings::{is_wildcard_host, validate_public_url_with_label};
 use fabro_types::{SandboxProviderKind, ServerSettings};
 use fabro_util::version::FABRO_VERSION;
@@ -281,7 +281,6 @@ enum InstallObjectStoreCredentialMode {
 #[derive(Clone, Debug, Deserialize)]
 struct InstallObjectStoreInput {
     provider:          InstallObjectStoreProvider,
-    root:              Option<String>,
     bucket:            Option<String>,
     region:            Option<String>,
     credential_mode:   Option<InstallObjectStoreCredentialMode>,
@@ -387,9 +386,7 @@ impl InstallObjectStoreState {
 
     fn to_persistence_selection(&self) -> fabro_install::InstallObjectStoreSelection {
         match self {
-            Self::Local { root } => {
-                fabro_install::InstallObjectStoreSelection::Local { root: root.clone() }
-            }
+            Self::Local { .. } => fabro_install::InstallObjectStoreSelection::Local,
             Self::S3 {
                 bucket,
                 region,
@@ -1044,13 +1041,10 @@ fn trim_install_field(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Where the local artifact store lives: always under the storage directory,
+/// so the wizard shows it and never asks for it.
 fn default_local_object_store_root(state: &InstallAppState) -> String {
-    state
-        .storage_dir
-        .as_ref()
-        .join("objects")
-        .display()
-        .to_string()
+    ServerArtifactsSettings::default_local_root(state.storage_dir.as_ref())
 }
 
 fn resolve_install_sandbox_state(
@@ -1085,7 +1079,6 @@ fn resolve_install_object_store_state(
     input: InstallObjectStoreInput,
     default_local_root: &str,
 ) -> Result<InstallObjectStoreState, String> {
-    let root = trim_install_field(input.root);
     let bucket = trim_install_field(input.bucket);
     let region = trim_install_field(input.region);
     let access_key_id = trim_install_field(input.access_key_id);
@@ -1104,13 +1097,9 @@ fn resolve_install_object_store_state(
                         .to_string(),
                 );
             }
-            let root = root
-                .or_else(|| match current {
-                    Some(InstallObjectStoreState::Local { root }) => Some(root.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| default_local_root.to_string());
-            Ok(InstallObjectStoreState::Local { root })
+            Ok(InstallObjectStoreState::Local {
+                root: default_local_root.to_string(),
+            })
         }
         InstallObjectStoreProvider::S3 => {
             let bucket = bucket.ok_or_else(|| "Bucket is required.".to_string())?;
@@ -2658,7 +2647,6 @@ methods = ["dev-token"]
             None,
             InstallObjectStoreInput {
                 provider:          InstallObjectStoreProvider::Local,
-                root:              Some("/srv/fabro/objects".to_string()),
                 bucket:            Some("fabro-data".to_string()),
                 region:            None,
                 credential_mode:   None,
@@ -2676,25 +2664,24 @@ methods = ["dev-token"]
     }
 
     #[test]
-    fn resolve_install_object_store_state_uses_local_root() {
+    fn resolve_install_object_store_state_keeps_local_store_under_storage_dir() {
         let selection = resolve_install_object_store_state(
             None,
             InstallObjectStoreInput {
                 provider:          InstallObjectStoreProvider::Local,
-                root:              Some(" /srv/fabro/objects ".to_string()),
                 bucket:            None,
                 region:            None,
                 credential_mode:   None,
                 access_key_id:     None,
                 secret_access_key: None,
             },
-            "/default/fabro/objects",
+            "/storage/objects/artifacts",
         )
-        .expect("local mode should accept a root");
+        .expect("local mode should resolve");
 
         assert!(matches!(
             selection,
-            InstallObjectStoreState::Local { ref root } if root == "/srv/fabro/objects"
+            InstallObjectStoreState::Local { ref root } if root == "/storage/objects/artifacts"
         ));
     }
 
@@ -2704,7 +2691,6 @@ methods = ["dev-token"]
             None,
             InstallObjectStoreInput {
                 provider:          InstallObjectStoreProvider::S3,
-                root:              None,
                 bucket:            Some("fabro-data".to_string()),
                 region:            Some("us-east-1".to_string()),
                 credential_mode:   Some(InstallObjectStoreCredentialMode::Runtime),

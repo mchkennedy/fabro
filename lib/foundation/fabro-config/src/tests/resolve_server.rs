@@ -708,3 +708,25 @@ methods = ["dev-token", "github"]
     assert!(dev_token_auth_enabled(&both));
     assert!(!dev_token_auth_enabled(&SettingsLayer::default()));
 }
+
+#[test]
+fn resolves_server_api_url_to_an_origin() {
+    for (written, origin) in [
+        ("https://fabro.example.com", "https://fabro.example.com"),
+        ("https://fabro.example.com/", "https://fabro.example.com"),
+        (
+            "https://fabro.example.com/api/v1",
+            "https://fabro.example.com",
+        ),
+        (
+            "https://fabro.example.com/api/v1/",
+            "https://fabro.example.com",
+        ),
+    ] {
+        let file = parse(&format!(
+            "_version = 1\n\n[server.api]\nurl = \"{written}\"\n"
+        ));
+        let settings = ServerSettingsBuilder::from_layer(&file).expect("settings should resolve");
+        assert_eq!(settings.server.api.url.as_deref(), Some(origin));
+    }
+}

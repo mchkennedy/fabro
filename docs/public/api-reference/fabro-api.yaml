@@ -7707,8 +7707,6 @@ components:
         provider:
           type: string
           enum: [local, s3]
-        root:
-          type: string
         bucket:
           type: string
         region:

@@ -12,7 +12,7 @@ const INSTALL_ERROR_MESSAGE =
   "GitHub App setup failed before Fabro could save the app credentials. Continue again to retry the callback.";
 const INSTALL_PREFILL = {
   canonical_url: "https://fabro.example.com",
-  object_store_local_root: "/home/test/.fabro/storage/objects",
+  object_store_local_root: "/home/test/.fabro/storage/objects/artifacts",
 };
 
 const SESSION_RESPONSE = {
@@ -417,7 +417,6 @@ describe("InstallApp", () => {
       expect(fetchCalls[1]?.init?.body).toBe(
         JSON.stringify({
           provider: "local",
-          root: INSTALL_PREFILL.object_store_local_root,
         }),
       );
 

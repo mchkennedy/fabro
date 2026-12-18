@@ -168,7 +168,7 @@ The failing stage's error is on the run's page and in `fabro events <run>`.
 | `Check image` prints the command's path but fails before `token-present` | The environment's `env` does not set the variable. | Add the `{{ secrets.NAME }}` entry in [step 3](#3-create-the-environment). |
 | `the agent answered session/prompt with an error: Authentication required` | The agent has a credential it cannot use: a wrong, revoked or expired token or key. | [Renew it](#2-store-the-credential). |
 | The agent's answer starts with `MCP server "fabro" failed to start` and mentions a refused connection to `127.0.0.1` | The run tools were offered at a loopback `server.api.url`, which inside a container is the container itself. The stage still runs, without Fabro's tools. | Set `server.api.url` as in [step 4](#4-point-runs-at-the-agent). |
-| The same message with `ENDPOINT_NOT_FOUND` | `server.api.url` has a path such as `/api/v1`; Fabro appends the route to it. | Remove the path. |
+| The same message with `ENDPOINT_NOT_FOUND` | `server.api.url` has a path; Fabro appends the route to it. (A trailing `/api/v1`, which older installs wrote, is dropped.) | Remove the path. |
 
 To try a different credential on one run without changing the environment, override the variable in the workflow; `env` merges by key. A literal value written here is stored with the run, so use it only for throwaway tests:
 

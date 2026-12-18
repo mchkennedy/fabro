@@ -32,7 +32,20 @@ pub fn resolve_server_address(
     errors: &mut Vec<ResolveError>,
 ) -> (ServerListenSettings, Option<String>) {
     let listen = resolve_listen(layer.listen.as_ref(), errors);
-    (listen, layer.api.as_ref().and_then(|api| api.url.clone()))
+    (listen, api_origin(layer.api.as_ref()))
+}
+
+/// `server.api.url` as the origin Fabro appends its routes to. Installs
+/// before 0.449 wrote it with an `/api/v1` path, which is dropped here.
+fn api_origin(layer: Option<&ServerApiLayer>) -> Option<String> {
+    let url = layer?.url.as_deref()?;
+    let trimmed = url.trim_end_matches('/');
+    Some(
+        trimmed
+            .strip_suffix("/api/v1")
+            .unwrap_or(trimmed)
+            .to_string(),
+    )
 }
 
 pub fn resolve_server(layer: &ServerLayer, errors: &mut Vec<ResolveError>) -> ServerNamespace {
@@ -43,7 +56,7 @@ pub fn resolve_server(layer: &ServerLayer, errors: &mut Vec<ResolveError>) -> Se
     let integrations = resolve_integrations(layer.integrations.as_ref());
     validate_github_webhook_strategy(&integrations, layer.api.as_ref(), errors);
 
-    let api_url = layer.api.as_ref().and_then(|api| api.url.clone());
+    let api_url = api_origin(layer.api.as_ref());
     warn_if_demoted_template("server.api.url", api_url.as_deref());
 
     ServerNamespace {

@@ -19,7 +19,6 @@
  */
 export interface InstallObjectStoreInput {
     'provider': InstallObjectStoreInputProviderEnum;
-    'root'?: string;
     'bucket'?: string;
     'region'?: string;
     'credential_mode'?: InstallObjectStoreInputCredentialModeEnum;
