@@ -17,11 +17,11 @@ By default, `fabro server start` listens on the Unix socket `~/.fabro/fabro.sock
 http://localhost:3000/api/v1
 ```
 
-The advertised public API URL is configurable via `settings.toml`:
+The advertised public address is configurable via `settings.toml`. Give the origin only; Fabro appends `/api/v1`:
 
 ```toml title="settings.toml"
 [server.api]
-url = "https://fabro.example.com/api/v1"
+url = "https://fabro.example.com"
 ```
 
 ## Authentication

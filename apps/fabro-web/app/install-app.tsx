@@ -140,6 +140,7 @@ type InstallState = {
   submitting: boolean;
   finishState: FinishState;
   timedOut: boolean;
+  serverReady: boolean;
 };
 
 type InstallAction =
@@ -150,6 +151,7 @@ type InstallAction =
   | { type: "saveErrorChanged"; message: string | null }
   | { type: "submittingChanged"; submitting: boolean }
   | { type: "timedOutChanged"; timedOut: boolean }
+  | { type: "serverReadyChanged"; serverReady: boolean }
   | { type: "finishStarted"; result: FinishState }
   | { type: "canonicalUrlChanged"; value: string }
   | { type: "llmProviderApiKeyChanged"; provider: string; apiKey: string }
@@ -182,6 +184,7 @@ function initialInstallState(): InstallState {
     submitting:       false,
     finishState:      null,
     timedOut:         false,
+    serverReady:      false,
   };
 }
 
@@ -241,6 +244,8 @@ function installReducer(state: InstallState, action: InstallAction): InstallStat
       return { ...state, submitting: action.submitting };
     case "timedOutChanged":
       return { ...state, timedOut: action.timedOut };
+    case "serverReadyChanged":
+      return { ...state, serverReady: action.serverReady };
     case "finishStarted":
       return { ...state, finishState: action.result };
     case "canonicalUrlChanged":
@@ -425,6 +430,7 @@ export default function InstallApp() {
     submitting,
     finishState,
     timedOut,
+    serverReady,
   } = installState;
   const session = sessionState.status === "ready" ? sessionState.data : null;
 
@@ -530,7 +536,11 @@ export default function InstallApp() {
   return (
     <InstallLayout currentStep={currentStep} completedSteps={completedSteps}>
       {pathname === "/install/finishing" ? (
-        <FinishingScreen finishState={finishState} timedOut={timedOut} />
+        <FinishingScreen
+          finishState={finishState}
+          timedOut={timedOut}
+          serverReady={serverReady}
+        />
       ) : pathname === "/install/llm" ? (
         <LlmStep
           installToken={installToken}
@@ -774,7 +784,6 @@ function ObjectStoreStep({
   runStepSubmit: RunStepSubmit;
   dispatchInstall: (action: InstallAction) => void;
 }) {
-  const localRootInputRef = useRef<HTMLInputElement>(null);
   const bucketInputRef = useRef<HTMLInputElement>(null);
   const regionInputRef = useRef<HTMLInputElement>(null);
   const accessKeyIdInputRef = useRef<HTMLInputElement>(null);
@@ -791,16 +800,7 @@ function ObjectStoreStep({
       }
       backHref="/install/server"
       onSubmit={async () => {
-        if (objectStoreForm.provider === "local") {
-          if (!objectStoreForm.localRoot.trim()) {
-            dispatchInstall({
-              type:    "saveErrorChanged",
-              message: "Enter the local object-store directory before continuing.",
-            });
-            focusInput(localRootInputRef);
-            return;
-          }
-        } else {
+        if (objectStoreForm.provider === "s3") {
           if (!objectStoreForm.bucket.trim()) {
             dispatchInstall({
               type:    "saveErrorChanged",
@@ -867,8 +867,6 @@ function ObjectStoreStep({
           });
           if (provider === "s3") {
             focusInput(bucketInputRef);
-          } else {
-            focusInput(localRootInputRef);
           }
         }}
       />
@@ -979,27 +977,22 @@ function ObjectStoreStep({
         <div className="space-y-3">
           <Field
             label="Local directory"
-            hint="Root for run artifacts."
+            hint="Fixed: inside Fabro's storage directory on the server."
           >
             <input
-              ref={localRootInputRef}
               name="object_store_local_root"
               aria-label="Local directory"
               value={objectStoreForm.localRoot}
-              onChange={(event) =>
-                dispatchInstall({
-                  type:  "objectStorePatched",
-                  patch: { localRoot: event.target.value },
-                })
-              }
-              className={`${INPUT_CLASS} font-mono`}
-              placeholder="Local object-store directory"
+              readOnly
+              className={`${INPUT_CLASS} font-mono text-fg-3`}
               spellCheck={false}
-              autoCapitalize="off"
             />
           </Field>
           <p className="rounded-lg bg-overlay px-4 py-3 text-sm/6 text-fg-3 outline-1 -outline-offset-1 outline-white/10">
-            Fabro will store run artifacts under this directory.
+            Run artifacts always live under the storage directory. To keep
+            them on another disk, move the storage directory itself (
+            <code className="font-mono text-fg-2">FABRO_STORAGE_DIR</code>, or
+            a mount at that path) before installing.
           </p>
         </div>
       )}
@@ -1583,9 +1576,11 @@ function ReviewScreen({
 function FinishingScreen({
   finishState,
   timedOut,
+  serverReady,
 }: {
   finishState: FinishState;
   timedOut: boolean;
+  serverReady: boolean;
 }) {
   if (!finishState) {
     return <Navigate to="/install/review" replace />;
@@ -1595,15 +1590,17 @@ function FinishingScreen({
     <div className="space-y-8">
       <header>
         <h1 className="text-2xl font-semibold tracking-tight text-fg text-balance sm:text-[1.75rem]">
-          {timedOut ? "Install complete" : "Finishing up"}
+          {timedOut || serverReady ? "Install complete" : "Finishing up"}
         </h1>
         <p className="mt-3 max-w-[56ch] text-sm/6 text-fg-3 text-pretty">
-          {timedOut
-            ? "The server didn't come back automatically. Start it manually and return to the URL below."
-            : "Configuration written. Waiting for the server to restart into normal mode."}
+          {serverReady
+            ? "The server is running. Copy the development token below, then continue to sign in."
+            : timedOut
+              ? "The server didn't come back automatically. Start it manually and return to the URL below."
+              : "Configuration written. Waiting for the server to restart into normal mode."}
         </p>
       </header>
-      {timedOut ? (
+      {serverReady ? null : timedOut ? (
         <div className="rounded-lg bg-overlay px-4 py-3 text-sm/6 text-fg-2 outline-1 -outline-offset-1 outline-amber/30">
           Run <code className="font-mono text-fg">fabro server start</code>, then
           visit{" "}
@@ -1623,11 +1620,19 @@ function FinishingScreen({
             Development token
           </p>
           <p className="mt-1 text-sm/6 text-fg-3">
-            Use this to sign in after the server restarts.
+            The sign-in page asks for this token. It is not shown again
+            here; the server keeps a copy in its storage directory.
           </p>
           <div className="mt-3">
             <CopyableToken token={finishState.dev_token} />
           </div>
+        </div>
+      ) : null}
+      {serverReady ? (
+        <div className="flex justify-end pt-2">
+          <a href={finishState.restart_url} className={PRIMARY_BUTTON_CLASS}>
+            Continue to sign in
+          </a>
         </div>
       ) : null}
     </div>
@@ -1921,9 +1926,7 @@ function hydrateProviderSelection(
 function hydrateObjectStoreForm(session: InstallSessionResponse): ObjectStoreForm {
   const summary = session.object_store;
   if (!summary || summary.provider === "local") {
-    return defaultObjectStoreForm(
-      summary?.root ?? session.prefill.object_store_local_root,
-    );
+    return defaultObjectStoreForm(session.prefill.object_store_local_root);
   }
   return {
     provider: "s3",
@@ -1939,7 +1942,7 @@ function hydrateObjectStoreForm(session: InstallSessionResponse): ObjectStoreFor
 
 function buildObjectStorePayload(form: ObjectStoreForm): InstallObjectStoreInput {
   if (form.provider === "local") {
-    return { provider: "local", root: form.localRoot.trim() };
+    return { provider: "local" };
   }
 
   const payload: InstallObjectStoreInput = {

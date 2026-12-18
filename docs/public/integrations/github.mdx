@@ -8,7 +8,7 @@ Fabro supports two GitHub integration strategies:
 - `token` — the default for local and individual use. Fabro captures `gh auth token` during `fabro install`, stores it as `GITHUB_TOKEN`, and uses that token directly for repo access, pull requests, and sandbox `GITHUB_TOKEN` injection.
 - `app` — the team-oriented option. Fabro registers a [GitHub App](https://docs.github.com/en/apps/overview), uses installation tokens for repo access, enables browser OAuth, and supports webhook delivery when you configure a [webhook strategy](#webhook-delivery-strategies).
 
-`token` changes GitHub integration auth only. It does not provide browser sign-in, so the embedded web UI is disabled when `strategy = "token"`.
+`token` changes GitHub integration auth only. It does not provide GitHub sign-in: the embedded web UI stays on, and you sign in to it with the server's [dev token](/administration/server-configuration).
 
 ## Strategy matrix
 
@@ -17,8 +17,8 @@ Fabro supports two GitHub integration strategies:
 | CLI pull requests | Yes | Yes |
 | Private repo cloning | Yes | Yes |
 | Sandbox `GITHUB_TOKEN` | Direct token | Scoped installation token |
-| Browser sign-in | No | Yes |
-| Web UI routes | Disabled | Enabled |
+| Browser sign-in | Dev token | GitHub OAuth |
+| Web UI routes | Enabled | Enabled |
 | Webhooks | No | Strategy-dependent |
 
 ## GitHub App mode
@@ -202,7 +202,7 @@ fabro secret set GITHUB_TOKEN <token>
 
 Short-lived GitHub installation tokens (`ghs_*`) are rejected as static tokens; use a PAT for `token` mode, or use GitHub App mode so Fabro can refresh installation tokens for you.
 
-In this mode, Fabro disables the embedded web UI and browser auth routes. Machine API routes and `/health` continue to work.
+In this mode there is no GitHub OAuth sign-in. The web UI is still served, with `dev-token` as the sign-in method; to turn the web UI off, set `[server.web] enabled = false`.
 
 ## How it works
 

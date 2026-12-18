@@ -78,9 +78,8 @@ pub enum InstallObjectStoreCredentialMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallObjectStoreSelection {
-    Local {
-        root: String,
-    },
+    /// The local store, which always lives under the storage directory.
+    Local,
     S3 {
         bucket:            String,
         region:            String,
@@ -249,10 +248,9 @@ pub fn merge_server_settings(
         let server = ensure_table(root, "server")?;
 
         let api = ensure_table(server, "api")?;
-        api.insert(
-            "url".to_string(),
-            toml::Value::String(format!("{web_url}/api/v1")),
-        );
+        // An origin with no path: Fabro appends its routes to it, for
+        // sandboxes and for the GitHub webhook URL.
+        api.insert("url".to_string(), toml::Value::String(web_url.to_string()));
     }
 
     set_server_listen(doc, listen_config)?;
@@ -384,12 +382,7 @@ fn write_s3_store_settings(
     Ok(())
 }
 
-fn write_local_store_settings(
-    server: &mut toml::Table,
-    domain: &str,
-    prefix: &str,
-    root: &str,
-) -> Result<()> {
+fn write_local_store_settings(server: &mut toml::Table, domain: &str, prefix: &str) -> Result<()> {
     let store = ensure_table(server, domain)?;
     store.insert(
         "provider".to_string(),
@@ -399,8 +392,9 @@ fn write_local_store_settings(
         "prefix".to_string(),
         toml::Value::String(prefix.to_string()),
     );
-    let local = ensure_table(store, "local")?;
-    local.insert("root".to_string(), toml::Value::String(root.to_string()));
+    // The server keeps the local store under the storage directory whatever
+    // `local.root` says, so none is written and a stale one is dropped.
+    store.remove("local");
     Ok(())
 }
 
@@ -409,13 +403,10 @@ pub fn write_object_store_settings(
     selection: &InstallObjectStoreSelection,
 ) -> Result<InstallObjectStoreEnvPlan> {
     match selection {
-        InstallObjectStoreSelection::Local { root } => {
-            let root = root.trim();
-            if !root.is_empty() {
-                let root_table = root_table_mut(doc)?;
-                let server = ensure_table(root_table, "server")?;
-                write_local_store_settings(server, "artifacts", "artifacts", root)?;
-            }
+        InstallObjectStoreSelection::Local => {
+            let root_table = root_table_mut(doc)?;
+            let server = ensure_table(root_table, "server")?;
+            write_local_store_settings(server, "artifacts", "artifacts")?;
             Ok(InstallObjectStoreEnvPlan {
                 writes:   Vec::new(),
                 removals: object_store_env_removals(),
@@ -1269,61 +1260,34 @@ stale = "remove-me"
     }
 
     #[test]
-    fn write_object_store_settings_keeps_local_defaults_and_removes_managed_keys() {
-        let mut doc = toml::Value::Table(toml::Table::default());
-        let plan = write_object_store_settings(&mut doc, &InstallObjectStoreSelection::Local {
-            root: String::new(),
-        })
-        .expect("local object store selection should succeed");
+    fn write_object_store_settings_writes_local_store_without_a_root() {
+        let mut doc: toml::Value = toml::from_str(
+            r#"
+[server.artifacts]
+provider = "local"
 
-        assert!(
-            doc.get("server")
-                .and_then(toml::Value::as_table)
-                .and_then(|server| server.get("artifacts"))
-                .is_none()
-        );
-        assert!(plan.writes.is_empty());
-        assert_eq!(plan.removals.len(), 2);
-    }
+[server.artifacts.local]
+root = "/srv/elsewhere"
+"#,
+        )
+        .unwrap();
+        let plan = write_object_store_settings(&mut doc, &InstallObjectStoreSelection::Local)
+            .expect("local object store selection should succeed");
 
-    #[test]
-    fn write_object_store_settings_configures_local_root() {
-        let mut doc = toml::Value::Table(toml::Table::default());
-        let plan = write_object_store_settings(&mut doc, &InstallObjectStoreSelection::Local {
-            root: "/srv/fabro/objects".to_string(),
-        })
-        .expect("local object store selection should succeed");
-
-        let server = doc
+        let artifacts = doc
             .get("server")
+            .and_then(|server| server.get("artifacts"))
             .and_then(toml::Value::as_table)
-            .expect("server table should exist");
+            .expect("artifacts table should exist");
         assert_eq!(
-            server
-                .get("artifacts")
-                .and_then(toml::Value::as_table)
-                .and_then(|artifacts| artifacts.get("provider"))
-                .and_then(toml::Value::as_str),
+            artifacts.get("provider").and_then(toml::Value::as_str),
             Some("local")
         );
         assert_eq!(
-            server
-                .get("artifacts")
-                .and_then(toml::Value::as_table)
-                .and_then(|artifacts| artifacts.get("prefix"))
-                .and_then(toml::Value::as_str),
+            artifacts.get("prefix").and_then(toml::Value::as_str),
             Some("artifacts")
         );
-        assert_eq!(
-            server
-                .get("artifacts")
-                .and_then(toml::Value::as_table)
-                .and_then(|artifacts| artifacts.get("local"))
-                .and_then(toml::Value::as_table)
-                .and_then(|local| local.get("root"))
-                .and_then(toml::Value::as_str),
-            Some("/srv/fabro/objects")
-        );
+        assert!(artifacts.get("local").is_none());
         assert!(plan.writes.is_empty());
         assert_eq!(plan.removals.len(), 2);
     }

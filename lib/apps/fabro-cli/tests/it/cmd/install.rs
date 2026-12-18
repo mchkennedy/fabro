@@ -854,7 +854,7 @@ _version = 1
 root = "{}"
 
 [server.api]
-url = "{}/api/v1"
+url = "{}"
 
 [server.web]
 enabled = true
@@ -901,7 +901,7 @@ _version = 1
 root = "{}"
 
 [server.api]
-url = "{}/api/v1"
+url = "{}"
 
 [server.web]
 enabled = true

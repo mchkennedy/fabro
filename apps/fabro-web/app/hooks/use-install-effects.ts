@@ -4,7 +4,7 @@ import {
   type InstallFinishResponse,
   persistInstallToken,
 } from "../install-api";
-import { shouldRedirectAfterHealthPoll } from "../install-flow";
+import { finishStepAfterHealthPoll } from "../install-flow";
 import {
   consumeInstallGithubErrorFromUrl,
   consumeInstallTokenFromUrl,
@@ -15,7 +15,8 @@ type InstallGithubCallbackAction =
   | { type: "saveErrorChanged"; message: string | null };
 
 type InstallRestartPollingAction =
-  | { type: "timedOutChanged"; timedOut: boolean };
+  | { type: "timedOutChanged"; timedOut: boolean }
+  | { type: "serverReadyChanged"; serverReady: boolean };
 
 /**
  * Synchronizes install mode with the browser URL and sessionStorage. A token in
@@ -73,6 +74,10 @@ export function useInstallGithubCallbackError({
  * Synchronizes install finishing with browser timers, fetch health polling, and
  * `window.location`. The deadline timer, polling interval, and in-flight fetch
  * are cancelled when finishing stops or the component unmounts.
+ *
+ * When the install issued a dev token, the restarted server is reported with
+ * `serverReadyChanged` instead of a redirect: the sign-in page asks for that
+ * token, so the operator leaves this screen only when they choose to.
  */
 export function useInstallRestartHealthPolling({
   dispatchInstall,
@@ -85,6 +90,7 @@ export function useInstallRestartHealthPolling({
     if (!finishState) return;
 
     dispatchInstall({ type: "timedOutChanged", timedOut: false });
+    dispatchInstall({ type: "serverReadyChanged", serverReady: false });
     const deadline = window.setTimeout(() => {
       dispatchInstall({ type: "timedOutChanged", timedOut: true });
     }, 30_000);
@@ -99,20 +105,20 @@ export function useInstallRestartHealthPolling({
         const body = response.ok
           ? ((await response.json()) as { mode?: string })
           : undefined;
-        if (
-          shouldRedirectAfterHealthPoll({
-            kind: "response",
-            ok: response.ok,
-            mode: body?.mode,
-          })
-        ) {
+        const step = finishStepAfterHealthPoll(
+          { kind: "response", ok: response.ok, mode: body?.mode },
+          Boolean(finishState.dev_token),
+        );
+        if (step === "hold") {
+          window.clearTimeout(deadline);
+          window.clearInterval(interval);
+          dispatchInstall({ type: "timedOutChanged", timedOut: false });
+          dispatchInstall({ type: "serverReadyChanged", serverReady: true });
+        } else if (step === "redirect") {
           window.location.href = finishState.restart_url;
         }
       } catch {
-        if (controller.signal.aborted) return;
-        if (shouldRedirectAfterHealthPoll({ kind: "error" })) {
-          window.location.href = finishState.restart_url;
-        }
+        // A failed poll means the server is still restarting: keep waiting.
       } finally {
         inFlight = false;
       }

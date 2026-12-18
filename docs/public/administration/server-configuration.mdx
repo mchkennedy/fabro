@@ -234,18 +234,19 @@ backup is written beside the file, and a warning names both. Delete the
 section yourself to avoid the rewrite.
 
 The browser install wizard's `Object store` step manages `[server.artifacts]`.
-`Local disk` uses the detected local object-store root, defaulting to
-`<storage_root>/objects`, with the fixed prefix `artifacts`. `AWS S3` writes
-one bucket with the same fixed prefix.
+`Local disk` keeps run artifacts at `<storage_root>/objects/artifacts`; the
+wizard shows that location and does not ask for one. `AWS S3` writes one
+bucket with the fixed prefix `artifacts`.
 
 ```toml title="Local disk object store"
 [server.artifacts]
 provider = "local"
 prefix = "artifacts"
-
-[server.artifacts.local]
-root = "/var/lib/fabro/objects"
 ```
+
+The local store always lives under the storage directory: a
+`[server.artifacts.local] root` is ignored. To keep artifacts on another
+disk, put the storage directory there.
 
 The wizard only covers AWS S3 bucket/region plus one of:
 
