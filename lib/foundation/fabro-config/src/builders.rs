@@ -3,7 +3,7 @@ use std::fmt;
 use std::path::Path;
 
 use fabro_types::settings::run::McpServerSettings;
-use fabro_types::settings::server::ServerListenSettings;
+use fabro_types::settings::server::{ServerApiSettings, ServerListenSettings};
 use fabro_types::settings::{RunNamespace, WorkflowNamespace};
 use fabro_types::{ServerSettings, UserSettings, WorkflowSettings};
 use fabro_util::error::SharedError;
@@ -93,10 +93,10 @@ impl ServerSettingsBuilder {
         Self::from_layer(&layer)
     }
 
-    /// Where the server listens and `server.api.url`, from the settings file
+    /// Where the server listens and `[server.api]`, from the settings file
     /// at `path` (the default one when `None`), whether or not the rest of
     /// `[server]` resolves.
-    pub fn load_address(path: Option<&Path>) -> Result<(ServerListenSettings, Option<String>)> {
+    pub fn load_address(path: Option<&Path>) -> Result<(ServerListenSettings, ServerApiSettings)> {
         let layer = match path {
             Some(path) => load_settings_path(path, SettingsSource::ActiveSettings)?,
             None => load_settings_config(None)?,

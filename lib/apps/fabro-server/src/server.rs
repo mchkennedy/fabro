@@ -4244,11 +4244,11 @@ fn worker_launch_spec(
     } else {
         None
     };
-    // Where a sandboxed agent reaches the endpoint: the server's public
-    // origin, when the operator configured one.
-    let mcp_server_url = mcp_token
-        .as_ref()
-        .and(state.server_settings().server.api.url.clone());
+    // Where a sandboxed agent reaches the endpoint: the origins the
+    // operator configured, when there are any.
+    let api = state.server_settings().server.api.clone();
+    let mcp_server_url = mcp_token.as_ref().and(api.url);
+    let mcp_sandbox_url = mcp_token.as_ref().and(api.sandbox_url);
     let log_destination = resolved_log_destination(state)?;
     let fabro_log = if (state.env_lookup)(EnvVars::FABRO_LOG).is_none() {
         state.server_settings().server.logging.level.clone()
@@ -4266,6 +4266,7 @@ fn worker_launch_spec(
         worker_token,
         mcp_token,
         mcp_server_url,
+        mcp_sandbox_url,
         log_destination,
         fabro_log,
         active_config_path: state.active_config_path().to_path_buf(),

@@ -45,10 +45,13 @@ use crate::dispatch::{MCP_SERVER_NAME, run_mcp_path};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerAddress {
     /// The server's own target.
-    pub local:      LocalServer,
+    pub local:       LocalServer,
     /// `server.api.url`: the origin the server is reachable at from
     /// elsewhere, when configured.
-    pub public_url: Option<String>,
+    pub public_url:  Option<String>,
+    /// `server.api.sandbox_url`: the origin a sandbox reaches the server
+    /// at, when it is not the public one.
+    pub sandbox_url: Option<String>,
 }
 
 /// The server's own target.
@@ -126,15 +129,16 @@ impl Place {
 pub const DOCKER_HOST_ALIAS: &str = "host.docker.internal";
 
 /// The advice every "the sandbox cannot reach the server" reason ends with.
-const REACH_ADVICE: &str = "set `server.api.url` to an address the sandbox reaches (and, when the \
-                            server listens on a Unix socket, serve that address: `[server.listen] \
-                            type = \"tcp\"`, or a proxy in front of the socket)";
+const REACH_ADVICE: &str = "set `server.api.sandbox_url` to an address the sandbox reaches (and, \
+                            when the server listens on a Unix socket, serve that address: \
+                            `[server.listen] type = \"tcp\"`, or a proxy in front of the socket)";
 
 impl ServerAddress {
     /// The server origin a process at `place` reaches, or why there is
     /// none: on the host, the server's own target (`server.api.url` when the
-    /// server is on a Unix socket); in a sandbox, `server.api.url`, else the
-    /// server's port on the host address the sandbox uses.
+    /// server is on a Unix socket); in a sandbox, `server.api.sandbox_url`,
+    /// else `server.api.url`, else the server's port on the host address the
+    /// sandbox uses.
     pub fn origin(&self, place: &Place) -> Result<String, String> {
         let Place::Sandbox { host_address } = place else {
             return match &self.local {
@@ -147,7 +151,7 @@ impl ServerAddress {
                 },
             };
         };
-        if let Some(url) = &self.public_url {
+        if let Some(url) = self.sandbox_url.as_ref().or(self.public_url.as_ref()) {
             return Ok(trim(url));
         }
         let LocalServer::Http(origin) = &self.local else {
@@ -174,7 +178,7 @@ impl ServerAddress {
         else {
             return None;
         };
-        if self.public_url.is_some() || host != DOCKER_HOST_ALIAS {
+        if self.sandbox_url.is_some() || self.public_url.is_some() || host != DOCKER_HOST_ALIAS {
             return None;
         }
         let LocalServer::Http(origin) = &self.local else {
@@ -186,7 +190,7 @@ impl ServerAddress {
                 "the server listens on loopback (`{}`), which a container reaches through \
                  `{DOCKER_HOST_ALIAS}` on Docker Desktop but not on a Linux Docker host; there, \
                  listen on an address the Docker bridge reaches (such as `0.0.0.0`) or set \
-                 `server.api.url`",
+                 `server.api.sandbox_url`",
                 trim(origin)
             )
         })
@@ -497,15 +501,17 @@ mod tests {
 
     fn tcp() -> ServerAddress {
         ServerAddress {
-            local:      LocalServer::Http("http://127.0.0.1:32276".into()),
-            public_url: None,
+            local:       LocalServer::Http("http://127.0.0.1:32276".into()),
+            public_url:  None,
+            sandbox_url: None,
         }
     }
 
     fn socket() -> ServerAddress {
         ServerAddress {
-            local:      LocalServer::UnixSocket("/tmp/fabro.sock".into()),
-            public_url: None,
+            local:       LocalServer::UnixSocket("/tmp/fabro.sock".into()),
+            public_url:  None,
+            sandbox_url: None,
         }
     }
 
@@ -529,7 +535,11 @@ mod tests {
             tcp.origin(&docker).as_deref(),
             Ok("http://host.docker.internal:32276")
         );
-        assert!(tcp.origin(&daytona).unwrap_err().contains("server.api.url"));
+        assert!(
+            tcp.origin(&daytona)
+                .unwrap_err()
+                .contains("server.api.sandbox_url")
+        );
         assert!(socket.origin(&Place::Host).is_err());
         let unreachable = socket.origin(&docker).unwrap_err();
         assert!(unreachable.contains("Unix socket"), "{unreachable}");
@@ -539,6 +549,20 @@ mod tests {
         );
         assert_eq!(
             public.origin(&daytona).as_deref(),
+            Ok("https://fabro.example.com")
+        );
+        // A sandbox route of its own wins in a sandbox and nowhere else: the
+        // public origin stays what the host (and GitHub) uses.
+        let both = ServerAddress {
+            sandbox_url: Some("http://host.docker.internal:32276/".into()),
+            ..public.clone()
+        };
+        assert_eq!(
+            both.origin(&docker).as_deref(),
+            Ok("http://host.docker.internal:32276")
+        );
+        assert_eq!(
+            both.origin(&Place::Host).as_deref(),
             Ok("https://fabro.example.com")
         );
         let remote = Place::of_provider("docker", |name| {
@@ -571,8 +595,9 @@ mod tests {
         assert!(tcp().loopback_caution(&docker).is_some());
         assert!(tcp().loopback_caution(&Place::Host).is_none());
         let all = ServerAddress {
-            local:      LocalServer::Http("http://0.0.0.0:32276".into()),
-            public_url: None,
+            local:       LocalServer::Http("http://0.0.0.0:32276".into()),
+            public_url:  None,
+            sandbox_url: None,
         };
         assert!(all.loopback_caution(&docker).is_none());
         let public = ServerAddress {

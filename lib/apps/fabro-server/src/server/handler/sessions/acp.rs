@@ -701,9 +701,11 @@ fn run_tools_route(state: &AppState, run_id: RunId) -> Result<(String, ServerAdd
             return Err("the server's address is unknown".into());
         }
     };
+    let api = state.server_settings().server.api.clone();
     Ok((token, ServerAddress {
         local,
-        public_url: state.server_settings().server.api.url.clone(),
+        public_url: api.url,
+        sandbox_url: api.sandbox_url,
     }))
 }
 

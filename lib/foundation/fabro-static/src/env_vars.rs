@@ -57,6 +57,10 @@ impl EnvVars {
     /// its ACP agents Fabro's run tools: the origin a sandboxed agent
     /// reaches the run's MCP endpoint at.
     pub const FABRO_MCP_SERVER_URL: &'static str = "FABRO_MCP_SERVER_URL";
+    /// The server's `server.api.sandbox_url`, handed over beside
+    /// `FABRO_MCP_SERVER_URL`: the origin a sandboxed agent reaches the
+    /// run's MCP endpoint at, when it is not the public one.
+    pub const FABRO_MCP_SANDBOX_URL: &'static str = "FABRO_MCP_SANDBOX_URL";
 
     // Petri's sandbox settings: dev mode for unpinned third-party plugins,
     // how a remote Docker daemon's containers reach this machine, and the
@@ -255,6 +259,7 @@ mod tests {
             EnvVars::FABRO_WORKER_TOKEN,
             EnvVars::FABRO_MCP_TOKEN,
             EnvVars::FABRO_MCP_SERVER_URL,
+            EnvVars::FABRO_MCP_SANDBOX_URL,
             EnvVars::PETRI_SANDBOX_PLUGIN_DEV,
             EnvVars::PETRI_SANDBOX_DOCKER_HOST_ADDRESS,
             EnvVars::PETRI_SANDBOX_ACTION_HOST_IMAGE,

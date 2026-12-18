@@ -81,7 +81,12 @@ impl Default for ServerListenSettings {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerApiSettings {
-    pub url: Option<String>,
+    /// The public origin: what GitHub's webhooks and API clients reach.
+    pub url:         Option<String>,
+    /// The origin a run sandbox reaches the server at. Unset, a sandbox
+    /// uses `url`, else the server's port on its host.
+    #[serde(default)]
+    pub sandbox_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -728,5 +728,28 @@ fn resolves_server_api_url_to_an_origin() {
         ));
         let settings = ServerSettingsBuilder::from_layer(&file).expect("settings should resolve");
         assert_eq!(settings.server.api.url.as_deref(), Some(origin));
+        assert_eq!(settings.server.api.sandbox_url, None);
     }
+}
+
+#[test]
+fn resolves_a_sandbox_url_beside_the_public_one() {
+    let file = parse(
+        r#"
+_version = 1
+
+[server.api]
+url = "https://fabro.example.com"
+sandbox_url = "http://host.docker.internal:32276/"
+"#,
+    );
+    let settings = ServerSettingsBuilder::from_layer(&file).expect("settings should resolve");
+    assert_eq!(
+        settings.server.api.url.as_deref(),
+        Some("https://fabro.example.com")
+    );
+    assert_eq!(
+        settings.server.api.sandbox_url.as_deref(),
+        Some("http://host.docker.internal:32276")
+    );
 }

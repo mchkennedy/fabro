@@ -684,13 +684,20 @@ fn run_mcp(worker: &PetriWorker<'_>) -> Option<RunMcp> {
         .unwrap_or_default();
     let public_url =
         crate::process_env_var(EnvVars::FABRO_MCP_SERVER_URL).filter(|url| !url.is_empty());
+    let sandbox_url =
+        crate::process_env_var(EnvVars::FABRO_MCP_SANDBOX_URL).filter(|url| !url.is_empty());
     info!(
         run_id = %worker.run_id,
         mode = %mode,
         public_url = public_url.is_some(),
+        sandbox_url = sandbox_url.is_some(),
         "Fabro's run tools are offered to this run's ACP agents over MCP"
     );
-    let address = ServerAddress { local, public_url };
+    let address = ServerAddress {
+        local,
+        public_url,
+        sandbox_url,
+    };
     let provider = worker
         .run_state
         .spec

@@ -162,10 +162,10 @@ fn doctor_run_settings(base_ctx: &CommandContext, settings_path: &Path) -> Resul
 }
 
 /// Where the server listens: the running server's record when it has one,
-/// else `[server.listen]` from the settings file; with `server.api.url`
+/// else `[server.listen]` from the settings file; with `[server.api]`
 /// from the settings file either way.
 fn server_reach(base_ctx: &CommandContext, settings_path: &Path) -> acp::ServerReach {
-    let (listen, public_url) = match ServerSettingsBuilder::load_address(
+    let (listen, api) = match ServerSettingsBuilder::load_address(
         settings_path.exists().then_some(settings_path),
     ) {
         Ok(address) => address,
@@ -205,7 +205,11 @@ fn server_reach(base_ctx: &CommandContext, settings_path: &Path) -> acp::ServerR
         ),
     };
     acp::ServerReach {
-        address: Ok(ServerAddress { local, public_url }),
+        address: Ok(ServerAddress {
+            local,
+            public_url: api.url,
+            sandbox_url: api.sandbox_url,
+        }),
         read_from,
     }
 }

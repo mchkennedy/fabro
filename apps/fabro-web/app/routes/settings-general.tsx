@@ -77,6 +77,9 @@ function ServerPanel({ settings }: { settings: ServerSettings }) {
       <Row title="API URL" help="Base URL advertised to API clients.">
         {api.url ? <UrlValue url={api.url} /> : <Muted>Same origin</Muted>}
       </Row>
+      <Row title="Sandbox API URL" help="Address run sandboxes use to reach this server.">
+        {api.sandbox_url ? <UrlValue url={api.sandbox_url} /> : <Muted>Same as API URL</Muted>}
+      </Row>
       <Row title="Listen" help="Address the API server is bound to.">
         <ListenValue listen={listen} />
       </Row>

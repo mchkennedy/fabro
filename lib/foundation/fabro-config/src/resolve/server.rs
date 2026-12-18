@@ -24,28 +24,35 @@ use crate::{
     ServerSandboxLayer, ServerSandboxProviderLayer, ServerStorageLayer, ServerWebLayer,
 };
 
-/// `[server.listen]` and `server.api.url` alone, for a caller that needs
+/// `[server.listen]` and `[server.api]` alone, for a caller that needs
 /// only where the server is (`fabro doctor`): the rest of `[server]` need
 /// not resolve.
 pub fn resolve_server_address(
     layer: &ServerLayer,
     errors: &mut Vec<ResolveError>,
-) -> (ServerListenSettings, Option<String>) {
+) -> (ServerListenSettings, ServerApiSettings) {
     let listen = resolve_listen(layer.listen.as_ref(), errors);
-    (listen, api_origin(layer.api.as_ref()))
+    (listen, resolve_api(layer.api.as_ref()))
 }
 
-/// `server.api.url` as the origin Fabro appends its routes to. Installs
-/// before 0.449 wrote it with an `/api/v1` path, which is dropped here.
-fn api_origin(layer: Option<&ServerApiLayer>) -> Option<String> {
-    let url = layer?.url.as_deref()?;
+/// `[server.api]`, each URL as the origin Fabro appends its routes to.
+fn resolve_api(layer: Option<&ServerApiLayer>) -> ServerApiSettings {
+    ServerApiSettings {
+        url:         layer.and_then(|api| api.url.as_deref()).map(api_origin),
+        sandbox_url: layer
+            .and_then(|api| api.sandbox_url.as_deref())
+            .map(api_origin),
+    }
+}
+
+/// A `[server.api]` URL as an origin. Installs before 0.449 wrote
+/// `server.api.url` with an `/api/v1` path, which is dropped here.
+fn api_origin(url: &str) -> String {
     let trimmed = url.trim_end_matches('/');
-    Some(
-        trimmed
-            .strip_suffix("/api/v1")
-            .unwrap_or(trimmed)
-            .to_string(),
-    )
+    trimmed
+        .strip_suffix("/api/v1")
+        .unwrap_or(trimmed)
+        .to_string()
 }
 
 pub fn resolve_server(layer: &ServerLayer, errors: &mut Vec<ResolveError>) -> ServerNamespace {
@@ -56,12 +63,13 @@ pub fn resolve_server(layer: &ServerLayer, errors: &mut Vec<ResolveError>) -> Se
     let integrations = resolve_integrations(layer.integrations.as_ref());
     validate_github_webhook_strategy(&integrations, layer.api.as_ref(), errors);
 
-    let api_url = api_origin(layer.api.as_ref());
-    warn_if_demoted_template("server.api.url", api_url.as_deref());
+    let api = resolve_api(layer.api.as_ref());
+    warn_if_demoted_template("server.api.url", api.url.as_deref());
+    warn_if_demoted_template("server.api.sandbox_url", api.sandbox_url.as_deref());
 
     ServerNamespace {
         listen,
-        api: ServerApiSettings { url: api_url },
+        api,
         web,
         auth,
         sandbox: resolve_sandbox(layer.sandbox.as_ref(), errors),

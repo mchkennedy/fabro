@@ -96,11 +96,11 @@ command = "claude-agent-acp"
 
 [Run Fabro on an ACP agent](/agents/acp) covers the rest of this block: Fabro's run tools, MCP servers and Ask Fabro.
 
-For Fabro's run tools (`fabro_tools = true`) the sandbox must also reach the server. If the server's `settings.toml` sets `server.api.url`, that is the address every sandbox is given, so it must be one a container reaches, written as an origin with no path:
+For Fabro's run tools (`fabro_tools = true`) the sandbox must also reach the server. `server.api.sandbox_url` in the server's `settings.toml` is the address every sandbox is given, so it must be one a container reaches, written as an origin with no path. Leave `server.api.url` as the public address: GitHub's webhooks use it. (With no `sandbox_url`, sandboxes are given `server.api.url`.)
 
 ```toml title="server settings.toml"
 [server.api]
-url = "http://host.docker.internal:32276"   # not 127.0.0.1, and no /api/v1
+sandbox_url = "http://host.docker.internal:32276"   # not 127.0.0.1, and no /api/v1
 ```
 
 Restart the server after changing it. See [Network reachability](/agents/acp#network-reachability) for Linux Docker hosts and Daytona.
@@ -167,8 +167,8 @@ The failing stage's error is on the run's page and in `fabro events <run>`.
 | `the agent process exited before the protocol completed: exit code 127; stderr: env: 'claude-agent-acp': No such file or directory` | The same, seen from the agent stage. | As above. |
 | `Check image` prints the command's path but fails before `token-present` | The environment's `env` does not set the variable. | Add the `{{ secrets.NAME }}` entry in [step 3](#3-create-the-environment). |
 | `the agent answered session/prompt with an error: Authentication required` | The agent has a credential it cannot use: a wrong, revoked or expired token or key. | [Renew it](#2-store-the-credential). |
-| The agent's answer starts with `MCP server "fabro" failed to start` and mentions a refused connection to `127.0.0.1` | The run tools were offered at a loopback `server.api.url`, which inside a container is the container itself. The stage still runs, without Fabro's tools. | Set `server.api.url` as in [step 4](#4-point-runs-at-the-agent). |
-| The same message with `ENDPOINT_NOT_FOUND` | `server.api.url` has a path; Fabro appends the route to it. (A trailing `/api/v1`, which older installs wrote, is dropped.) | Remove the path. |
+| The agent's answer starts with `MCP server "fabro" failed to start` and mentions a refused connection to `127.0.0.1` | The run tools were offered at a loopback `server.api.url`, which inside a container is the container itself. The stage still runs, without Fabro's tools. | Set `server.api.sandbox_url` as in [step 4](#4-point-runs-at-the-agent). |
+| The same message with `ENDPOINT_NOT_FOUND` | The sandbox's server address has a path; Fabro appends the route to it. (A trailing `/api/v1`, which older installs wrote, is dropped.) | Remove the path. |
 
 To try a different credential on one run without changing the environment, override the variable in the workflow; `env` merges by key. A literal value written here is stored with the run, so use it only for throwaway tests:
 
