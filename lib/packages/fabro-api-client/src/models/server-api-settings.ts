@@ -15,5 +15,12 @@
 
 
 export interface ServerApiSettings {
+    /**
+     * The public origin, which GitHub\'s webhooks and API clients reach.
+     */
     'url': string | null;
+    /**
+     * The origin a run sandbox reaches the server at, when it is not `url`.
+     */
+    'sandbox_url'?: string | null;
 }

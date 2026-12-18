@@ -145,8 +145,9 @@ fn run_mcp(run_id: RunId, origin: &str, mode: FabroMcpMode, fabro: Option<&Path>
         token: TOKEN.to_string(),
         mode,
         address: ServerAddress {
-            local:      LocalServer::Http(origin.to_string()),
-            public_url: None,
+            local:       LocalServer::Http(origin.to_string()),
+            public_url:  None,
+            sandbox_url: None,
         },
         fabro: fabro.map(Path::to_path_buf),
     }

@@ -137,12 +137,20 @@ The agent runs in the sandbox and must reach the server, over HTTP or through th
   address = "0.0.0.0:32276"
   ```
 
-  or keep the socket and put a proxy in front of it at the address you give as `server.api.url`.
+  or keep the socket and put a proxy in front of it at the address you give as `server.api.sandbox_url`.
 - **Local runs** use the server's own address; a server on a Unix socket is reached through the stdio bridge.
-- **Docker** reaches the host at `host.docker.internal` with a local daemon, or at `PETRI_SANDBOX_DOCKER_HOST_ADDRESS` with a remote one (`DOCKER_HOST` set to a TCP address). Docker Desktop forwards `host.docker.internal` to a server bound to `127.0.0.1`; a Linux Docker host does not, so there bind the server to an address the Docker bridge reaches (such as `0.0.0.0`, behind your firewall) or set `server.api.url`. `fabro doctor` warns about a loopback bind.
-- **Daytona** has no route to your machine, for HTTP or for the stdio bridge. Set `server.api.url` to an address it can reach (such as a tunnel to a TCP listener).
+- **Docker** reaches the host at `host.docker.internal` with a local daemon, or at `PETRI_SANDBOX_DOCKER_HOST_ADDRESS` with a remote one (`DOCKER_HOST` set to a TCP address). Docker Desktop forwards `host.docker.internal` to a server bound to `127.0.0.1`; a Linux Docker host does not, so there bind the server to an address the Docker bridge reaches (such as `0.0.0.0`, behind your firewall) or set `server.api.sandbox_url`. `fabro doctor` warns about a loopback bind.
+- **Daytona** has no route to your machine, for HTTP or for the stdio bridge. Set `server.api.sandbox_url` to an address it can reach (such as a tunnel to a TCP listener).
 
-`server.api.url`, when set, is the address every sandbox uses. Give it as an origin with no path (`http://host.docker.internal:32276`, not `.../api/v1`): Fabro appends the route.
+`server.api.sandbox_url`, when set, is the address every sandbox uses. Give it as an origin with no path (`http://host.docker.internal:32276`, not `.../api/v1`): Fabro appends the route.
+
+It is separate from `server.api.url`, the public address GitHub's webhooks and API clients use, because the two often differ: a container reaches a server on its Docker host at `host.docker.internal`, which nothing outside that host resolves. A sandbox uses `server.api.url` only when `server.api.sandbox_url` is unset.
+
+```toml title="server settings.toml"
+[server.api]
+url = "https://fabro.example.com"                  # from outside: GitHub, API clients
+sandbox_url = "http://host.docker.internal:32276"  # from inside a run sandbox
+```
 
 ## Ask Fabro
 

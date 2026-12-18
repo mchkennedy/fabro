@@ -208,8 +208,8 @@ name = "gpt-5"
 
     Errors:
       • Agent command — Install no-such-acp-agent, or set [run.agent.acp] command to its full path.
-      • Fabro run tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
-      • Ask Fabro tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+      • Fabro run tools — Set server.api.sandbox_url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+      • Ask Fabro tools — Set server.api.sandbox_url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
       • Fabro server — Check that the server is reachable and responding to /health.
 
     Warnings:

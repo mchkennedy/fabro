@@ -599,7 +599,7 @@ async fn transport_check(
                         CheckStatus::Warning,
                         Some(
                             "On a Linux Docker host, listen on an address the Docker bridge \
-                             reaches, or set server.api.url."
+                             reaches, or set server.api.sandbox_url."
                                 .to_string(),
                         ),
                     )
@@ -678,7 +678,7 @@ async fn transport_check(
 }
 
 /// What to change when the agent's sandbox has no route to the server.
-const UNREACHABLE_REMEDIATION: &str = "Set server.api.url to an address the sandbox reaches; a \
+const UNREACHABLE_REMEDIATION: &str = "Set server.api.sandbox_url to an address the sandbox reaches; a \
                                        server on a Unix socket must also listen on TCP \
                                        ([server.listen] type = \"tcp\") or sit behind a proxy \
                                        at that address.";
@@ -831,8 +831,9 @@ mod tests {
     fn tcp_server(public_url: Option<&str>) -> ServerReach {
         ServerReach {
             address:   Ok(ServerAddress {
-                local:      LocalServer::Http("http://127.0.0.1:32276".to_string()),
-                public_url: public_url.map(str::to_string),
+                local:       LocalServer::Http("http://127.0.0.1:32276".to_string()),
+                public_url:  public_url.map(str::to_string),
+                sandbox_url: None,
             }),
             read_from: "The server's address is [server.listen].".to_string(),
         }
@@ -842,8 +843,9 @@ mod tests {
     fn socket_server() -> ServerReach {
         ServerReach {
             address:   Ok(ServerAddress {
-                local:      LocalServer::UnixSocket(PathBuf::from("/home/user/.fabro/fabro.sock")),
-                public_url: None,
+                local:       LocalServer::UnixSocket(PathBuf::from("/home/user/.fabro/fabro.sock")),
+                public_url:  None,
+                sandbox_url: None,
             }),
             read_from: "The server's address is [server.listen].".to_string(),
         }
@@ -1016,10 +1018,10 @@ mod tests {
           [✗] Agent command (`no-such-acp-agent` not found on PATH)
               • Checked on this machine only; a sandbox image is not checked.
           [✗] Fabro run tools (not offered)
-              • `fabro_mcp = "http"`, but a `daytona` sandbox has no route to the Fabro server's host; set `server.api.url` to an address the sandbox reaches (and, when the server listens on a Unix socket, s…
+              • `fabro_mcp = "http"`, but a `daytona` sandbox has no route to the Fabro server's host; set `server.api.sandbox_url` to an address the sandbox reaches (and, when the server listens on a Unix s…
               • The server's address is [server.listen].
           [✗] Ask Fabro tools (not offered)
-              • `fabro_mcp = "http"`, but a `daytona` sandbox has no route to the Fabro server's host; set `server.api.url` to an address the sandbox reaches (and, when the server listens on a Unix socket, s…
+              • `fabro_mcp = "http"`, but a `daytona` sandbox has no route to the Fabro server's host; set `server.api.sandbox_url` to an address the sandbox reaches (and, when the server listens on a Unix s…
               • The server's address is [server.listen].
           [!] API-only settings (3 settings ignored on ACP)
               • [run.model] name: only LLM uses on the API read it; an ACP agent takes `model` and `reasoning_effort` from [run.agent.acp].
@@ -1030,8 +1032,8 @@ mod tests {
 
         Errors:
           • Agent command — Install no-such-acp-agent, or set [run.agent.acp] command to its full path.
-          • Fabro run tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
-          • Ask Fabro tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+          • Fabro run tools — Set server.api.sandbox_url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+          • Ask Fabro tools — Set server.api.sandbox_url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
 
         Warnings:
           • API-only settings — Set the agent's model and reasoning effort in [run.agent.acp] (model, reasoning_effort), and give it MCP servers over a transport it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings.
@@ -1137,17 +1139,17 @@ mod tests {
         Fabro Doctor
 
           [✗] Fabro run tools (not offered)
-              • neither HTTP nor the stdio bridge reaches the server from the sandbox: the Fabro server listens on a Unix socket, which the sandbox cannot reach; set `server.api.url` to an address the sandbo…
+              • neither HTTP nor the stdio bridge reaches the server from the sandbox: the Fabro server listens on a Unix socket, which the sandbox cannot reach; set `server.api.sandbox_url` to an address th…
               • The server's address is [server.listen].
           [✗] Ask Fabro tools (not offered)
-              • neither HTTP nor the stdio bridge reaches the server from the sandbox: the Fabro server listens on a Unix socket, which the sandbox cannot reach; set `server.api.url` to an address the sandbo…
+              • neither HTTP nor the stdio bridge reaches the server from the sandbox: the Fabro server listens on a Unix socket, which the sandbox cannot reach; set `server.api.sandbox_url` to an address th…
               • The server's address is [server.listen].
 
         Found issues in 2 categories.
 
         Errors:
-          • Fabro run tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
-          • Ask Fabro tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+          • Fabro run tools — Set server.api.sandbox_url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
+          • Ask Fabro tools — Set server.api.sandbox_url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
         "#
         );
     }
@@ -1224,7 +1226,7 @@ mod tests {
         Found issues in 2 categories.
 
         Warnings:
-          • Fabro run tools — On a Linux Docker host, listen on an address the Docker bridge reaches, or set server.api.url.
+          • Fabro run tools — On a Linux Docker host, listen on an address the Docker bridge reaches, or set server.api.sandbox_url.
           • Fabro run tools — Fix the agent's handshake, then run fabro doctor again.
         "
         );

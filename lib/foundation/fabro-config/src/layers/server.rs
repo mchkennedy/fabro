@@ -59,7 +59,13 @@ pub enum ServerListenLayer {
 #[serde(deny_unknown_fields)]
 pub struct ServerApiLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+    pub url:         Option<String>,
+    /// The origin a run sandbox reaches the server at, when that differs
+    /// from the public `url` (a container reaches a server on its Docker
+    /// host at `http://host.docker.internal:<port>`, which nothing outside
+    /// the host does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_url: Option<String>,
 }
 
 /// `[server.web]` — web surface settings.

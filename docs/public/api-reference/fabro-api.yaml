@@ -17666,6 +17666,10 @@ components:
       required: [url]
       properties:
         url:
+          description: The public origin, which GitHub's webhooks and API clients reach.
+          type: ["string", "null"]
+        sandbox_url:
+          description: The origin a run sandbox reaches the server at, when it is not `url`.
           type: ["string", "null"]
 
     ServerWebSettings:
