@@ -841,6 +841,22 @@ fn main() {
             "fabro_types::McpServerReplace",
             &[],
         ),
+        // ACP agent catalog wire types reuse the domain model, as the MCP
+        // server catalog's do. Read responses use the value-omitting
+        // `AcpAgentView` (environment values are never returned); write
+        // requests carry the environment, so they reuse the draft/replace
+        // domain types. `RunAgentBackend` is the product's `AgentBackend`.
+        ("AcpAgent", "fabro_types::AcpAgentView", &[]),
+        ("AcpAgentOptions", "fabro_types::AcpAgentOptions", &[]),
+        (
+            "AcpAgentOptionValue",
+            "fabro_types::AcpAgentOptionValue",
+            &[],
+        ),
+        ("CreateAcpAgentRequest", "fabro_types::AcpAgentDraft", &[]),
+        ("ReplaceAcpAgentRequest", "fabro_types::AcpAgentReplace", &[
+        ]),
+        ("RunAgentBackend", "fabro_types::AgentBackend", &[]),
         ("Environment", "fabro_environment::Environment", &[]),
         ("SessionId", "fabro_types::SessionId", &[]),
         ("TurnId", "fabro_types::TurnId", &[]),

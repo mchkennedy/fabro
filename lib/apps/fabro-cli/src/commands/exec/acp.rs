@@ -327,15 +327,44 @@ pub(super) async fn run(
             ))
         );
     }
-    if json_output {
-        println!(
+    // The model and reasoning effort the settings name for the agent. One
+    // it does not offer does not stop the session: it runs on its own.
+    for note in session
+        .apply_defaults(
+            command.model.as_deref(),
+            command.reasoning_effort.as_deref(),
+        )
+        .await
+    {
+        eprintln!("{}", styles.dim.apply_to(format!("[agent] {note}")));
+    }
+    let model = session.info().current_model.clone();
+    if let Some(model) = &model {
+        let effort = session
+            .info()
+            .current_effort
+            .as_ref()
+            .map_or_else(String::new, |effort| {
+                format!(" (reasoning effort: {effort})")
+            });
+        eprintln!(
             "{}",
-            json!({
-                "backend": "acp",
-                "agent": agent_name,
-                "session_id": session.session_id(),
-            })
+            styles
+                .dim
+                .apply_to(format!("The agent runs on the model {model}{effort}"))
         );
+    }
+    if json_output {
+        let mut started = json!({
+            "backend": "acp",
+            "agent": agent_name,
+            "session_id": session.session_id(),
+        });
+        // The model the agent says its session is on, when it says.
+        if let Some(model) = &model {
+            started["model"] = json!(model);
+        }
+        println!("{started}");
     }
 
     let cancel = CancellationToken::new();
@@ -571,11 +600,11 @@ mod tests {
         // cli.exec's agent with the run's backend.
         let cli_agent_only = CliExecAgentSettings {
             acp: Some(AcpAgentSettings {
-                config: Some(AcpStdioConfig {
+                config: Some(Box::new(AcpStdioConfig {
                     command: "configured".into(),
                     args:    vec!["--acp".into()],
                     env:     std::collections::BTreeMap::new(),
-                }),
+                })),
                 ..AcpAgentSettings::default()
             }),
             ..CliExecAgentSettings::default()

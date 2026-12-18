@@ -86,20 +86,38 @@ impl_combine_or_option!(
     AgentBackend,
 );
 
-/// `[run.agent.acp]` merges by field, except that the agent (`command` or
-/// `config`) is one unit: a layer that names an agent replaces the agent of
-/// the layers below it, and a layer that names none keeps theirs, so a
-/// project or workflow can set `read_only_mode` or `fabro_mcp` alone.
+/// `[run.agent.acp]` merges by field, except that the agent (`command`,
+/// `config` or `id`) is one unit: a layer that names an agent replaces the
+/// agent of the layers below it, and a layer that names none keeps theirs, so
+/// a project or workflow can set `read_only_mode` or `fabro_mcp` alone. The
+/// defaults `model` and `reasoning_effort` belong to the agent they were
+/// written for: a layer that names an agent takes only its own, and a layer
+/// that names none sets them for the agent below (or keeps that agent's).
 impl Combine for AcpAgentSettings {
     fn combine(self, other: Self) -> Self {
-        let (command, config) = if self.names_agent() {
-            (self.command, self.config)
+        let (command, config, id, model, reasoning_effort) = if self.names_agent() {
+            (
+                self.command,
+                self.config,
+                self.id,
+                self.model,
+                self.reasoning_effort,
+            )
         } else {
-            (other.command, other.config)
+            (
+                other.command,
+                other.config,
+                other.id,
+                self.model.or(other.model),
+                self.reasoning_effort.or(other.reasoning_effort),
+            )
         };
         Self {
             command,
             config,
+            id,
+            model,
+            reasoning_effort,
             read_only_mode: self.read_only_mode.or(other.read_only_mode),
             fabro_mcp: self.fabro_mcp.or(other.fabro_mcp),
         }

@@ -1,6 +1,5 @@
 //! The multi-turn ACP session against the scripted agent.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,9 +7,9 @@ use async_trait::async_trait;
 use fabro_acp::test_support::{ScriptedAcpAgent, Step};
 use fabro_acp::{
     AcpCommand, AcpError, AcpEvent, AcpSession, AgentInfo, AllowKinds, HostEnvironment,
-    HostTransport, McpOffer, McpProvider, McpServer, PermissionDecision, PermissionPolicy,
-    PermissionRequest, RejectAll, SandboxTransport, SessionConfig, SessionOrigin, StopReason,
-    ToolCallStatus, ToolKind,
+    HostTransport, McpOffer, McpProvider, McpServer, OptionOutcome, OptionValue,
+    PermissionDecision, PermissionPolicy, PermissionRequest, RejectAll, SandboxTransport,
+    SessionConfig, SessionOrigin, StopReason, ToolCallStatus, ToolKind,
 };
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
@@ -436,8 +435,8 @@ async fn an_agent_that_exits_mid_turn_fails_the_turn_with_its_exit_and_stderr() 
 async fn an_agent_that_never_answers_initialize_times_out() {
     let command = AcpCommand {
         program: "sleep".into(),
-        args:    vec!["30".into()],
-        env:     BTreeMap::new(),
+        args: vec!["30".into()],
+        ..AcpCommand::default()
     };
     let workspace = tempfile::tempdir().unwrap();
     let transport = HostTransport::new(workspace.path(), HostEnvironment::Inherit);
@@ -730,5 +729,215 @@ async fn http_and_sse_servers_reach_only_an_agent_that_takes_them() {
         .collect();
     assert_eq!(names, ["local", "remote"]);
     assert_eq!(session.dropped_mcp_servers(), ["events".to_string()]);
+    session.shutdown().await;
+}
+
+fn values(offered: &[OptionValue]) -> Vec<&str> {
+    offered.iter().map(|value| value.value.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_model_and_an_effort_are_selected_through_config_options() {
+    let workspace = tempfile::tempdir().unwrap();
+    let agent = ScriptedAcpAgent::new()
+        .models(&[("sonnet", "Sonnet 5"), ("opus", "Opus 5")], "sonnet")
+        .efforts(&["low", "high"], "low")
+        .efforts_for_model("opus", &["medium", "max"]);
+    let mut session = start(&agent, workspace.path()).await;
+
+    let info = session.info().clone();
+    assert_eq!(info.protocol_version, Some(1));
+    assert_eq!(values(&info.models), ["sonnet", "opus"]);
+    assert_eq!(info.models[1].name, "Opus 5");
+    assert_eq!(info.models[1].group, None);
+    assert_eq!(info.current_model.as_deref(), Some("sonnet"));
+    assert_eq!(values(&info.efforts), ["low", "high"]);
+    assert_eq!(info.current_effort.as_deref(), Some("low"));
+
+    // The current value is not sent again.
+    let outcome = session.select_model("SONNET").await;
+    assert!(matches!(outcome, OptionOutcome::AlreadyCurrent { ref value } if value == "sonnet"));
+    assert!(agent.requests("session/set_config_option").is_empty());
+
+    // By name, whatever the case; the answer carries the model's own efforts.
+    let outcome = session.select_model("opus 5").await;
+    assert!(matches!(outcome, OptionOutcome::Applied { ref value } if value == "opus"));
+    assert_eq!(session.info().current_model.as_deref(), Some("opus"));
+    assert_eq!(values(&session.info().efforts), ["medium", "max"]);
+    assert_eq!(session.info().current_effort.as_deref(), Some("medium"));
+
+    // An effort the new model does not offer is not sent.
+    let outcome = session.select_effort("high").await;
+    let OptionOutcome::Unavailable { requested, offered } = &outcome else {
+        panic!("high is not offered on opus: {outcome:?}");
+    };
+    assert_eq!(requested, "high");
+    assert_eq!(values(offered), ["medium", "max"]);
+    assert_eq!(
+        outcome.note("reasoning effort").as_deref(),
+        Some(
+            "The agent does not offer the reasoning effort `high` (it offers: medium, max); it \
+             runs on its own."
+        )
+    );
+
+    let outcome = session.select_effort("Max").await;
+    assert!(outcome.is_in_effect());
+    assert_eq!(outcome.note("reasoning effort"), None);
+    assert_eq!(session.info().current_effort.as_deref(), Some("max"));
+
+    let sets = agent.requests("session/set_config_option");
+    assert_eq!(sets, [
+        json!({ "sessionId": "sess-1", "configId": "model", "value": "opus" }),
+        json!({ "sessionId": "sess-1", "configId": "effort", "value": "max" }),
+    ]);
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn grouped_values_carry_their_group_and_ids_stand_in_for_categories() {
+    let workspace = tempfile::tempdir().unwrap();
+    let agent = ScriptedAcpAgent::new()
+        .grouped_models(
+            &[
+                ("Anthropic", &[("opus", "Opus")]),
+                ("OpenAI", &[("gpt", "GPT"), ("codex", "Codex")]),
+            ],
+            "opus",
+        )
+        // Not a choice of values, and not the effort: neither is read.
+        .config_option(json!({
+            "id": "verbose", "name": "Verbose", "type": "boolean", "currentValue": true,
+        }))
+        .config_option(json!({
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": "ask", "options": [{ "value": "ask", "name": "Ask" }],
+        }))
+        // No category: the id names it.
+        .config_option(json!({
+            "id": "reasoning_effort", "name": "Reasoning", "type": "select",
+            "currentValue": "low",
+            "options": [
+                { "value": "low", "name": "Low", "description": "Quick" },
+                { "value": "high", "name": "High" },
+            ],
+        }));
+    let mut session = start(&agent, workspace.path()).await;
+
+    let info = session.info();
+    assert_eq!(values(&info.models), ["opus", "gpt", "codex"]);
+    assert_eq!(info.models[0].group.as_deref(), Some("Anthropic"));
+    assert_eq!(info.models[2].group.as_deref(), Some("OpenAI"));
+    assert_eq!(values(&info.efforts), ["low", "high"]);
+    assert_eq!(info.efforts[0].description.as_deref(), Some("Quick"));
+    assert_eq!(
+        info.find_model("CODEX").map(|model| model.name.as_str()),
+        Some("Codex")
+    );
+
+    assert!(session.select_model("codex").await.is_in_effect());
+    assert!(session.select_effort("HIGH").await.is_in_effect());
+    let sets = agent.requests("session/set_config_option");
+    assert_eq!(sets[0]["value"], "codex");
+    assert_eq!(sets[1]["configId"], "reasoning_effort");
+    assert_eq!(sets[1]["value"], "high");
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_older_agent_sets_its_model_and_offers_no_effort() {
+    let workspace = tempfile::tempdir().unwrap();
+    let agent =
+        ScriptedAcpAgent::new().legacy_models(&[("fast", "Fast"), ("smart", "Smart")], "fast");
+    let mut session = start(&agent, workspace.path()).await;
+
+    let info = session.info();
+    assert_eq!(values(&info.models), ["fast", "smart"]);
+    assert_eq!(
+        info.models[1].description.as_deref(),
+        Some("The Smart model")
+    );
+    assert_eq!(info.current_model.as_deref(), Some("fast"));
+    assert!(info.efforts.is_empty());
+
+    let notes = session.apply_defaults(Some("Smart"), Some("high")).await;
+    assert_eq!(notes, [
+        "The agent offers no choice of reasoning effort, so `high` was not selected; it runs on \
+         its own."
+    ]);
+    assert_eq!(session.info().current_model.as_deref(), Some("smart"));
+    assert_eq!(
+        agent.requests("session/set_model")[0],
+        json!({
+            "sessionId": "sess-1", "modelId": "smart",
+        })
+    );
+    assert!(agent.requests("session/set_config_option").is_empty());
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_refused_selection_is_an_outcome_and_the_session_goes_on() {
+    let workspace = tempfile::tempdir().unwrap();
+    let agent = ScriptedAcpAgent::new()
+        .models(&[("sonnet", "Sonnet"), ("opus", "Opus")], "sonnet")
+        .fail_setting("model")
+        .reply("still here");
+    let mut session = start(&agent, workspace.path()).await;
+
+    let outcome = session.select_model("opus").await;
+    let OptionOutcome::AgentError { requested, error } = &outcome else {
+        panic!("the agent refuses: {outcome:?}");
+    };
+    assert_eq!(requested, "opus");
+    assert!(
+        error.to_string().contains("refuses to set model"),
+        "{error}"
+    );
+    assert!(
+        outcome
+            .note("model")
+            .unwrap()
+            .contains("did not take the model `opus`")
+    );
+    assert_eq!(session.info().current_model.as_deref(), Some("sonnet"));
+
+    // No model at all on offer: nothing is sent.
+    let outcome = session.select_effort("high").await;
+    assert!(
+        matches!(outcome, OptionOutcome::Unavailable { ref offered, .. } if offered.is_empty())
+    );
+
+    let events = turn(&mut session, "hello").await;
+    assert!(events.contains(&text("still")));
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_config_option_update_replaces_what_the_session_offers() {
+    let workspace = tempfile::tempdir().unwrap();
+    let agent = ScriptedAcpAgent::new()
+        .models(&[("sonnet", "Sonnet")], "sonnet")
+        .efforts(&["low"], "low")
+        .turn(vec![
+            Step::ConfigUpdate(json!([{
+                "id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": "haiku",
+                "options": [
+                    { "value": "haiku", "name": "Haiku" },
+                    { "value": "sonnet", "name": "Sonnet" },
+                ],
+            }])),
+            Step::chunk("switched"),
+        ]);
+    let mut session = start(&agent, workspace.path()).await;
+    turn(&mut session, "switch").await;
+
+    let info = session.info();
+    assert_eq!(values(&info.models), ["haiku", "sonnet"]);
+    assert_eq!(info.current_model.as_deref(), Some("haiku"));
+    // The list is the whole list: the effort it no longer carries is gone.
+    assert!(info.efforts.is_empty());
+    assert_eq!(info.current_effort, None);
     session.shutdown().await;
 }

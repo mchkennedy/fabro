@@ -21,6 +21,8 @@ tags:
     description: Server-managed execution environment catalog
   - name: MCP Servers
     description: Server-managed MCP server definitions referenced by id from workflow configs
+  - name: ACP Agents
+    description: Server-managed ACP agent definitions referenced by id from run settings, and the server's default run agent
   - name: Sandboxes
     description: Provider-backed sandbox inventory
   - name: Sessions
@@ -4929,6 +4931,418 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  # ── ACP Agents ───────────────────────────────────────────────────────
+
+  /api/v1/acp-agents:
+    get:
+      operationId: listAcpAgents
+      tags: [ACP Agents]
+      summary: List ACP agents
+      description: Returns all server-managed ACP agent definitions with environment variable values omitted.
+      responses:
+        "200":
+          description: ACP agent definitions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcpAgentListResponse"
+        "500":
+          description: ACP agent store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createAcpAgent
+      tags: [ACP Agents]
+      summary: Create ACP agent
+      description: Creates a new ACP agent definition. Run settings reference it as `[run.agent.acp] id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAcpAgentRequest"
+      responses:
+        "201":
+          description: ACP agent created
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcpAgent"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: ACP agent id already exists
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: ACP agent failed domain validation
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: ACP agent store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/acp-agents/{id}:
+    get:
+      operationId: retrieveAcpAgent
+      tags: [ACP Agents]
+      summary: Retrieve ACP agent
+      description: Returns one ACP agent definition by id with environment variable values omitted.
+      parameters:
+        - $ref: "#/components/parameters/AcpAgentId"
+      responses:
+        "200":
+          description: ACP agent definition
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcpAgent"
+        "400":
+          description: Invalid ACP agent id
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: ACP agent not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: ACP agent store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: replaceAcpAgent
+      tags: [ACP Agents]
+      summary: Replace ACP agent
+      description: Replaces an ACP agent definition when `If-Match` matches the current revision. Detected options are kept only when the command is unchanged.
+      parameters:
+        - $ref: "#/components/parameters/AcpAgentId"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceAcpAgentRequest"
+      responses:
+        "200":
+          description: ACP agent replaced
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcpAgent"
+        "400":
+          description: Malformed JSON request body, invalid ACP agent id, or invalid revision header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: ACP agent not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: ACP agent revision mismatch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: ACP agent failed domain validation
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: Missing required `If-Match` header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: ACP agent store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteAcpAgent
+      tags: [ACP Agents]
+      summary: Delete ACP agent
+      description: Deletes an ACP agent definition when `If-Match` matches the current revision. An agent that is the server's default run agent cannot be deleted.
+      parameters:
+        - $ref: "#/components/parameters/AcpAgentId"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: ACP agent deleted
+        "400":
+          description: Invalid ACP agent id or revision header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: ACP agent not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: ACP agent revision mismatch, or the agent is the server's default run agent
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: Missing required `If-Match` header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: ACP agent store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/acp-agents/{id}/detect:
+    post:
+      operationId: detectAcpAgentOptions
+      tags: [ACP Agents]
+      summary: Detect ACP agent options
+      description: >
+        Starts the agent in a short-lived sandbox created from an environment,
+        reads the models, reasoning efforts and session modes it offers, stores
+        them on the agent and returns the updated definition. The sandbox is
+        removed afterwards. This can take as long as creating a sandbox takes.
+      parameters:
+        - $ref: "#/components/parameters/AcpAgentId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DetectAcpAgentOptionsRequest"
+      responses:
+        "200":
+          description: ACP agent with freshly detected options
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcpAgent"
+        "400":
+          description: Malformed JSON request body or invalid ACP agent id
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: ACP agent or environment not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The sandbox could not be created, or the agent did not start or answer; the error detail says which
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: ACP agent store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/settings/run-agent:
+    get:
+      operationId: retrieveRunAgentDefault
+      tags: [ACP Agents]
+      summary: Retrieve the default run agent
+      description: Returns the backend and ACP agent that runs use when the project and workflow name none.
+      responses:
+        "200":
+          description: Default run agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunAgentDefault"
+        "500":
+          description: Settings store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: updateRunAgentDefault
+      tags: [ACP Agents]
+      summary: Set the default run agent
+      description: Stores the default backend and ACP agent for runs. The stored value overrides `[run.agent] backend` and the agent named by `[run.agent.acp]` in `settings.toml`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRunAgentDefaultRequest"
+      responses:
+        "200":
+          description: Default run agent stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunAgentDefault"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The backend is `acp` without an agent, or the agent id is unknown
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Settings store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: resetRunAgentDefault
+      tags: [ACP Agents]
+      summary: Reset the default run agent
+      description: Removes the stored default so `settings.toml` applies again.
+      responses:
+        "204":
+          description: Stored default removed
+        "500":
+          description: Settings store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   # ── Environments ─────────────────────────────────────────────────────
 
   /api/v1/environments:
@@ -7105,6 +7519,16 @@ components:
         pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
       example: sentry
 
+    AcpAgentId:
+      name: id
+      in: path
+      required: true
+      description: Stable ACP agent identifier, the value of `[run.agent.acp] id`.
+      schema:
+        type: string
+        pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+      example: claude
+
     IfMatch:
       name: If-Match
       in: header
@@ -8772,6 +9196,313 @@ components:
           format: int64
           minimum: 0
           description: Total number of server-managed MCP server definitions.
+
+    # ── ACP Agents ───────────────────────────────────────────────────────
+
+    AcpAgent:
+      description: Public server-managed ACP agent definition. Environment variable values are never returned.
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - revision
+        - display_name
+        - description
+        - command
+        - env_keys
+        - model
+        - reasoning_effort
+        - read_only_mode
+        - detected
+      properties:
+        id:
+          type: string
+          description: Stable ACP agent identifier, the value of `[run.agent.acp] id`.
+          pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+          example: claude
+        revision:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Stable revision used with `If-Match` for optimistic concurrency. Detecting options does not change it.
+          example: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        display_name:
+          type: string
+          description: Human-readable label for display in management UIs.
+          example: Claude
+        description:
+          type: ["string", "null"]
+          example: Claude Code through claude-agent-acp.
+        command:
+          type: array
+          minItems: 1
+          description: Program and arguments that start the agent over stdio inside the run's sandbox.
+          items:
+            type: string
+          example: ["claude-agent-acp"]
+        model:
+          type: ["string", "null"]
+          description: The agent's default model, as one of the values the agent offers. Null leaves the agent's own default.
+          example: opus
+        reasoning_effort:
+          type: ["string", "null"]
+          description: The agent's default reasoning effort, as one of the values the agent offers. Null leaves the agent's own default.
+          example: high
+        read_only_mode:
+          type: ["string", "null"]
+          description: A session mode Ask Fabro selects before its first turn when the agent offers it, such as `plan`.
+          example: plan
+        env_keys:
+          type: array
+          description: Environment variable names configured for the agent process.
+          items:
+            type: string
+        detected:
+          oneOf:
+            - $ref: "#/components/schemas/AcpAgentOptions"
+            - type: "null"
+          description: What the agent offered when its options were last detected, or null when they never were.
+
+    AcpAgentOptions:
+      description: The models, reasoning efforts and session modes an ACP agent offered when started in a sandbox.
+      type: object
+      additionalProperties: false
+      required:
+        - detected_at
+        - environment_id
+        - protocol_version
+        - models
+        - current_model
+        - reasoning_efforts
+        - current_reasoning_effort
+        - modes
+      properties:
+        detected_at:
+          type: string
+          format: date-time
+        environment_id:
+          type: string
+          description: The environment whose sandbox the agent was started in.
+          example: default
+        protocol_version:
+          type: integer
+          format: int64
+          description: The ACP protocol version the agent answered with.
+          example: 1
+        models:
+          type: array
+          description: Models the agent offers. Empty when the agent offers no model selection.
+          items:
+            $ref: "#/components/schemas/AcpAgentOptionValue"
+        current_model:
+          type: ["string", "null"]
+          description: The model the agent starts on by itself.
+        reasoning_efforts:
+          type: array
+          description: Reasoning efforts the agent offers on its starting model. Other models may offer different ones. Empty when the agent offers none.
+          items:
+            $ref: "#/components/schemas/AcpAgentOptionValue"
+        current_reasoning_effort:
+          type: ["string", "null"]
+          description: The reasoning effort the agent starts on by itself.
+        modes:
+          type: array
+          description: Session modes the agent offers.
+          items:
+            $ref: "#/components/schemas/AcpAgentOptionValue"
+
+    AcpAgentOptionValue:
+      description: One value an ACP agent offers for an option.
+      type: object
+      additionalProperties: false
+      required:
+        - value
+        - name
+      properties:
+        value:
+          type: string
+          description: The value to configure.
+          example: opus
+        name:
+          type: string
+          description: The agent's label for the value.
+          example: Opus 5.5
+        description:
+          type: ["string", "null"]
+        group:
+          type: ["string", "null"]
+          description: The agent's group label for the value, when it groups its values.
+
+    CreateAcpAgentRequest:
+      description: Request body for creating an ACP agent definition.
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - display_name
+        - command
+      properties:
+        id:
+          type: string
+          description: Stable ACP agent identifier, the value of `[run.agent.acp] id`.
+          pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+          example: claude
+        display_name:
+          type: string
+          description: Human-readable label for display in management UIs.
+          example: Claude
+        description:
+          type: ["string", "null"]
+          example: Claude Code through claude-agent-acp.
+        command:
+          type: array
+          minItems: 1
+          description: Program and arguments that start the agent over stdio inside the run's sandbox.
+          items:
+            type: string
+          example: ["claude-agent-acp"]
+        model:
+          type: ["string", "null"]
+          description: The agent's default model, as one of the values the agent offers. Null leaves the agent's own default.
+          example: opus
+        reasoning_effort:
+          type: ["string", "null"]
+          description: The agent's default reasoning effort, as one of the values the agent offers. Null leaves the agent's own default.
+          example: high
+        read_only_mode:
+          type: ["string", "null"]
+          description: A session mode Ask Fabro selects before its first turn when the agent offers it, such as `plan`.
+          example: plan
+        env:
+          type: object
+          description: Environment variables for the agent process. Values are stored and never returned.
+          additionalProperties:
+            type: string
+
+    ReplaceAcpAgentRequest:
+      description: Request body for replacing an ACP agent definition. The path id is authoritative.
+      type: object
+      additionalProperties: false
+      required:
+        - display_name
+        - command
+      properties:
+        display_name:
+          type: string
+          description: Human-readable label for display in management UIs.
+          example: Claude
+        description:
+          type: ["string", "null"]
+          example: Claude Code through claude-agent-acp.
+        command:
+          type: array
+          minItems: 1
+          description: Program and arguments that start the agent over stdio inside the run's sandbox.
+          items:
+            type: string
+          example: ["claude-agent-acp"]
+        model:
+          type: ["string", "null"]
+          description: The agent's default model, as one of the values the agent offers. Null leaves the agent's own default.
+          example: opus
+        reasoning_effort:
+          type: ["string", "null"]
+          description: The agent's default reasoning effort, as one of the values the agent offers. Null leaves the agent's own default.
+          example: high
+        read_only_mode:
+          type: ["string", "null"]
+          description: A session mode Ask Fabro selects before its first turn when the agent offers it, such as `plan`.
+          example: plan
+        env:
+          type: object
+          description: Environment variables for the agent process. Values are stored and never returned.
+          additionalProperties:
+            type: string
+        preserve_env_keys:
+          type: array
+          description: Names of stored environment variables to keep with their stored values. A name also present in `env` takes the new value. Stored variables named in neither are removed.
+          items:
+            type: string
+
+    DetectAcpAgentOptionsRequest:
+      description: Request body for detecting an ACP agent's options.
+      type: object
+      additionalProperties: false
+      properties:
+        environment_id:
+          type: ["string", "null"]
+          description: The environment to create the sandbox from. Null or absent uses `default`.
+          example: default
+
+    AcpAgentListResponse:
+      description: List envelope for ACP agent definitions.
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/AcpAgent"
+        meta:
+          $ref: "#/components/schemas/AcpAgentListMeta"
+
+    AcpAgentListMeta:
+      description: Metadata for ACP agent list responses.
+      type: object
+      additionalProperties: false
+      required:
+        - total
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Total number of server-managed ACP agent definitions.
+
+    RunAgentDefault:
+      description: The backend and ACP agent that runs use when the project and workflow name none.
+      type: object
+      additionalProperties: false
+      required:
+        - backend
+        - acp_agent_id
+        - acp_command
+        - source
+      properties:
+        backend:
+          $ref: "#/components/schemas/RunAgentBackend"
+        acp_agent_id:
+          type: ["string", "null"]
+          description: The catalog ACP agent runs use on the `acp` backend.
+          example: claude
+        acp_command:
+          type: ["string", "null"]
+          description: The agent command `settings.toml` names inline, when the default agent is not a catalog agent. Display only.
+        source:
+          type: string
+          enum: [web, settings_file]
+          description: Whether the value was stored through this API (`web`) or comes from `settings.toml` and built-in defaults (`settings_file`).
+
+    RunAgentBackend:
+      description: How a run's LLM stages reach a model. `api` calls model providers directly; `acp` runs an ACP agent.
+      type: string
+      enum: [api, acp]
+
+    UpdateRunAgentDefaultRequest:
+      description: Request body for setting the default run agent.
+      type: object
+      additionalProperties: false
+      required:
+        - backend
+      properties:
+        backend:
+          $ref: "#/components/schemas/RunAgentBackend"
+        acp_agent_id:
+          type: ["string", "null"]
+          description: The catalog ACP agent to use. Required when `backend` is `acp`; may be set with `api` to keep an agent ready for nodes that name `backend="acp"`.
+          example: claude
 
     # ── Environments ─────────────────────────────────────────────────────
 

@@ -341,7 +341,7 @@ fn render_manual_acp(output: &mut String) {
     output.push_str(
         r#"## `[run.agent.acp]`
 
-The ACP agent a run's LLM uses on `backend = "acp"` start when the graph and the node name none, and the agent Ask Fabro starts on such a run. Name the agent with `command` or with a `config` table, not both. Layers (the server's defaults, the settings file, `.fabro/project.toml`, `workflow.toml` and run overrides) merge key by key, with the agent as one unit: a layer that names an agent replaces the agent of the layers below it, and a layer can set `read_only_mode` or `fabro_mcp` alone and keep the agent a lower layer names. A table that names no agent in any layer gives the run no agent of its own; each agent or prompt node then names its own `acp.command`, and Ask Fabro uses the API.
+The ACP agent a run's LLM uses on `backend = "acp"` start when the graph and the node name none, and the agent Ask Fabro starts on such a run. Name the agent with `command`, with a `config` table, or with the `id` of an agent in the server's catalog (**Settings > ACP agents**), exactly one of the three. `model` and `reasoning_effort` are the agent's defaults: a stage's own `model` or `reasoning_effort`, a stylesheet rule and the graph's `default_model` win over them, and `[run.model]` never reaches an ACP agent. Layers (the server's defaults, the settings file, `.fabro/project.toml`, `workflow.toml` and run overrides) merge key by key, with the agent as one unit: a layer that names an agent replaces the agent of the layers below it, and a layer can set `model`, `reasoning_effort`, `read_only_mode` or `fabro_mcp` alone and keep the agent a lower layer names. A table that names no agent in any layer gives the run no agent of its own; each agent or prompt node then names its own `acp.command`, and Ask Fabro uses the API.
 
 ```toml title="settings.toml"
 [run.agent.acp]
@@ -354,6 +354,9 @@ fabro_mcp = "auto"
 |---|---|---|---|
 | `command` | string | None | A shell-quoted command line, such as `claude-code-acp --verbose`. |
 | `config` | table | None | The agent as a stdio server: `command` (string), `args` (`array<string>`) and `env` (table). |
+| `id` | string | None | An agent in the server's ACP agent catalog, by id. The server resolves it, so `fabro exec` and local validation do not take it. |
+| `model` | string | None | The model the agent runs on unless the stage, a stylesheet rule or the graph names one: a value or a name the agent offers, matched without regard to case. Unset leaves the agent on its own default. |
+| `reasoning_effort` | string | None | The reasoning effort the agent runs at unless the stage or a stylesheet rule names one, among those the agent offers. |
 | `read_only_mode` | string | None | A session mode Ask Fabro selects before its first turn when the agent offers it, such as `plan`. Only `[run.agent.acp]` takes it. |
 | `fabro_mcp` | `"auto"` \| `"http"` \| `"stdio"` \| `"off"` | `"auto"` | How Fabro offers its tools over MCP: the run tools to a stage's agent when `[run.agent] fabro_tools = true`, and the read-only run tools to Ask Fabro's agent whatever `fabro_tools` says. `auto` picks HTTP when the agent takes it and its sandbox reaches the server, else stdio through `fabro mcp start`; `off` turns both off. Only `[run.agent.acp]` takes it. |
 

@@ -365,4 +365,7 @@ pub enum SessionNoticeCode {
     RunToolsAttached,
     /// Fabro's run tools could not be attached to the agent, and why.
     RunToolsUnavailable,
+    /// The settings name a model or a reasoning effort the agent does not
+    /// offer or would not take; the session runs on the agent's own.
+    AgentOptionUnavailable,
 }

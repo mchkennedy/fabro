@@ -479,7 +479,7 @@ async fn build_pr_content_with_acp(
         context.prompt(goal, diff, &caps),
         *PR_CONTENT_SCHEMA
     );
-    let text = acp::complete_text(command, &prompt, ACP_PR_TIMEOUT)
+    let completion = acp::complete_text(command, &prompt, ACP_PR_TIMEOUT)
         .await
         .map_err(|e| {
             format!(
@@ -487,12 +487,14 @@ async fn build_pr_content_with_acp(
                 collect_chain(&e).join(": ")
             )
         })?;
-    let object = acp::last_json_object(&text)
+    let object = acp::last_json_object(&completion.text)
         .ok_or_else(|| "the ACP agent's answer has no PR content JSON object".to_string())?;
     let generated: PrContent = serde_json::from_value(serde_json::Value::Object(object))
         .map_err(|e| format!("Failed to deserialize PR content: {e}"))?;
 
-    Ok(context.finish(generated, goal, &command.program))
+    // The model the agent ran on, when it says; else the agent itself.
+    let model = completion.model.unwrap_or_else(|| command.program.clone());
+    Ok(context.finish(generated, goal, &model))
 }
 
 /// Auto-merge configuration for a pull request.

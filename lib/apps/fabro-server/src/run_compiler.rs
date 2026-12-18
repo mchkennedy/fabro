@@ -33,7 +33,7 @@ use fabro_config::{
     RunModelLayer, SettingsLayer, WorkflowSettingsBuilder,
 };
 use fabro_types::settings::interp::{InterpString, ResolveError};
-use fabro_types::settings::run::{McpServerSettings, RunGoal};
+use fabro_types::settings::run::{AcpAgentCatalogEntry, McpServerSettings, RunGoal};
 use fabro_types::{
     AutomationRef, GitContext, ManifestPath, PetriAdmission, RunGraph, RunId, RunProvenance,
     RunTarget, WorkflowSettings, WorkflowVersionId,
@@ -61,6 +61,7 @@ pub(crate) struct RawRunCompilerInput {
     pub(crate) server_run_defaults: RunLayer,
     pub(crate) server_environment_defaults: MergeMap<EnvironmentLayer>,
     pub(crate) server_mcp_catalog: HashMap<String, McpServerSettings>,
+    pub(crate) server_acp_agent_catalog: HashMap<String, AcpAgentCatalogEntry>,
     pub(crate) workflow_layer: Option<SettingsLayer>,
     pub(crate) run_overrides: Option<RunLayer>,
     pub(crate) input_overrides: HashMap<String, toml::Value>,
@@ -89,6 +90,7 @@ pub(crate) struct NormalizedRun {
     server_run_defaults: RunLayer,
     server_environment_defaults: MergeMap<EnvironmentLayer>,
     server_mcp_catalog: HashMap<String, McpServerSettings>,
+    server_acp_agent_catalog: HashMap<String, AcpAgentCatalogEntry>,
     run_overrides: Option<RunLayer>,
     input_overrides: HashMap<String, toml::Value>,
     inline_goal_override: Option<String>,
@@ -294,6 +296,7 @@ pub(crate) fn normalize_source(input: RawRunCompilerInput) -> Result<NormalizedR
         server_run_defaults,
         server_environment_defaults,
         server_mcp_catalog,
+        server_acp_agent_catalog,
         workflow_layer,
         run_overrides,
         input_overrides,
@@ -332,6 +335,7 @@ pub(crate) fn normalize_source(input: RawRunCompilerInput) -> Result<NormalizedR
         server_run_defaults,
         server_environment_defaults,
         server_mcp_catalog,
+        server_acp_agent_catalog,
         run_overrides,
         input_overrides,
         inline_goal_override,
@@ -365,6 +369,7 @@ pub(crate) fn layer_settings(normalized: NormalizedRun) -> Result<LayeredRun> {
         server_run_defaults,
         server_environment_defaults,
         server_mcp_catalog,
+        server_acp_agent_catalog,
         run_overrides,
         input_overrides,
         inline_goal_override,
@@ -372,7 +377,8 @@ pub(crate) fn layer_settings(normalized: NormalizedRun) -> Result<LayeredRun> {
     } = normalized;
     let mut builder = WorkflowSettingsBuilder::new()
         .server_manifest_defaults(server_run_defaults, server_environment_defaults)
-        .server_mcp_catalog(server_mcp_catalog);
+        .server_mcp_catalog(server_mcp_catalog)
+        .server_acp_agent_catalog(server_acp_agent_catalog);
     if let Some(run) = run_overrides {
         builder = builder.run_overrides(run);
     }
@@ -646,6 +652,7 @@ mod tests {
             server_run_defaults: RunLayer::default(),
             server_environment_defaults: fabro_environment::seeded_catalog_layer(),
             server_mcp_catalog: HashMap::new(),
+            server_acp_agent_catalog: HashMap::new(),
             workflow_layer,
             run_overrides: None,
             input_overrides: HashMap::new(),

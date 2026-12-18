@@ -1331,41 +1331,74 @@ impl RunAgentSettings {
     }
 }
 
-/// An ACP agent: one command line, or a stdio server config. At most one of
-/// the two is set, and the settings resolver refuses anything else; only
-/// `[run.agent.acp]` may set neither, to set `read_only_mode` or
+/// An ACP agent: one command line, a stdio server config, or the id of an
+/// agent in the server's ACP agent catalog. At most one of the three is set,
+/// and the settings resolver refuses anything else; only `[run.agent.acp]`
+/// may set none, to set `model`, `reasoning_effort`, `read_only_mode` or
 /// `fabro_mcp` alone (see [`Self::names_agent`]).
+///
+/// Invariant: no `id` survives settings resolution. The resolver replaces a
+/// catalog reference with the catalog entry's launch (`config`), with the
+/// entry's `model`, `reasoning_effort` and `read_only_mode` as defaults the
+/// values written beside `id` override; an `id` reaching a consumer of
+/// resolved settings is a bug.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcpAgentSettings {
     /// A shell-quoted command line, such as `claude-code-acp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command:        Option<String>,
+    pub command:          Option<String>,
     /// The stdio server shape `{command, args, env}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config:         Option<AcpStdioConfig>,
+    pub config:           Option<Box<AcpStdioConfig>>,
+    /// An agent of the server's ACP agent catalog, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id:               Option<Box<str>>,
+    /// The agent's default model, as one of the values the agent offers.
+    /// A node's own `model` wins over it; absent leaves the agent's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model:            Option<String>,
+    /// The agent's default reasoning effort, as one of the values the agent
+    /// offers. A node's own `reasoning_effort` wins over it; absent leaves
+    /// the agent's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     /// A session mode Ask Fabro selects (`session/set_mode`) before its
     /// first turn when the agent offers it, such as `plan`: the agent's own
     /// read-only mode, beside the permission answers Fabro gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_only_mode: Option<String>,
+    pub read_only_mode:   Option<String>,
     /// How Fabro offers its tools to the run's ACP agents over MCP: the run
     /// tools to a stage's agent when `[run.agent] fabro_tools` is on, and the
     /// read-only run tools to Ask Fabro's agent whatever `fabro_tools` says
     /// (`off` turns both off). Absent means `auto`. Only `[run.agent.acp]`
     /// takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fabro_mcp:      Option<FabroMcpMode>,
+    pub fabro_mcp:        Option<FabroMcpMode>,
 }
 
 impl AcpAgentSettings {
-    /// Whether the table names an agent (`command` or `config`), rather than
-    /// only setting `read_only_mode` or `fabro_mcp` for the agent another
-    /// layer names.
+    /// Whether the table names an agent (`command`, `config` or `id`), rather
+    /// than only setting `model`, `reasoning_effort`, `read_only_mode` or
+    /// `fabro_mcp` for the agent another layer names.
     #[must_use]
     pub fn names_agent(&self) -> bool {
-        self.command.is_some() || self.config.is_some()
+        self.command.is_some() || self.config.is_some() || self.id.is_some()
     }
+}
+
+/// One agent of the server's ACP agent catalog, as the settings resolver
+/// reads it to replace `[run.agent.acp] id`: how the agent starts, and the
+/// defaults the values written beside `id` override.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpAgentCatalogEntry {
+    pub config:           AcpStdioConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model:            Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_mode:   Option<String>,
 }
 
 /// How Fabro offers its run tools to an ACP agent (`[run.agent.acp]

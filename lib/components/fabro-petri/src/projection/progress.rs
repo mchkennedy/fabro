@@ -104,6 +104,29 @@ impl RunView {
                             }
                         }
                     }
+                    // What an ACP session runs on once its model and effort
+                    // were selected: the model replaces the agent's program
+                    // in the stage's identity. An agent that reports no
+                    // model leaves the identity as it was.
+                    Progress::AcpModel {
+                        model,
+                        reasoning_effort,
+                    } => {
+                        if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
+                            if let Some(model) = model {
+                                stage.provider_used = Some(StageModelUsage {
+                                    reasoning_effort: reasoning_effort
+                                        .as_deref()
+                                        .and_then(acp_reasoning_effort),
+                                    ..StageModelUsage::new(
+                                        StageModelUsage::MODE_ACP,
+                                        Some(StageModelUsage::MODE_ACP.to_string()),
+                                        Some(model),
+                                    )
+                                });
+                            }
+                        }
+                    }
                     // The tools a native session was offered, once per
                     // session (VIEWS.md "Agent activity", tools available):
                     // the stage's list is the union over its sessions, by
@@ -387,6 +410,15 @@ enum Progress {
         #[serde(default)]
         routes: Vec<PlannedRoute>,
     },
+    /// The model and reasoning effort an ACP session is on after selection,
+    /// as the agent reports them.
+    #[serde(rename = "attractor.acp.model")]
+    AcpModel {
+        #[serde(default)]
+        model:            Option<String>,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+    },
     /// The tools a native session was offered, once per session.
     #[serde(rename = "attractor.tools")]
     Tools {
@@ -415,6 +447,12 @@ struct PlannedRoute {
     reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     speed:            Option<Speed>,
+}
+
+/// An ACP agent's effort value as Fabro's, when it is one Fabro names
+/// (agents spell them their own way, such as `High`); any other is not shown.
+fn acp_reasoning_effort(value: &str) -> Option<ReasoningEffort> {
+    value.trim().to_ascii_lowercase().parse().ok()
 }
 
 impl PlannedRoute {
@@ -503,7 +541,7 @@ fn close_inference(stage: &mut StageProjection, session_id: &str, at: DateTime<U
 
 #[cfg(test)]
 mod tests {
-    use petri_attractor_steps::{fallback, parallel, pebble, prompt};
+    use petri_attractor_steps::{acp, fallback, parallel, pebble, prompt};
     use serde_json::json;
 
     use super::*;
@@ -518,6 +556,7 @@ mod tests {
                 Progress::PromptCompleted { .. } => "prompt.completed",
                 Progress::FallbackPlan { .. } => "fallback.plan",
                 Progress::Tools { .. } => "tools",
+                Progress::AcpModel { .. } => "acp.model",
                 Progress::BranchStarted { .. } => "branch.started",
                 Progress::Other => "other",
             }
@@ -532,6 +571,7 @@ mod tests {
             "fallback.plan"
         );
         assert_eq!(kind_of(json!({ "kind": pebble::tools::EVENT })), "tools");
+        assert_eq!(kind_of(json!({ "kind": acp::MODEL_EVENT })), "acp.model");
         assert_eq!(
             kind_of(json!({
                 "kind": parallel::BRANCH_STARTED_EVENT,
@@ -545,6 +585,14 @@ mod tests {
             kind_of(json!({ "kind": parallel::BRANCH_COMPLETED_EVENT })),
             "other"
         );
+    }
+
+    /// An agent's effort is shown when it is one Fabro names, however the
+    /// agent capitalises it.
+    #[test]
+    fn an_acp_effort_maps_onto_fabros_when_it_names_one() {
+        assert_eq!(acp_reasoning_effort("High"), Some(ReasoningEffort::High));
+        assert_eq!(acp_reasoning_effort("default"), None);
     }
 
     /// A plan's original route carries its request controls onto the

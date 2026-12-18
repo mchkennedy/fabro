@@ -9,12 +9,18 @@ use fabro_types::settings::run::{AcpAgentSettings, RunAgentSettings};
 use crate::error::AcpError;
 
 /// How an ACP agent is started: its program, arguments and the environment
-/// its config adds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// its config adds; and the model and reasoning effort its settings ask its
+/// sessions to run on ([`crate::AcpSession::apply_defaults`]), when they
+/// name any.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AcpCommand {
-    pub program: String,
-    pub args:    Vec<String>,
-    pub env:     BTreeMap<String, String>,
+    pub program:          String,
+    pub args:             Vec<String>,
+    pub env:              BTreeMap<String, String>,
+    /// The model to select once a session is open.
+    pub model:            Option<String>,
+    /// The reasoning effort to select once a session is open.
+    pub reasoning_effort: Option<String>,
 }
 
 impl AcpCommand {
@@ -36,12 +42,13 @@ impl AcpCommand {
     /// The command an `[run.agent.acp]` table names: a shell-quoted
     /// `command` line, or a `config` with `command`, `args` and `env`.
     pub fn from_settings(settings: &AcpAgentSettings) -> Result<Self, AcpError> {
-        match (&settings.command, &settings.config) {
+        let command = match (&settings.command, &settings.config) {
             (Some(line), None) => Self::from_line(line),
             (None, Some(config)) if !config.command.trim().is_empty() => Ok(Self {
                 program: config.command.clone(),
-                args:    config.args.clone(),
-                env:     config.env.clone(),
+                args: config.args.clone(),
+                env: config.env.clone(),
+                ..Self::default()
             }),
             (None, Some(_)) => Err(AcpError::InvalidAgent("`config.command` is empty".into())),
             (Some(_), Some(_)) => Err(AcpError::InvalidAgent(
@@ -50,7 +57,20 @@ impl AcpCommand {
             (None, None) => Err(AcpError::InvalidAgent(
                 "set `command` or a `config` table".into(),
             )),
-        }
+        }?;
+        Ok(Self {
+            model: settings.model.clone(),
+            reasoning_effort: settings.reasoning_effort.clone(),
+            ..command
+        })
+    }
+
+    /// The model a record of this agent's work names: the one its session
+    /// is on, when the agent says, else the agent itself
+    /// ([`Self::display_name`]).
+    #[must_use]
+    pub fn model_label(&self, model_in_effect: Option<&str>) -> String {
+        model_in_effect.map_or_else(|| self.display_name(), str::to_string)
     }
 
     /// A shell-quoted command line, such as `claude-code-acp --flag`.
@@ -64,7 +84,7 @@ impl AcpCommand {
         Ok(Self {
             program,
             args: words.collect(),
-            env: BTreeMap::new(),
+            ..Self::default()
         })
     }
 
@@ -97,16 +117,28 @@ mod tests {
         assert_eq!(line.args, ["--acp", "two words"]);
         assert_eq!(line.display_name(), "agent --acp 'two words'");
         let config = AcpCommand::from_settings(&AcpAgentSettings {
-            config: Some(AcpStdioConfig {
+            config: Some(Box::new(AcpStdioConfig {
                 command: "agent".into(),
                 args:    vec!["--acp".into()],
                 env:     BTreeMap::from([("MODE".into(), "ci".into())]),
-            }),
+            })),
             ..AcpAgentSettings::default()
         })
         .expect("a config");
         assert_eq!(config.args, ["--acp"]);
         assert_eq!(config.env["MODE"], "ci");
+        assert_eq!((&config.model, &config.reasoning_effort), (&None, &None));
+        let with_defaults = AcpCommand::from_settings(&AcpAgentSettings {
+            command: Some("agent".into()),
+            model: Some("opus".into()),
+            reasoning_effort: Some("high".into()),
+            ..AcpAgentSettings::default()
+        })
+        .expect("a command line with defaults");
+        assert_eq!(with_defaults.model.as_deref(), Some("opus"));
+        assert_eq!(with_defaults.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(with_defaults.model_label(None), "agent");
+        assert_eq!(with_defaults.model_label(Some("opus-5")), "opus-5");
         for bad in [
             AcpAgentSettings::default(),
             AcpAgentSettings {
@@ -115,7 +147,7 @@ mod tests {
             },
             AcpAgentSettings {
                 command: Some("a".into()),
-                config: Some(AcpStdioConfig::default()),
+                config: Some(Box::default()),
                 ..AcpAgentSettings::default()
             },
         ] {

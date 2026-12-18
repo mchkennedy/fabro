@@ -4,8 +4,8 @@ use fabro_types::GitHubRepositorySlug;
 use fabro_types::settings::InterpString;
 use fabro_types::settings::interp::ResolveCtx;
 use fabro_types::settings::run::{
-    AcpAgentSettings, ArtifactsSettings, GitAuthorSettings, HookDefinition, HookType,
-    InterviewProviderSettings, McpServerSettings, McpTransport, MergeStrategy,
+    AcpAgentCatalogEntry, AcpAgentSettings, ArtifactsSettings, GitAuthorSettings, HookDefinition,
+    HookType, InterviewProviderSettings, McpServerSettings, McpTransport, MergeStrategy,
     NotificationProviderSettings, NotificationRouteSettings, PullRequestSettings, ResolvedMcpEntry,
     RunAgentSettings, RunBranchSettings, RunCheckpointSettings, RunCloneSettings,
     RunExecutionSettings, RunGitSettings, RunGoal, RunIntegrationsGithubSettings,
@@ -28,6 +28,7 @@ pub fn resolve_run(
     layer: &RunLayer,
     environments: &MergeMap<EnvironmentLayer>,
     mcp_server_catalog: &HashMap<String, McpServerSettings>,
+    acp_agent_catalog: &HashMap<String, AcpAgentCatalogEntry>,
     errors: &mut Vec<ResolveError>,
 ) -> RunNamespace {
     let clone = resolve_clone(layer.clone.as_ref(), errors);
@@ -62,12 +63,17 @@ pub fn resolve_run(
             .map(|(name, route)| (name.clone(), resolve_notification_route(route)))
             .collect(),
         interviews: resolve_interviews(layer.interviews.as_ref()),
-        agent: resolve_agent(layer.agent.as_ref(), mcp_server_catalog, errors),
+        agent: resolve_agent(
+            layer.agent.as_ref(),
+            mcp_server_catalog,
+            acp_agent_catalog,
+            errors,
+        ),
         hooks: layer
             .hooks
             .iter()
             .enumerate()
-            .map(|(index, hook)| resolve_hook(hook, index, errors))
+            .map(|(index, hook)| resolve_hook(hook, index, acp_agent_catalog, errors))
             .collect(),
         scm: resolve_scm(layer.scm.as_ref()),
         pull_request,
@@ -369,19 +375,21 @@ fn resolve_interview_provider(provider: &InterviewProviderLayer) -> InterviewPro
 fn resolve_agent(
     agent: Option<&RunAgentLayer>,
     mcp_server_catalog: &HashMap<String, McpServerSettings>,
+    acp_agent_catalog: &HashMap<String, AcpAgentCatalogEntry>,
     errors: &mut Vec<ResolveError>,
 ) -> RunAgentSettings {
     let Some(agent) = agent else {
         return RunAgentSettings::default();
     };
 
-    if let Some(acp) = &agent.acp {
-        // A table that names no agent only sets `read_only_mode` or
-        // `fabro_mcp`; the run then has no agent of its own, and each node
-        // on ACP names one.
+    let acp = agent.acp.as_ref().map(|acp| {
+        // A table that names no agent only sets `model`, `reasoning_effort`,
+        // `read_only_mode` or `fabro_mcp`; the run then has no agent of its
+        // own, and each node on ACP names one.
         if acp.names_agent() {
             validate_acp_agent(acp, "run.agent.acp", errors);
         }
+        validate_acp_agent_defaults(acp, "run.agent.acp", errors);
         if acp
             .read_only_mode
             .as_deref()
@@ -392,38 +400,104 @@ fn resolve_agent(
                 reason: "must name a session mode, such as \"plan\"".to_string(),
             });
         }
-    }
+        resolve_acp_agent_reference(acp, "run.agent.acp", acp_agent_catalog, errors)
+    });
     RunAgentSettings {
         fabro_tools: agent.fabro_tools.unwrap_or(false),
-        mcps:        resolve_mcp_entries(&agent.mcps, mcp_server_catalog, errors),
-        backend:     agent.backend,
-        acp:         agent.acp.clone(),
+        mcps: resolve_mcp_entries(&agent.mcps, mcp_server_catalog, errors),
+        backend: agent.backend,
+        acp,
     }
 }
 
-/// An ACP agent names exactly one of a command line and a stdio config, and
-/// the one it names has a program to start.
+/// An ACP agent names exactly one of a command line, a stdio config and a
+/// catalog id, and the one it names has a program (or an id) to start.
 pub(super) fn validate_acp_agent(
     acp: &AcpAgentSettings,
     path: &str,
     errors: &mut Vec<ResolveError>,
 ) {
-    let reason = match (&acp.command, &acp.config) {
-        (Some(_), Some(_)) => "set either `command` or `config`, not both",
-        (None, None) => "set `command` or a `config` table",
-        (Some(command), None) => match shlex::split(command.trim()) {
+    let reason = match (&acp.command, &acp.config, &acp.id) {
+        (None, None, None) => "set `command`, a `config` table or `id`",
+        (Some(command), None, None) => match shlex::split(command.trim()) {
             Some(words) if !words.is_empty() => return,
             _ => "`command` must be a non-empty command line with balanced quotes",
         },
-        (None, Some(config)) if config.command.trim().is_empty() => {
+        (None, Some(config), None) if config.command.trim().is_empty() => {
             "`config.command` must not be empty"
         }
-        (None, Some(_)) => return,
+        (None, None, Some(id)) if id.trim().is_empty() => "`id` must not be empty",
+        (None, Some(_), None) | (None, None, Some(_)) => return,
+        _ => "set exactly one of `command`, `config` and `id`",
     };
     errors.push(ResolveError::Invalid {
         path:   path.to_string(),
         reason: reason.to_string(),
     });
+}
+
+/// An agent's default `model` and `reasoning_effort` name a value when set.
+pub(super) fn validate_acp_agent_defaults(
+    acp: &AcpAgentSettings,
+    path: &str,
+    errors: &mut Vec<ResolveError>,
+) {
+    for (key, value) in [
+        ("model", &acp.model),
+        ("reasoning_effort", &acp.reasoning_effort),
+    ] {
+        if value
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            errors.push(ResolveError::Invalid {
+                path:   format!("{path}.{key}"),
+                reason: "must name one of the values the agent offers".to_string(),
+            });
+        }
+    }
+}
+
+/// Replace a catalog reference (`id`) with the catalog entry's launch, with
+/// the entry's `model`, `reasoning_effort` and `read_only_mode` as defaults
+/// the values written beside `id` override. A table that names an agent
+/// inline, or none, is returned as written. An id the catalog does not hold
+/// (every id, when the resolver has no catalog) is an error at `{path}.id`,
+/// and the reference is dropped so no `id` survives resolution.
+pub(super) fn resolve_acp_agent_reference(
+    acp: &AcpAgentSettings,
+    path: &str,
+    acp_agent_catalog: &HashMap<String, AcpAgentCatalogEntry>,
+    errors: &mut Vec<ResolveError>,
+) -> AcpAgentSettings {
+    let Some(id) = &acp.id else {
+        return acp.clone();
+    };
+    let mut resolved = AcpAgentSettings {
+        id: None,
+        ..acp.clone()
+    };
+    if acp.command.is_some() || acp.config.is_some() {
+        // Already refused by `validate_acp_agent`; keep the inline agent.
+        return resolved;
+    }
+    match acp_agent_catalog.get(id.as_ref()) {
+        Some(entry) => {
+            resolved.config = Some(Box::new(entry.config.clone()));
+            resolved.model = resolved.model.or_else(|| entry.model.clone());
+            resolved.reasoning_effort = resolved
+                .reasoning_effort
+                .or_else(|| entry.reasoning_effort.clone());
+            resolved.read_only_mode = resolved
+                .read_only_mode
+                .or_else(|| entry.read_only_mode.clone());
+        }
+        None => errors.push(ResolveError::Invalid {
+            path:   format!("{path}.id"),
+            reason: format!("unknown ACP agent: {id}"),
+        }),
+    }
+    resolved
 }
 
 fn resolve_mcp_entries(
@@ -619,7 +693,12 @@ enum ScriptInterpreter {
     SandboxBash,
 }
 
-fn resolve_hook(hook: &HookEntry, index: usize, errors: &mut Vec<ResolveError>) -> HookDefinition {
+fn resolve_hook(
+    hook: &HookEntry,
+    index: usize,
+    acp_agent_catalog: &HashMap<String, AcpAgentCatalogEntry>,
+    errors: &mut Vec<ResolveError>,
+) -> HookDefinition {
     let variants = [
         hook.script.is_some() || hook.command.is_some(),
         hook.url.is_some(),
@@ -642,8 +721,10 @@ fn resolve_hook(hook: &HookEntry, index: usize, errors: &mut Vec<ResolveError>) 
             reason: "only a prompt or agent hook may set `backend` or `acp`".to_string(),
         });
     }
-    if let Some(acp) = &hook.acp {
-        validate_acp_agent(acp, &format!("run.hooks[{index}].acp"), errors);
+    let acp = hook.acp.as_ref().map(|acp| {
+        let path = format!("run.hooks[{index}].acp");
+        validate_acp_agent(acp, &path, errors);
+        validate_acp_agent_defaults(acp, &path, errors);
         if acp.read_only_mode.is_some() {
             errors.push(ResolveError::Invalid {
                 path:   format!("run.hooks[{index}].acp.read_only_mode"),
@@ -658,9 +739,10 @@ fn resolve_hook(hook: &HookEntry, index: usize, errors: &mut Vec<ResolveError>) 
                     .to_string(),
             });
         }
-    }
+        resolve_acp_agent_reference(acp, &path, acp_agent_catalog, errors)
+    });
 
-    let hook_type = resolve_hook_type(hook);
+    let hook_type = resolve_hook_type(hook, acp);
     let command = if let Some(script) = &hook.script {
         Some(script.clone())
     } else {
@@ -697,7 +779,7 @@ fn join_command(command: &[InterpString]) -> InterpString {
     )
 }
 
-fn resolve_hook_type(hook: &HookEntry) -> Option<HookType> {
+fn resolve_hook_type(hook: &HookEntry, acp: Option<AcpAgentSettings>) -> Option<HookType> {
     if hook.script.is_some() || hook.command.is_some() {
         return None;
     }
@@ -728,22 +810,22 @@ fn resolve_hook_type(hook: &HookEntry) -> Option<HookType> {
 
     if hook.agent == Some(HookAgentMarker::Enabled) {
         return Some(HookType::Agent {
-            prompt:          hook
+            prompt: hook
                 .prompt
                 .clone()
                 .unwrap_or_else(|| InterpString::parse("")),
-            model:           hook.model.clone(),
+            model: hook.model.clone(),
             max_tool_rounds: hook.max_tool_rounds,
-            backend:         hook.backend,
-            acp:             hook.acp.clone(),
+            backend: hook.backend,
+            acp,
         });
     }
 
     hook.prompt.as_ref().map(|prompt| HookType::Prompt {
-        prompt:  prompt.clone(),
-        model:   hook.model.clone(),
+        prompt: prompt.clone(),
+        model: hook.model.clone(),
         backend: hook.backend,
-        acp:     hook.acp.clone(),
+        acp,
     })
 }
 

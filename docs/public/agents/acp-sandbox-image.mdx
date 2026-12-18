@@ -94,7 +94,9 @@ backend = "acp"
 command = "claude-agent-acp"
 ```
 
-[Run Fabro on an ACP agent](/agents/acp) covers the rest of this block: Fabro's run tools, MCP servers and Ask Fabro.
+Or add the agent under **Settings → ACP agents** in the web UI and choose it as the default for runs; **Detect models** there starts it in a sandbox from your environment and lists the models it offers, which also confirms the image and credential work.
+
+[Run Fabro on an ACP agent](/agents/acp) covers the rest of this block: the model and reasoning effort, Fabro's run tools, MCP servers and Ask Fabro.
 
 For Fabro's run tools (`fabro_tools = true`) the sandbox must also reach the server. `server.api.sandbox_url` in the server's `settings.toml` is the address every sandbox is given, so it must be one a container reaches, written as an origin with no path. Leave `server.api.url` as the public address: GitHub's webhooks use it. (With no `sandbox_url`, sandboxes are given `server.api.url`.)
 
