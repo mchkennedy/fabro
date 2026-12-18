@@ -68,6 +68,11 @@ export default function ProjectsNew({ params }: { params?: { step?: string } }) 
   const navigate = useNavigate();
   const [resetCount, setResetCount] = useState(0);
   const current = resolveOnboardingStep(state, params?.step);
+  const restart = () => {
+    startOver();
+    setResetCount((count) => count + 1);
+    navigate(onboardingHref("repository"));
+  };
 
   if (params?.step !== current) {
     return <Navigate to={onboardingHref(current)} replace />;
@@ -89,11 +94,7 @@ export default function ProjectsNew({ params }: { params?: { step?: string } }) 
           <button
             type="button"
             className={SECONDARY_BUTTON_CLASS}
-            onClick={() => {
-              startOver();
-              setResetCount((count) => count + 1);
-              navigate(onboardingHref("repository"));
-            }}
+            onClick={restart}
           >
             {state.projectId ? "Add another" : "Start over"}
           </button>
@@ -105,7 +106,13 @@ export default function ProjectsNew({ params }: { params?: { step?: string } }) 
         currentStep={current}
         completedSteps={new Set<string>(state.completed)}
       />
-      <CurrentStep key={resetCount} step={current} state={state} dispatch={dispatch} />
+      <CurrentStep
+        key={resetCount}
+        step={current}
+        state={state}
+        dispatch={dispatch}
+        onRestart={restart}
+      />
     </div>
   );
 }
@@ -114,22 +121,47 @@ function CurrentStep({
   step,
   state,
   dispatch,
+  onRestart,
 }: {
   step: OnboardingStepId;
   state: OnboardingState;
   dispatch: Dispatch;
+  onRestart: () => void;
 }) {
   switch (step) {
     case "repository":
       return <RepositoryStep state={state} dispatch={dispatch} />;
     case "workflows":
-      return <WorkflowsStep state={state} dispatch={dispatch} />;
+      return <WorkflowsStep state={state} dispatch={dispatch} onRestart={onRestart} />;
     case "github":
     case "slack":
     case "agents":
     case "done":
-      return <ProjectStep step={step} state={state} dispatch={dispatch} />;
+      return <ProjectStep step={step} state={state} dispatch={dispatch} onRestart={onRestart} />;
   }
+}
+
+/** The project the wizard was set up for no longer exists on the server. */
+function isProjectGone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
+/**
+ * Shown when the wizard resumes on a project that was deleted since: its saved
+ * state can only be discarded, so the one action is to start again.
+ */
+function ProjectGone({ onRestart }: { onRestart: () => void }) {
+  return (
+    <EmptyState
+      title="This project no longer exists"
+      description="The project this setup was for has been deleted. Start again to add a project."
+      action={
+        <button type="button" className={PRIMARY_BUTTON_CLASS} onClick={onRestart}>
+          Start over
+        </button>
+      }
+    />
+  );
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -248,7 +280,15 @@ function RepositoryStep({ state, dispatch }: { state: OnboardingState; dispatch:
   );
 }
 
-function WorkflowsStep({ state, dispatch }: { state: OnboardingState; dispatch: Dispatch }) {
+function WorkflowsStep({
+  state,
+  dispatch,
+  onRestart,
+}: {
+  state: OnboardingState;
+  dispatch: Dispatch;
+  onRestart: () => void;
+}) {
   const navigate = useNavigate();
   const environments = useEnvironments();
   const { mutate } = useSWRConfig();
@@ -262,6 +302,7 @@ function WorkflowsStep({ state, dispatch }: { state: OnboardingState; dispatch: 
   if (!repository) return null;
 
   if (state.projectId) {
+    if (isProjectGone(project.error)) return <ProjectGone onRestart={onRestart} />;
     return (
       <StepPanel
         titleAs="h2"
@@ -358,16 +399,19 @@ function ProjectStep({
   step,
   state,
   dispatch,
+  onRestart,
 }: {
   step: "github" | "slack" | "agents" | "done";
   state: OnboardingState;
   dispatch: Dispatch;
+  onRestart: () => void;
 }) {
   const navigate = useNavigate();
   const project = useProject(state.projectId ?? undefined);
   const integrations = useProjectIntegrations(state.projectId ?? undefined);
   const [checking, setChecking] = useState(false);
 
+  if (isProjectGone(project.error)) return <ProjectGone onRestart={onRestart} />;
   if (project.error) {
     return (
       <ErrorState

@@ -9,6 +9,7 @@ import { onboardingStore } from "../lib/project-onboarding";
 import { setupReactTestEnv, textContent } from "../lib/test-utils";
 
 let project: Project | null = makeProject();
+let projectError: unknown;
 let integrations: ProjectIntegrations = makeIntegrations();
 let created: CreateProjectRequest[] = [];
 let renderer: TestRenderer.ReactTestRenderer;
@@ -34,7 +35,11 @@ mock.module("../lib/queries", () => ({
     ...swr(),
     data: { data: [{ id: "default", provider: "docker", is_default: true }] },
   }),
-  useProject: (id: string | undefined) => ({ ...swr(), data: id ? project : undefined }),
+  useProject: (id: string | undefined) => ({
+    ...swr(),
+    data: id && !projectError ? project : undefined,
+    error: id ? projectError : undefined,
+  }),
   useProjectIntegrations: () => ({ ...swr(), data: integrations }),
   useProjectWorkflows: () => ({ ...swr(), data: makeCatalog() }),
   useSystemIntegrations: () => ({
@@ -112,6 +117,7 @@ describe("Project onboarding", () => {
     teardown = setupReactTestEnv();
     onboardingStore.clear();
     project = makeProject();
+    projectError = undefined;
     integrations = makeIntegrations();
     created = [];
   });
@@ -165,6 +171,37 @@ describe("Project onboarding", () => {
     expect(text).toContain("Connect Slack");
     expect(text).toContain("Skip");
     expect(text).toContain("Connect a workspace");
+  });
+
+  test("a deleted project offers to start over instead of resuming on it", () => {
+    projectError = new actualApiClient.ApiError({
+      status: 404,
+      message: "Not found",
+      requestId: null,
+      body: null,
+    });
+    for (const step of ["workflows", "github"]) {
+      store({ projectId: "web-app", completed: ["repository", "workflows"] });
+      const text = render(`/projects/new/${step}`);
+      expect(text).toContain("This project no longer exists");
+      expect(text).not.toContain("Try again");
+      const restart = renderer.root.find(
+        (node) => node.type === "button" && textContent(node) === "Start over",
+      );
+      act(() => restart.props.onClick());
+      expect(onboardingStore.read().projectId).toBeNull();
+      expect(location).toBe("/projects/new/repository");
+      expect(textContent(renderer.root)).toContain("Choose a repository");
+      act(() => renderer.unmount());
+    }
+  });
+
+  test("another failure to load the project keeps the wizard's state", () => {
+    projectError = new Error("offline");
+    store({ projectId: "web-app", completed: ["repository", "workflows"] });
+    const text = render("/projects/new/github");
+    expect(text).toContain("Couldn't load the project");
+    expect(onboardingStore.read().projectId).toBe("web-app");
   });
 
   test("the summary names what was skipped", () => {
