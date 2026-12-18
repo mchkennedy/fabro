@@ -1,5 +1,6 @@
 extern crate self as fabro_types;
 
+pub mod acp_agent_store;
 pub mod agent_props;
 mod artifact_source;
 pub mod auth;
@@ -66,6 +67,11 @@ pub mod workflow_path;
 pub mod workflow_version;
 pub mod workflow_version_id;
 
+pub use acp_agent_store::{
+    AcpAgentDefinition, AcpAgentDraft, AcpAgentFields, AcpAgentId, AcpAgentOptionValue,
+    AcpAgentOptions, AcpAgentReplace, AcpAgentRevision, AcpAgentRevisionParseError,
+    AcpAgentValidationError, AcpAgentView, RunAgentDefaultSetting, validate_acp_agent_fields,
+};
 pub use agent_props::{
     AgentEventProps, AgentSessionActivatedProps, AgentToolsAvailableProps, CODING_EVENT_NAMES,
     SessionCapability, StagePromptProps, coding_event_name, is_coding_event_name,

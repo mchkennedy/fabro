@@ -5,12 +5,38 @@
 # the prompt contains, else "ok", reporting usage
 # of 10 input and 5 output tokens per turn. It runs no tools and asks no
 # permission. ACP_PROMPTS_RECORD, when set, gets every prompt's text, one
-# JSON string per line.
+# JSON string per line. ACP_MODELS, a JSON list of `[value, name]` pairs,
+# makes it offer those models (the first is current) and the reasoning
+# efforts `low` and `high` (`low` is current) as session config options, and
+# take `session/set_config_option`.
 import json
 import os
 import sys
 
 SESSION = "sess-1"
+MODELS = json.loads(os.environ.get("ACP_MODELS", "[]"))
+CURRENT = {"model": MODELS[0][0] if MODELS else None, "effort": "low"}
+
+
+def config_options():
+    return [
+        {
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": CURRENT["model"],
+            "options": [{"value": value, "name": name} for value, name in MODELS],
+        },
+        {
+            "id": "effort",
+            "name": "Effort",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": CURRENT["effort"],
+            "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
+        },
+    ]
 
 
 def send(message):
@@ -60,7 +86,14 @@ for line in sys.stdin:
     if method == "initialize":
         respond(message, {"protocolVersion": 1, "agentCapabilities": {}})
     elif method == "session/new":
-        respond(message, {"sessionId": SESSION})
+        result = {"sessionId": SESSION}
+        if MODELS:
+            result["configOptions"] = config_options()
+        respond(message, result)
+    elif method == "session/set_config_option" and MODELS:
+        params = message.get("params", {})
+        CURRENT[params.get("configId")] = params.get("value")
+        respond(message, {"configOptions": config_options()})
     elif method == "session/prompt":
         prompt_turn(message)
     elif method == "session/cancel":

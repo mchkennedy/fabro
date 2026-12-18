@@ -61,7 +61,7 @@ use fabro_petri::{SqliteRunStore, admission, projection, run_graph};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{RunLifecycleKind, RunLifecycleRecord};
 use fabro_types::settings::McpTransport;
-use fabro_types::settings::run::{ApprovalMode, McpServerSettings, RunMode};
+use fabro_types::settings::run::{AcpAgentCatalogEntry, ApprovalMode, McpServerSettings, RunMode};
 use fabro_types::{
     FailureReason, RunControlAction, RunId, RunRunnableSource, RunStatus, RunTarget, SuccessReason,
 };
@@ -91,6 +91,8 @@ pub(crate) fn runtime_spec(
 ) -> RuntimeSpec {
     let settings_toml = settings_layer_toml(state);
     let mcp_catalog_toml = mcp_catalog_toml(&state.mcp_server_store().catalog_settings());
+    let acp_agent_catalog_toml =
+        acp_agent_catalog_toml(&state.acp_agent_store().catalog_settings());
     let catalog = state.catalog();
     let model_client = match runtime::model_client(
         (*catalog).clone(),
@@ -109,6 +111,7 @@ pub(crate) fn runtime_spec(
         sandbox,
         settings_toml,
         mcp_catalog_toml,
+        acp_agent_catalog_toml,
         model_client,
         dry_run,
         fabro_home: Some(Home::from_env().root().to_path_buf()),
@@ -260,6 +263,59 @@ fn mcp_catalog_entry(server: &McpServerSettings) -> toml::Table {
         text(&format!("{}s", server.tool_timeout_secs)),
     );
     entry
+}
+
+/// The server's ACP agent catalog as the text the Fabro frontend resolves
+/// `[run.agent.acp] id = "..."` references against: one `[agents.<id>]`
+/// table per agent, with its launch as `config = { command, args, env }`
+/// and its `model` and `reasoning_effort` defaults when it has them. `None`
+/// for an empty catalog. `read_only_mode` is Fabro's alone (Ask Fabro's
+/// session mode) and is not handed over. Environment values go as stored:
+/// an ACP agent's environment is not interpolated.
+fn acp_agent_catalog_toml(catalog: &HashMap<String, AcpAgentCatalogEntry>) -> Option<String> {
+    if catalog.is_empty() {
+        return None;
+    }
+    let text = |value: &str| toml::Value::String(value.to_string());
+    let agents: toml::Table = catalog
+        .iter()
+        .map(|(id, agent)| {
+            let mut config = toml::Table::new();
+            config.insert("command".to_string(), text(&agent.config.command));
+            config.insert(
+                "args".to_string(),
+                toml::Value::Array(agent.config.args.iter().map(|arg| text(arg)).collect()),
+            );
+            config.insert(
+                "env".to_string(),
+                toml::Value::Table(
+                    agent
+                        .config
+                        .env
+                        .iter()
+                        .map(|(key, value)| (key.clone(), text(value)))
+                        .collect(),
+                ),
+            );
+            let mut entry = toml::Table::new();
+            entry.insert("config".to_string(), toml::Value::Table(config));
+            if let Some(model) = &agent.model {
+                entry.insert("model".to_string(), text(model));
+            }
+            if let Some(effort) = &agent.reasoning_effort {
+                entry.insert("reasoning_effort".to_string(), text(effort));
+            }
+            (id.clone(), toml::Value::Table(entry))
+        })
+        .collect();
+    let root = toml::Table::from_iter([("agents".to_string(), toml::Value::Table(agents))]);
+    match toml::to_string(&root) {
+        Ok(text) => Some(text),
+        Err(err) => {
+            warn!(error = %err, "the ACP agent catalog does not serialize; Petri gets no catalog");
+            None
+        }
+    }
 }
 
 /// Petri compiles the run: check the bundle, map the diagnostics, persist
@@ -916,7 +972,188 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::TestAppStateBuilder;
+    use crate::test_support::{
+        TestAppStateBuilder, default_test_server_settings, resolved_runtime_settings_for_tests,
+    };
+
+    fn run_defaults(source: &str) -> fabro_config::RunLayer {
+        let mut document: toml::Table = source.parse().expect("run defaults parse");
+        document
+            .remove("run")
+            .expect("a [run] table")
+            .try_into()
+            .expect("run defaults parse")
+    }
+
+    fn agent_draft(id: &str, command: &[&str]) -> fabro_types::AcpAgentDraft {
+        serde_json::from_value(json!({
+            "id": id,
+            "display_name": id,
+            "command": command,
+            "model": "opus",
+            "reasoning_effort": "high",
+            "read_only_mode": "plan",
+            "env": { "AGENT_HOME": "/opt/agent" },
+        }))
+        .expect("an agent draft")
+    }
+
+    #[test]
+    fn the_acp_agent_catalog_is_handed_to_petri_as_agents_tables() {
+        assert_eq!(acp_agent_catalog_toml(&HashMap::new()), None);
+
+        let entry = |model: Option<&str>, effort: Option<&str>| AcpAgentCatalogEntry {
+            config:           fabro_types::settings::run::AcpStdioConfig {
+                command: "claude-code-acp".into(),
+                args:    vec!["--flag".into(), "two words".into()],
+                env:     std::collections::BTreeMap::from([("HOME".into(), "/root".into())]),
+            },
+            model:            model.map(str::to_string),
+            reasoning_effort: effort.map(str::to_string),
+            read_only_mode:   Some("plan".into()),
+        };
+        let catalog = HashMap::from([
+            ("claude".to_string(), entry(Some("opus"), Some("high"))),
+            ("plain".to_string(), entry(None, None)),
+        ]);
+        let text = acp_agent_catalog_toml(&catalog).expect("a catalog");
+        let parsed: toml::Table = text.parse().expect("the catalog is TOML");
+        let expected: toml::Table = r#"
+[agents.claude]
+model = "opus"
+reasoning_effort = "high"
+config = { command = "claude-code-acp", args = ["--flag", "two words"], env = { HOME = "/root" } }
+
+[agents.plain]
+config = { command = "claude-code-acp", args = ["--flag", "two words"], env = { HOME = "/root" } }
+"#
+        .parse()
+        .unwrap();
+        // `read_only_mode` is Fabro's alone: it is not handed over.
+        assert_eq!(parsed, expected, "{text}");
+    }
+
+    /// The `[run.agent]` table of the settings layer Petri is handed.
+    fn petri_run_agent(state: &AppState) -> toml::Value {
+        let text = settings_layer_toml(state).expect("a settings layer");
+        let layer: toml::Table = text.parse().expect("the settings layer is TOML");
+        layer["run"]["agent"].clone()
+    }
+
+    #[tokio::test]
+    async fn a_stored_default_run_agent_overlays_the_file_on_both_paths_and_across_a_reload() {
+        let file = r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "file-agent --acp"
+model = "file-model"
+reasoning_effort = "low"
+fabro_mcp = "http"
+"#;
+        let state = TestAppStateBuilder::new()
+            .runtime_settings(default_test_server_settings(), run_defaults(file))
+            .build();
+        let store = state.acp_agent_store();
+        store
+            .create(agent_draft("claude", &["claude-code-acp", "--flag"]))
+            .await
+            .expect("the agent is stored");
+        state.refresh_manifest_run_settings_from_catalogs();
+
+        // Nothing stored: the file's inline agent, on both paths.
+        let resolved = state.manifest_run_settings().expect("settings resolve");
+        let acp = resolved.agent.acp.expect("the file's agent");
+        assert_eq!(acp.command.as_deref(), Some("file-agent --acp"));
+        assert_eq!(acp.model.as_deref(), Some("file-model"));
+        assert_eq!(
+            petri_run_agent(&state)["acp"]["command"].as_str(),
+            Some("file-agent --acp")
+        );
+
+        // A stored catalog agent replaces the file's agent and its model
+        // and effort, and keeps the file's `fabro_mcp`.
+        let stored = fabro_types::RunAgentDefaultSetting {
+            backend:      fabro_types::AgentBackend::Acp,
+            acp_agent_id: Some(fabro_types::AcpAgentId::new("claude").unwrap()),
+        };
+        store
+            .set_default_run_agent(stored, Utc::now())
+            .await
+            .expect("the default is stored");
+        state.refresh_manifest_run_settings_from_catalogs();
+        let assert_overlaid = |state: &AppState| {
+            let resolved = state.manifest_run_settings().expect("settings resolve");
+            assert_eq!(resolved.agent.backend, Some(fabro_types::AgentBackend::Acp));
+            let acp = resolved.agent.acp.expect("the catalog agent");
+            // The id is resolved away: the catalog's launch and defaults.
+            assert_eq!(acp.id, None);
+            assert_eq!(acp.command, None);
+            let config = acp.config.expect("the catalog agent's launch");
+            assert_eq!(config.command, "claude-code-acp");
+            assert_eq!(config.args, ["--flag"]);
+            assert_eq!(config.env["AGENT_HOME"], "/opt/agent");
+            assert_eq!(acp.model.as_deref(), Some("opus"));
+            assert_eq!(acp.reasoning_effort.as_deref(), Some("high"));
+            assert_eq!(acp.read_only_mode.as_deref(), Some("plan"));
+            assert_eq!(
+                acp.fabro_mcp,
+                Some(fabro_types::settings::run::FabroMcpMode::Http)
+            );
+            // Petri is handed the reference, to resolve against the catalog.
+            let expected: toml::Value =
+                toml::from_str("backend = \"acp\"\n[acp]\nid = \"claude\"\nfabro_mcp = \"http\"\n")
+                    .unwrap();
+            assert_eq!(petri_run_agent(state), expected);
+        };
+        assert_overlaid(&state);
+
+        // A settings reload changes the file; the stored default still wins.
+        let reloaded = r#"
+[run.agent]
+backend = "api"
+
+[run.agent.acp]
+command = "another-agent"
+fabro_mcp = "http"
+"#;
+        state
+            .replace_runtime_settings(resolved_runtime_settings_for_tests(
+                default_test_server_settings(),
+                run_defaults(reloaded),
+                fabro_config::LlmLayer::default(),
+            ))
+            .expect("the settings reload");
+        assert_overlaid(&state);
+
+        // The API backend stored: the file's inline agent stays for nodes
+        // that name ACP themselves.
+        store
+            .set_default_run_agent(
+                fabro_types::RunAgentDefaultSetting {
+                    backend:      fabro_types::AgentBackend::Api,
+                    acp_agent_id: None,
+                },
+                Utc::now(),
+            )
+            .await
+            .expect("the default is stored");
+        state.refresh_manifest_run_settings_from_catalogs();
+        let agent = petri_run_agent(&state);
+        assert_eq!(agent["backend"].as_str(), Some("api"));
+        assert_eq!(agent["acp"]["command"].as_str(), Some("another-agent"));
+
+        // Reset: the file again.
+        store.clear_default_run_agent().await.expect("reset");
+        state.refresh_manifest_run_settings_from_catalogs();
+        let resolved = state.manifest_run_settings().expect("settings resolve");
+        assert_eq!(resolved.agent.backend, Some(fabro_types::AgentBackend::Api));
+        assert_eq!(
+            resolved.agent.acp.and_then(|acp| acp.command).as_deref(),
+            Some("another-agent")
+        );
+    }
 
     /// The run's logs as the store keeps them, recording what the server
     /// held for the managed run at the moment each append reached them.

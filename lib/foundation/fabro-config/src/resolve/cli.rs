@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use fabro_types::settings::cli::{
     CliAuthSettings, CliExecAgentSettings, CliExecModelSettings, CliExecSettings,
     CliLoggingSettings, CliNamespace, CliOutputSettings, CliTargetSettings, CliUpdatesSettings,
@@ -94,6 +96,7 @@ fn resolve_exec(exec: Option<&CliExecLayer>, errors: &mut Vec<ResolveError>) -> 
             acp:         exec.agent.as_ref().and_then(|agent| {
                 let acp = agent.acp.as_ref()?;
                 super::run::validate_acp_agent(acp, "cli.exec.agent.acp", errors);
+                super::run::validate_acp_agent_defaults(acp, "cli.exec.agent.acp", errors);
                 if acp.read_only_mode.is_some() {
                     errors.push(ResolveError::Invalid {
                         path:   "cli.exec.agent.acp.read_only_mode".to_string(),
@@ -110,7 +113,14 @@ fn resolve_exec(exec: Option<&CliExecLayer>, errors: &mut Vec<ResolveError>) -> 
                             .to_string(),
                     });
                 }
-                Some(acp.clone())
+                // `fabro exec` runs on this machine, where there is no
+                // server catalog: an `id` is an unknown agent.
+                Some(super::run::resolve_acp_agent_reference(
+                    acp,
+                    "cli.exec.agent.acp",
+                    &HashMap::new(),
+                    errors,
+                ))
             }),
         },
     }

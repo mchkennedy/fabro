@@ -214,11 +214,11 @@ Other node types still need their shape, because their attributes don't identify
 | Attribute | Type | Description |
 |---|---|---|
 | `prompt` | String | Task instructions for the LLM. Supports file references with `@path/to/file.md` |
-| `reasoning_effort` | String | `low`, `medium`, or `high` (default: `high`) |
+| `reasoning_effort` | String | `low`, `medium`, or `high` (default: `high`). On `backend="acp"`, one of the efforts the agent offers, with no default. |
 | `max_tokens` | Integer | Maximum output tokens |
 | `fidelity` | String | How much prior context is passed: `compact`, `full`, `summary:high`, `summary:medium`, `summary:low`, `truncate`. On a node entered directly from a parallel fork, this is overridden by the fork-to-branch edge; explicit `full` degrades to `summary:high`. |
 | `thread_id` | String | Groups nodes into a shared conversation thread. Inert when the node is entered directly from a parallel fork. |
-| `model` | String | Explicit model ID (overrides stylesheet) |
+| `model` | String | Explicit model ID (overrides stylesheet). On `backend="acp"`, one of the models the agent offers. |
 | `provider` | String | Explicit provider name (overrides stylesheet). Auto-inferred from the model catalog when omitted. |
 | `project_memory` | Boolean | When `true` (default), prompt nodes discover and include project docs (`AGENTS.md`, `CLAUDE.md`, etc.) as a system prompt. Set to `false` to disable. |
 | `output_schema` | String | Optional structured output validation. Use `routing` for Fabro's built-in routing directive schema, `@path/to/schema.json` for a JSON Schema file, or an inline JSON Schema object string. Supported on agent, prompt, and command nodes. |

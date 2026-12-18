@@ -8,6 +8,7 @@
     )
 )]
 
+mod acp_agent_detect;
 pub mod auth;
 #[allow(
     dead_code,
@@ -41,6 +42,7 @@ mod project_catalog;
 pub mod project_setup;
 mod repo_host;
 mod request_id;
+mod run_agent_default;
 mod run_compiler;
 mod run_files;
 mod run_files_security;

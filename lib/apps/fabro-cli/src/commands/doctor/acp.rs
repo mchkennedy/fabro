@@ -21,7 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fabro_acp::{
-    AcpCommand, AcpSession, AgentInfo, HostEnvironment, HostTransport, RejectAll, SessionConfig,
+    AcpCommand, AcpSession, AgentInfo, HostEnvironment, HostTransport, OptionOutcome, OptionValue,
+    RejectAll, SessionConfig,
 };
 use fabro_static::EnvVars;
 use fabro_tool::mcp_route::{self, Decision, FabroProbe, Place, Route, ServerAddress, Transport};
@@ -71,12 +72,14 @@ pub(super) async fn section(
     };
     let found = find_program(&command.program, lookup(EnvVars::PATH).as_deref()).await;
     checks.push(command_check(&command, found.as_deref()));
-    let probe = if found.is_some() {
-        Some(probe(&command).await)
+    let (probe, defaults) = if found.is_some() {
+        let (probe, defaults) = probe(&command).await;
+        (Some(probe), defaults)
     } else {
-        None
+        (None, Vec::new())
     };
     checks.extend(probe_checks(run, probe.as_ref()));
+    checks.extend(defaults);
     checks.extend(run_tools(run, probe.as_ref(), server, &lookup).await);
     let info = match &probe {
         Some(Ok(info)) => Some(info),
@@ -200,18 +203,124 @@ fn command_check(command: &AcpCommand, found: Option<&Path>) -> CheckResult {
     }
 }
 
-/// Start the agent in an empty directory, open a session, and stop it.
-async fn probe(command: &AcpCommand) -> Probe {
-    let dir = tempfile::tempdir().map_err(|error| format!("no temporary directory: {error}"))?;
+/// Start the agent in an empty directory, open a session, select the model
+/// and reasoning effort the settings name for it, and stop it: what the
+/// session offered as it opened, and a check for each of the two defaults.
+async fn probe(command: &AcpCommand) -> (Probe, Vec<CheckResult>) {
+    let dir = match tempfile::tempdir() {
+        Ok(dir) => dir,
+        Err(error) => return (Err(format!("no temporary directory: {error}")), Vec::new()),
+    };
     let transport = HostTransport::new(dir.path().to_path_buf(), HostEnvironment::Inherit);
     let mut config = SessionConfig::new(Arc::new(RejectAll));
     config.handshake_timeout = HANDSHAKE_TIMEOUT;
-    let mut session = AcpSession::start(&transport, command, config)
-        .await
-        .map_err(|error| error.to_string())?;
+    let mut session = match AcpSession::start(&transport, command, config).await {
+        Ok(session) => session,
+        Err(error) => return (Err(error.to_string()), Vec::new()),
+    };
     let info = session.info().clone();
+    let mut defaults = Vec::new();
+    // The model first, as a session does: it decides which efforts there are.
+    if let Some(model) = &command.model {
+        let outcome = session.select_model(model).await;
+        defaults.push(default_check(DefaultOption::Model, &outcome, &info.models));
+    }
+    if let Some(effort) = &command.reasoning_effort {
+        let offered = session.info().efforts.clone();
+        let outcome = session.select_effort(effort).await;
+        defaults.push(default_check(DefaultOption::Effort, &outcome, &offered));
+    }
     session.shutdown().await;
-    Ok(info)
+    (Ok(info), defaults)
+}
+
+/// The two session options `[run.agent.acp]` can name a default for.
+#[derive(Clone, Copy)]
+enum DefaultOption {
+    Model,
+    Effort,
+}
+
+impl DefaultOption {
+    fn check_name(self) -> &'static str {
+        match self {
+            Self::Model => "Default model",
+            Self::Effort => "Default reasoning effort",
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Effort => "reasoning effort",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Effort => "reasoning_effort",
+        }
+    }
+}
+
+/// The values an agent offers for an option, for a detail line.
+fn offered_values(values: &[OptionValue], current: Option<&str>) -> String {
+    if values.is_empty() {
+        return "none offered".to_string();
+    }
+    let listed = values
+        .iter()
+        .map(|value| value.value.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match current {
+        Some(current) => format!("{listed} (current: {current})"),
+        None => listed,
+    }
+}
+
+/// Whether the agent offers, and takes, the default `[run.agent.acp]` names.
+fn default_check(
+    option: DefaultOption,
+    outcome: &OptionOutcome,
+    offered: &[OptionValue],
+) -> CheckResult {
+    let (noun, key) = (option.noun(), option.key());
+    let remediation = || {
+        Some(format!(
+            "Set [run.agent.acp] {key} to a {noun} the agent offers, or remove it."
+        ))
+    };
+    match outcome {
+        OptionOutcome::Applied { value } | OptionOutcome::AlreadyCurrent { value } => check(
+            option.check_name(),
+            CheckStatus::Pass,
+            value.clone(),
+            vec![format!("Fabro selects `{value}` when a session opens.")],
+            None,
+        ),
+        OptionOutcome::Unavailable { requested, .. } => check(
+            option.check_name(),
+            CheckStatus::Warning,
+            format!("the agent offers no `{requested}` {noun}"),
+            vec![
+                format!("Sessions run on the agent's own {noun}."),
+                format!("Offered: {}", offered_values(offered, None)),
+            ],
+            remediation(),
+        ),
+        OptionOutcome::AgentError { requested, error } => check(
+            option.check_name(),
+            CheckStatus::Warning,
+            format!("the agent did not take `{requested}`"),
+            vec![
+                format!("Sessions run on the agent's own {noun}."),
+                error.to_string(),
+            ],
+            remediation(),
+        ),
+    }
 }
 
 fn yes_no(flag: bool) -> &'static str {
@@ -260,6 +369,14 @@ fn probe_checks(run: &RunNamespace, probe: Option<&Probe>) -> Vec<CheckResult> {
             format!("MCP over SSE: {}", yes_no(info.mcp_sse)),
             format!("session/load: {}", yes_no(info.load_session)),
             format!("Session modes: {modes}"),
+            format!(
+                "Models: {}",
+                offered_values(&info.models, info.current_model.as_deref())
+            ),
+            format!(
+                "Reasoning efforts: {}",
+                offered_values(&info.efforts, info.current_effort.as_deref())
+            ),
         ],
         None,
     )];
@@ -648,7 +765,10 @@ fn api_only_settings(run: &RunNamespace, info: Option<&AgentInfo>) -> CheckResul
     let mut details: Vec<String> = ignored
         .iter()
         .map(|key| {
-            format!("{key}: the ACP agent chooses its own model; only LLM uses on the API read it.")
+            format!(
+                "{key}: only LLM uses on the API read it; an ACP agent takes `model` and \
+                 `reasoning_effort` from [run.agent.acp]."
+            )
         })
         .collect();
     details.extend(sandbox_mcps.iter().map(|key| {
@@ -673,8 +793,9 @@ fn api_only_settings(run: &RunNamespace, info: Option<&AgentInfo>) -> CheckResul
         ),
         details,
         Some(
-            "Configure the model in the agent itself, and give it MCP servers over a transport \
-             it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings."
+            "Set the agent's model and reasoning effort in [run.agent.acp] (`model`, \
+             `reasoning_effort`), and give it MCP servers over a transport it takes (stdio, or \
+             HTTP or SSE when it advertises them); or remove these settings."
                 .to_string(),
         ),
     )
@@ -729,10 +850,9 @@ mod tests {
     }
 
     fn http_agent_info() -> AgentInfo {
-        AgentInfo {
-            mcp_http: true,
-            ..AgentInfo::default()
-        }
+        let mut info = AgentInfo::default();
+        info.mcp_http = true;
+        info
     }
 
     /// `PATH` from the test process; no Docker overrides.
@@ -751,6 +871,63 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn the_default_model_and_effort_are_checked_against_what_the_agent_offers() {
+        let agent = ScriptedAcpAgent::new()
+            .mcp_capabilities(true, false)
+            .models(&[("sonnet", "Sonnet"), ("opus", "Opus")], "sonnet")
+            .efforts(&["low", "high"], "low")
+            .efforts_for_model("opus", &["medium", "max"]);
+        let mut settings = agent.settings();
+        settings.model = Some("opus".to_string());
+        settings.reasoning_effort = Some("high".to_string());
+        let mut run = acp_run(Some(settings));
+        run.model.name = Some("gpt-5".to_string());
+        run.environment.provider = fabro_types::SandboxProviderKind::LOCAL;
+        let section = section(&run, &tcp_server(None), lookup)
+            .await
+            .expect("an ACP section");
+        let python = find_program("python3", lookup(EnvVars::PATH).as_deref())
+            .await
+            .expect("python3 on PATH");
+        let text = render(section)
+            .replace(&python.display().to_string(), "[PYTHON3]")
+            .replace(&agent.record_dir().display().to_string(), "[AGENT]");
+        insta::assert_snapshot!(text, @"
+        Fabro Doctor
+
+          [✓] Agent command (python3 [AGENT]/agent.py [AGENT])
+              • Found at [PYTHON3]
+              • Checked on this machine only; a sandbox image is not checked.
+          [✓] Handshake (protocol version 1)
+              • MCP over HTTP: yes
+              • MCP over SSE: no
+              • session/load: no
+              • Session modes: none
+              • Models: sonnet, opus (current: sonnet)
+              • Reasoning efforts: low, high (current: low)
+          [✓] Default model (opus)
+              • Fabro selects `opus` when a session opens.
+          [!] Default reasoning effort (the agent offers no `high` reasoning effort)
+              • Sessions run on the agent's own reasoning effort.
+              • Offered: medium, max
+          [✓] Fabro run tools (not offered to workflow nodes)
+              • [run.agent] fabro_tools is off.
+          [✓] Ask Fabro tools (http)
+              • auto picks http: the agent advertises MCP over HTTP.
+              • The agent starts on this machine and reaches http://127.0.0.1:32276.
+              • The server's address is [server.listen].
+          [!] API-only settings (1 setting ignored on ACP)
+              • [run.model] name: only LLM uses on the API read it; an ACP agent takes `model` and `reasoning_effort` from [run.agent.acp].
+
+        Found issues in 2 categories.
+
+        Warnings:
+          • Default reasoning effort — Set [run.agent.acp] reasoning_effort to a reasoning effort the agent offers, or remove it.
+          • API-only settings — Set the agent's model and reasoning effort in [run.agent.acp] (model, reasoning_effort), and give it MCP servers over a transport it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings.
+        ");
     }
 
     #[tokio::test]
@@ -784,6 +961,8 @@ mod tests {
               • MCP over SSE: no
               • session/load: yes
               • Session modes: default, plan (current: default)
+              • Models: none offered
+              • Reasoning efforts: none offered
           [✓] Read-only mode (plan)
               • Ask Fabro selects `plan` before its first turn.
           [✓] Fabro run tools (http)
@@ -843,8 +1022,8 @@ mod tests {
               • `fabro_mcp = "http"`, but a `daytona` sandbox has no route to the Fabro server's host; set `server.api.url` to an address the sandbox reaches (and, when the server listens on a Unix socket, s…
               • The server's address is [server.listen].
           [!] API-only settings (3 settings ignored on ACP)
-              • [run.model] name: the ACP agent chooses its own model; only LLM uses on the API read it.
-              • [run.model.controls] reasoning_effort: the ACP agent chooses its own model; only LLM uses on the API read it.
+              • [run.model] name: only LLM uses on the API read it; an ACP agent takes `model` and `reasoning_effort` from [run.agent.acp].
+              • [run.model.controls] reasoning_effort: only LLM uses on the API read it; an ACP agent takes `model` and `reasoning_effort` from [run.agent.acp].
               • [run.agent.mcps.browser]: a `sandbox` transport is not offered to ACP agents, which cannot be told about a server Fabro starts in the sandbox.
 
         Found issues in 4 categories.
@@ -855,7 +1034,7 @@ mod tests {
           • Ask Fabro tools — Set server.api.url to an address the sandbox reaches; a server on a Unix socket must also listen on TCP ([server.listen] type = "tcp") or sit behind a proxy at that address.
 
         Warnings:
-          • API-only settings — Configure the model in the agent itself, and give it MCP servers over a transport it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings.
+          • API-only settings — Set the agent's model and reasoning effort in [run.agent.acp] (model, reasoning_effort), and give it MCP servers over a transport it takes (stdio, or HTTP or SSE when it advertises them); or remove these settings.
         "#);
     }
 

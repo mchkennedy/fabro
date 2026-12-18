@@ -1,6 +1,8 @@
 import { useCallback } from "react";
 import useSWR, { type SWRConfiguration } from "swr";
 import type {
+  AcpAgent,
+  AcpAgentListResponse,
   ApiQuestion,
   AuthConfigResponse,
   AuthMeResponse,
@@ -35,6 +37,7 @@ import type {
   RepoHostList,
   ProviderList,
   PullRequestResponse,
+  RunAgentDefault,
   RunArtifactListResponse,
   RunProjection,
   Run,
@@ -57,6 +60,7 @@ import type {
 } from "@qltysh/fabro-api-client";
 
 import {
+  acpAgentsApi,
   apiData,
   apiNullableData,
   apiResponse,
@@ -670,6 +674,27 @@ export function useMcpServer(id: string | undefined) {
   return useSWR<McpServer | null>(
     id ? queryKeys.mcpServers.detail(id) : null,
     id ? () => apiNullableData(() => mcpServersApi.retrieveMcpServer(id)) : null,
+  );
+}
+
+export function useAcpAgents() {
+  return useSWR<AcpAgentListResponse>(
+    queryKeys.acpAgents.list(),
+    () => apiData(() => acpAgentsApi.listAcpAgents()),
+  );
+}
+
+export function useAcpAgent(id: string | undefined) {
+  return useSWR<AcpAgent | null>(
+    id ? queryKeys.acpAgents.detail(id) : null,
+    id ? () => apiNullableData(() => acpAgentsApi.retrieveAcpAgent(id)) : null,
+  );
+}
+
+export function useRunAgentDefault() {
+  return useSWR<RunAgentDefault>(
+    queryKeys.acpAgents.runDefault(),
+    () => apiData(() => acpAgentsApi.retrieveRunAgentDefault()),
   );
 }
 

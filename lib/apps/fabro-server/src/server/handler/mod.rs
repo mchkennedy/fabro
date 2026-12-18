@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::{ApiError, AppState, IntoResponse, Json, Response, StatusCode, demo};
 
+mod acp_agents;
 mod artifacts;
 pub(in crate::server) mod automations;
 mod completions;
@@ -271,6 +272,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(automations::routes())
         .merge(projects::routes())
         .merge(mcp_servers::routes())
+        .merge(acp_agents::routes())
         .merge(environments::routes())
         .merge(sandbox::routes())
         .merge(sandboxes::routes())

@@ -88,6 +88,7 @@ fn runtime(
     run_dir: &Path,
     run_id: &str,
     settings_toml: Option<String>,
+    acp_agent_catalog_toml: Option<String>,
     store: &Arc<MemoryRunStore>,
 ) -> Runtime {
     let mut options = RunOptions::new(run_dir);
@@ -97,6 +98,7 @@ fn runtime(
     options.run_key = Some(RunKey::new(run_id));
     RuntimeSpec {
         settings_toml,
+        acp_agent_catalog_toml,
         ..RuntimeSpec::default()
     }
     .runtime(true)
@@ -111,6 +113,16 @@ async fn run_and_project(
     node: &str,
     settings_toml: Option<String>,
 ) -> Vec<StageProjection> {
+    run_and_project_with_catalog(graph, node, settings_toml, None).await
+}
+
+/// [`run_and_project`], with the server's ACP agent catalog bound.
+async fn run_and_project_with_catalog(
+    graph: &str,
+    node: &str,
+    settings_toml: Option<String>,
+    acp_agent_catalog_toml: Option<String>,
+) -> Vec<StageProjection> {
     let root = tempfile::tempdir().expect("a temp dir");
     let workflow = install_bundle(root.path(), graph, node).await;
     let run_id = RunId::new();
@@ -119,6 +131,7 @@ async fn run_and_project(
         &root.path().join("run"),
         &run_id.to_string(),
         settings_toml,
+        acp_agent_catalog_toml,
         &store,
     );
     let lowered = rt
@@ -250,4 +263,58 @@ async fn prompt_stages_on_the_settings_default_backend_project_the_agents_answer
 
     let stages = run_and_project("", "", Some(settings)).await;
     assert_on_acp(&stages);
+}
+
+/// A catalog agent named by `id`, with the catalog's default model and
+/// effort: every stage asks the agent for them, and each projected stage
+/// names the model and effort the agent then reports. A stage's own
+/// `model` wins over the catalog's default, matched by the agent's name
+/// for it.
+#[tokio::test]
+async fn stages_on_a_catalog_agent_run_on_the_model_and_effort_they_select() {
+    let quote = |text: &str| serde_json::to_string(text).expect("a string serializes");
+    let settings =
+        "_version = 1\n\n[run.agent]\nbackend = \"acp\"\n\n[run.agent.acp]\nid = \"scripted\"\n"
+            .to_string();
+    let catalog = format!(
+        "[agents.scripted]\nmodel = \"opus\"\nreasoning_effort = \"high\"\n\n\
+         [agents.scripted.config]\ncommand = \"python3\"\nargs = [{script}]\n\
+         env = {{ ACP_REPLIES = {replies}, ACP_MODELS = {models} }}\n",
+        script = quote(&agent_script().display().to_string()),
+        replies = quote(&replies()),
+        models = quote(r#"[["sonnet", "Sonnet 5.5"], ["opus", "Opus 5.5"]]"#),
+    );
+    let model_of = |stage: &StageProjection| {
+        let used = stage.provider_used.clone().expect("the ACP identity");
+        assert_eq!(used.mode, StageModelUsage::MODE_ACP, "{used:?}");
+        (
+            used.model,
+            used.reasoning_effort.map(|effort| effort.to_string()),
+        )
+    };
+
+    let stages =
+        run_and_project_with_catalog("", "", Some(settings.clone()), Some(catalog.clone())).await;
+    for stage in &stages {
+        assert_eq!(
+            model_of(stage),
+            (Some("opus".to_string()), Some("high".to_string())),
+            "the catalog agent's defaults"
+        );
+    }
+
+    let stages = run_and_project_with_catalog(
+        "",
+        r#", model="Sonnet 5.5", reasoning_effort="low""#,
+        Some(settings),
+        Some(catalog),
+    )
+    .await;
+    for stage in &stages {
+        assert_eq!(
+            model_of(stage),
+            (Some("sonnet".to_string()), Some("low".to_string())),
+            "the node's own values"
+        );
+    }
 }

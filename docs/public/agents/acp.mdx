@@ -3,7 +3,7 @@ title: "Run Fabro on an ACP agent"
 description: "One settings block that puts every LLM use of a run on an ACP agent, with Fabro's run tools and your MCP servers"
 ---
 
-An [ACP](/core-concepts/agents#acp-backend) agent (Claude Code through `claude-code-acp`, Gemini with `--acp`, and others) owns its model, its login and its tools. Fabro can run all of a run's LLM work on one, and hand it roughly the tools an API session has:
+An [ACP](/core-concepts/agents#acp-backend) agent (Claude Code through `claude-agent-acp`, Antigravity with `agy acp`, Gemini with `--acp`, and others) owns its login and its tools, and offers its own list of models. Fabro can run all of a run's LLM work on one, and hand it roughly the tools an API session has:
 
 ```toml title="settings.toml"
 [run.agent]
@@ -34,6 +34,64 @@ The agent itself must already be in the sandbox image, with its credential in th
 | Pull request text and run titles | One tool-free turn on the run's agent. |
 
 The precedence rules (node, stylesheet, graph, then settings) and the per-node attributes ACP ignores are on the [agents page](/core-concepts/agents#a-default-backend-for-the-run).
+
+## Model and reasoning effort
+
+An ACP agent runs on its own default model until you choose one. Fabro selects a model and a reasoning effort on the agent's session before the first turn, from the same places an API stage reads them:
+
+| Where | `model` | `reasoning_effort` |
+|---|---|---|
+| The node's own attribute | Yes | Yes |
+| A [model stylesheet](/workflows/stylesheets) rule | Yes | Yes |
+| The graph's `default_model` | Yes | |
+| The agent's defaults: `[run.agent.acp] model` and `reasoning_effort`, or the [catalog agent's](#manage-agents-in-the-web-ui) | Yes | Yes |
+
+The highest row that names a value wins. The agent's defaults apply only to stages that run on that agent, not to a node or graph that names its own `acp.command`.
+
+```toml title="settings.toml"
+[run.agent.acp]
+command = "claude-agent-acp"
+model = "opus"
+reasoning_effort = "high"
+```
+
+```dot
+review [prompt="Review the diff.", backend="acp", model="sonnet", reasoning_effort="low"]
+```
+
+Values are the agent's own, not Fabro's model catalog IDs: `opus` or `sonnet` for Claude, `Gemini 4 Neon` for Antigravity. Fabro matches a value against what the agent offers by value, then by name, ignoring case. [Detect models](#manage-agents-in-the-web-ui) lists them, and so does `fabro doctor`.
+
+When the agent does not offer a value:
+
+- A value the node sets itself, on a stage whose node, stylesheet or graph names `backend="acp"`, **fails the stage** before the first turn. The error lists what the agent offers.
+- Any other value (a stylesheet rule, the graph's `default_model`, the agent's default, or a node that is on ACP only because of the run's default backend) is a **warning**: the stage runs on the agent's own model, and the run records the warning.
+
+The run records the model and effort each stage ran on.
+
+These stay API-only and never reach an ACP stage: `[run.model]` (name, provider, controls and fallbacks), `fabro run --model` and `--provider`, and a node's `provider`, `speed` and `max_tokens`.
+
+An agent that predates ACP's session options and only lists models (Gemini CLI) takes a model but no reasoning effort.
+
+## Manage agents in the web UI
+
+**Settings → ACP agents** keeps a catalog of agents on the server. Each agent has an ID, the command that starts it, environment variables for its process, and a default model, reasoning effort and read-only mode. Environment variable values are stored on the server and never shown again.
+
+Run settings name a catalog agent by ID instead of a command. A `model` or `reasoning_effort` beside the ID overrides the agent's default:
+
+```toml title="workflow.toml"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+id = "claude"
+model = "sonnet"     # optional: overrides the catalog agent's default
+```
+
+`id`, `command` and `config` are three ways to name the agent; a table takes one. The catalog lives on the server, so `id` resolves for runs the server creates; `fabro exec` and local validation have no catalog and refuse it.
+
+**Default for runs**, at the top of the page, sets the backend and agent that runs use when the project and workflow name none. The stored choice overrides `[run.agent] backend` and the agent in `[run.agent.acp]` from the server's `settings.toml`; **Reset to settings file** removes it. Project and workflow settings still win.
+
+**Detect models**, on an agent's edit page, starts the agent in a short-lived sandbox created from the environment you pick and reads the models, reasoning efforts and session modes it offers. The model, effort and read-only mode fields then become pickers. Detection needs the agent installed in that environment's image, with its credential, as a run does. It can take as long as creating a sandbox takes. The efforts listed are those of the agent's starting model; another model may offer different ones.
 
 ## Tools
 
@@ -97,9 +155,10 @@ Ask Fabro is still **read-only on a best-effort basis**. Fabro answers the agent
 When `[run.agent] backend = "acp"`, `fabro doctor` adds an **ACP agent** section:
 
 - whether the agent's command is on this machine's `PATH` (sandbox images are not checked);
+- the models and reasoning efforts the agent offers, and whether the configured default `model` and `reasoning_effort` are among them;
 - what the agent says when started: its protocol version, whether it takes HTTP or SSE MCP, `session/load`, and its session modes, including whether `read_only_mode` is one of them;
 - which transport a stage's agent (with `fabro_tools`) and Ask Fabro's agent will get and why, from where the server listens (the running server's address, else `[server.listen]`) and `server.api.url`, with a caution for a loopback server reached from Docker; when the agent did not answer, what each answer would give;
-- `[run.model]` settings, `sandbox` MCP servers, and HTTP or SSE MCP servers the agent does not take, which ACP ignores.
+- `[run.model]` settings, `sandbox` MCP servers, and HTTP or SSE MCP servers the agent does not take, which ACP ignores. Set the model for ACP in `[run.agent.acp]` instead.
 
 Doctor reads the settings a run started in the current directory would get: the settings file below `.fabro/project.toml`.
 

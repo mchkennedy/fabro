@@ -1,0 +1,27 @@
+[package]
+name = "fabro-acp-agent-store"
+edition.workspace = true
+version.workspace = true
+publish = false
+license.workspace = true
+description = "Server-managed ACP agent catalog and default run agent durable storage for Fabro"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+fabro-db = { path = "../../foundation/fabro-db" }
+fabro-types = { path = "../../foundation/fabro-types" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "test-util"] }

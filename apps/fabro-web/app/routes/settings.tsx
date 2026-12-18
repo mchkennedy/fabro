@@ -4,6 +4,7 @@ import {
   CircleStackIcon,
   CodeBracketIcon,
   Cog6ToothIcon,
+  CommandLineIcon,
   CpuChipIcon,
   CubeTransparentIcon,
   KeyIcon,
@@ -79,6 +80,13 @@ export const navSections: NavSection[] = [
         icon: PuzzlePieceIcon,
         description: "Server-managed MCP servers you can enable by name in workflows.",
         match: (p) => p.startsWith("/settings/mcps"),
+      },
+      {
+        name: "ACP agents",
+        href: "/settings/acp-agents",
+        icon: CommandLineIcon,
+        description: "Coding agents that runs start inside the sandbox.",
+        match: (p) => p.startsWith("/settings/acp-agents"),
       },
       {
         name: "Variables",

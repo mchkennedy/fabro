@@ -39,6 +39,9 @@ pub enum Step {
     },
     /// Send the client a request for `method` and record its answer.
     Call(String),
+    /// Replace the session's config options with this list and tell the
+    /// client so (`config_option_update`).
+    ConfigUpdate(Value),
     /// Write a file, relative to the agent's working directory, without
     /// asking.
     Write(String),
@@ -144,6 +147,7 @@ impl Step {
                 json!({ "ask": { "id": id, "title": title, "kind": kind } })
             }
             Self::Call(method) => json!({ "call": method }),
+            Self::ConfigUpdate(options) => json!({ "config_update": options }),
             Self::Write(path) => json!({ "write": path }),
             Self::Sleep(seconds) => json!({ "sleep": seconds }),
             Self::WaitCancel => json!({ "wait_cancel": true }),
@@ -176,8 +180,20 @@ pub struct ScriptedAcpAgent {
     load_session:  bool,
     auth_required: Option<String>,
     modes:         Option<Value>,
+    config:        Vec<Value>,
+    efforts_by:    BTreeMap<String, Vec<String>>,
+    legacy_models: Option<Value>,
+    fail_set:      Vec<String>,
     mcp:           (bool, bool),
     env:           BTreeMap<String, String>,
+}
+
+/// A select option's values as the protocol spells them: `(value, name)`.
+fn option_values(values: &[(&str, &str)]) -> Vec<Value> {
+    values
+        .iter()
+        .map(|(value, name)| json!({ "value": value, "name": name }))
+        .collect()
 }
 
 impl Default for ScriptedAcpAgent {
@@ -200,6 +216,10 @@ impl ScriptedAcpAgent {
             load_session: false,
             auth_required: None,
             modes: None,
+            config: Vec::new(),
+            efforts_by: BTreeMap::new(),
+            legacy_models: None,
+            fail_set: Vec::new(),
             mcp: (false, false),
             env: BTreeMap::new(),
         }
@@ -268,6 +288,86 @@ impl ScriptedAcpAgent {
         self
     }
 
+    /// Offer these models, each `(value, name)`, as the config option
+    /// `model` (category `model`), `current` selected.
+    #[must_use]
+    pub fn models(self, models: &[(&str, &str)], current: &str) -> Self {
+        self.config_option(json!({
+            "id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": current, "options": option_values(models),
+        }))
+    }
+
+    /// Offer models in groups, each `(group label, [(value, name)])`, as the
+    /// config option `model`, `current` selected.
+    #[must_use]
+    pub fn grouped_models(self, groups: &[(&str, &[(&str, &str)])], current: &str) -> Self {
+        let groups: Vec<Value> = groups
+            .iter()
+            .map(|(label, models)| {
+                json!({
+                    "group": label.to_lowercase(), "name": label,
+                    "options": option_values(models),
+                })
+            })
+            .collect();
+        self.config_option(json!({
+            "id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": current, "options": groups,
+        }))
+    }
+
+    /// Offer these reasoning efforts as the config option `effort`
+    /// (category `thought_level`), `current` selected.
+    #[must_use]
+    pub fn efforts(self, efforts: &[&str], current: &str) -> Self {
+        let efforts: Vec<(&str, &str)> = efforts.iter().map(|effort| (*effort, *effort)).collect();
+        self.config_option(json!({
+            "id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+            "currentValue": current, "options": option_values(&efforts),
+        }))
+    }
+
+    /// Once `model` is selected, offer these reasoning efforts instead.
+    #[must_use]
+    pub fn efforts_for_model(mut self, model: &str, efforts: &[&str]) -> Self {
+        self.efforts_by.insert(
+            model.to_string(),
+            efforts.iter().map(ToString::to_string).collect(),
+        );
+        self
+    }
+
+    /// Offer this config option, as the protocol spells it.
+    #[must_use]
+    pub fn config_option(mut self, option: Value) -> Self {
+        self.config.push(option);
+        self
+    }
+
+    /// Offer these models, each `(id, name)`, the way agents did before
+    /// config options: `models` on the session, set with
+    /// `session/set_model`.
+    #[must_use]
+    pub fn legacy_models(mut self, models: &[(&str, &str)], current: &str) -> Self {
+        self.legacy_models = Some(json!({
+            "currentModelId": current,
+            "availableModels": models
+                .iter()
+                .map(|(id, name)| json!({ "modelId": id, "name": name, "description": format!("The {name} model") }))
+                .collect::<Vec<_>>(),
+        }));
+        self
+    }
+
+    /// Refuse to set the config option `id`, or, for `session/set_model`,
+    /// the older model call.
+    #[must_use]
+    pub fn fail_setting(mut self, id: &str) -> Self {
+        self.fail_set.push(id.to_string());
+        self
+    }
+
     /// Advertise MCP over HTTP and SSE.
     #[must_use]
     pub fn mcp_capabilities(mut self, http: bool, sse: bool) -> Self {
@@ -309,6 +409,10 @@ impl ScriptedAcpAgent {
             "auth_required": self.auth_required.is_some(),
             "auth_methods": auth_methods,
             "modes": self.modes,
+            "config_options": (!self.config.is_empty()).then_some(&self.config),
+            "efforts_by_model": self.efforts_by,
+            "legacy_models": self.legacy_models,
+            "fail_set": self.fail_set,
             "mcp": { "http": self.mcp.0, "sse": self.mcp.1 },
         })
     }
@@ -338,14 +442,14 @@ impl ScriptedAcpAgent {
     pub fn settings(&self) -> AcpAgentSettings {
         self.write_files();
         AcpAgentSettings {
-            config: Some(AcpStdioConfig {
+            config: Some(Box::new(AcpStdioConfig {
                 command: "python3".into(),
                 args:    vec![
                     self.dir.path().join("agent.py").display().to_string(),
                     self.dir.path().display().to_string(),
                 ],
                 env:     self.env.clone(),
-            }),
+            })),
             ..AcpAgentSettings::default()
         }
     }

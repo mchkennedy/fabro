@@ -1291,6 +1291,7 @@ id = "default"
         &run_manifest::manifest_run_defaults(Some(&manifest_run_defaults_from_toml(source))),
         &environment_store,
         &mcp_server_store,
+        HashMap::new(),
     );
 
     assert_eq!(system_sandbox_provider(&manifest_run_settings), "daytona");
@@ -1310,6 +1311,7 @@ id = "missing"
         &run_manifest::manifest_run_defaults(Some(&manifest_run_defaults_from_toml(source))),
         &environment_store,
         &mcp_server_store,
+        HashMap::new(),
     );
 
     assert_eq!(

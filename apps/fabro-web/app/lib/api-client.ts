@@ -5,6 +5,7 @@ import axios, {
   type RawAxiosRequestConfig,
 } from "axios";
 import {
+  ACPAgentsApi,
   AuthApi,
   AutomationsApi,
   Configuration,
@@ -97,6 +98,11 @@ export const humanInTheLoopApi = new HumanInTheLoopApi(
   generatedAxios,
 );
 export const insightsApi = new InsightsApi(
+  generatedApiConfiguration,
+  "",
+  generatedAxios,
+);
+export const acpAgentsApi = new ACPAgentsApi(
   generatedApiConfiguration,
   "",
   generatedAxios,

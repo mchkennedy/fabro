@@ -2291,3 +2291,181 @@ fn run_settings_with_a_project_layer_the_project_above_the_settings_file() {
     .expect("the settings file alone resolves");
     assert_eq!(run.agent.acp.and_then(|acp| acp.fabro_mcp), None);
 }
+
+mod acp_agent_catalog {
+    use std::collections::{BTreeMap, HashMap};
+
+    use fabro_types::settings::run::{AcpAgentCatalogEntry, AcpStdioConfig, HookType};
+
+    use crate::layers::Combine;
+    use crate::tests::seeded_environment_catalog;
+    use crate::{ResolveError, RunLayer, SettingsLayer, WorkflowSettingsBuilder};
+
+    fn catalog() -> HashMap<String, AcpAgentCatalogEntry> {
+        HashMap::from([("claude".to_string(), AcpAgentCatalogEntry {
+            config:           AcpStdioConfig {
+                command: "claude-agent-acp".to_string(),
+                args:    vec!["--stdio".to_string()],
+                env:     BTreeMap::from([("KEY".to_string(), "value".to_string())]),
+            },
+            model:            Some("opus".to_string()),
+            reasoning_effort: Some("high".to_string()),
+            read_only_mode:   Some("plan".to_string()),
+        })])
+    }
+
+    fn builder() -> WorkflowSettingsBuilder {
+        WorkflowSettingsBuilder::new()
+            .server_manifest_defaults(RunLayer::default(), seeded_environment_catalog())
+    }
+
+    fn invalid_paths(errors: &crate::ResolveErrors) -> Vec<(String, String)> {
+        errors
+            .iter()
+            .filter_map(|error| match error {
+                ResolveError::Invalid { path, reason } => Some((path.clone(), reason.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_id_becomes_the_catalog_agents_launch_and_defaults() {
+        let settings = builder()
+            .server_acp_agent_catalog(catalog())
+            .workflow_toml(
+                "_version = 1\n[run.agent]\nbackend = \"acp\"\n[run.agent.acp]\nid = \"claude\"\n",
+            )
+            .expect("settings parse")
+            .build()
+            .expect("settings resolve");
+        let acp = settings.run.agent.acp.expect("acp");
+        assert_eq!(acp.id, None, "no id survives resolution");
+        assert_eq!(acp.command, None);
+        let config = acp.config.expect("the catalog launch");
+        assert_eq!(config.command, "claude-agent-acp");
+        assert_eq!(config.args, ["--stdio"]);
+        assert_eq!(config.env["KEY"], "value");
+        assert_eq!(acp.model.as_deref(), Some("opus"));
+        assert_eq!(acp.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(acp.read_only_mode.as_deref(), Some("plan"));
+    }
+
+    #[test]
+    fn values_written_beside_the_id_override_the_catalog_defaults() {
+        let settings = builder()
+            .server_acp_agent_catalog(catalog())
+            .workflow_toml(
+                "_version = 1\n[run.agent.acp]\nid = \"claude\"\nmodel = \"sonnet\"\n\
+                 read_only_mode = \"ask\"\n",
+            )
+            .expect("settings parse")
+            .build()
+            .expect("settings resolve");
+        let acp = settings.run.agent.acp.expect("acp");
+        assert_eq!(acp.model.as_deref(), Some("sonnet"));
+        assert_eq!(acp.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(acp.read_only_mode.as_deref(), Some("ask"));
+    }
+
+    #[test]
+    fn an_unknown_id_or_no_catalog_is_a_resolve_error_at_the_id() {
+        for with_catalog in [true, false] {
+            let builder = if with_catalog {
+                builder().server_acp_agent_catalog(catalog())
+            } else {
+                builder()
+            };
+            let errors = builder
+                .workflow_toml("_version = 1\n[run.agent.acp]\nid = \"gemini\"\n")
+                .expect("settings parse")
+                .build()
+                .expect_err("an unknown id does not resolve");
+            assert_eq!(invalid_paths(&errors), [(
+                "run.agent.acp.id".to_string(),
+                "unknown ACP agent: gemini".to_string()
+            )]);
+        }
+    }
+
+    #[test]
+    fn exactly_one_of_command_config_and_id_names_the_agent() {
+        for source in [
+            "[run.agent.acp]\nid = \"claude\"\ncommand = \"agent\"\n",
+            "[run.agent.acp]\nid = \"claude\"\nconfig = { command = \"agent\" }\n",
+            "[run.agent.acp]\nid = \" \"\n",
+        ] {
+            let errors = builder()
+                .server_acp_agent_catalog(catalog())
+                .workflow_toml(&format!("_version = 1\n{source}"))
+                .expect("settings parse")
+                .build()
+                .expect_err("more than one agent does not resolve");
+            assert!(
+                invalid_paths(&errors)
+                    .iter()
+                    .any(|(path, _)| path == "run.agent.acp"),
+                "{source}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hooks_id_resolves_against_the_catalog_too() {
+        let source = "_version = 1\n[[run.hooks]]\nevent = \"stage_start\"\nprompt = \"ok?\"\n\
+                      backend = \"acp\"\nacp = { id = \"claude\", reasoning_effort = \"low\" }\n";
+        let settings = builder()
+            .server_acp_agent_catalog(catalog())
+            .workflow_toml(source)
+            .expect("settings parse")
+            .build()
+            .expect("settings resolve");
+        let Some(HookType::Prompt { acp: Some(acp), .. }) = &settings.run.hooks[0].hook_type else {
+            panic!("a prompt hook with an agent");
+        };
+        assert_eq!(acp.id, None);
+        assert_eq!(
+            acp.config.as_ref().map(|config| config.command.as_str()),
+            Some("claude-agent-acp")
+        );
+        assert_eq!(acp.model.as_deref(), Some("opus"));
+        assert_eq!(acp.reasoning_effort.as_deref(), Some("low"));
+
+        let errors = builder()
+            .workflow_toml(source)
+            .expect("settings parse")
+            .build()
+            .expect_err("no catalog");
+        assert_eq!(invalid_paths(&errors)[0].0, "run.hooks[0].acp.id");
+    }
+
+    #[test]
+    fn layers_merge_the_id_as_the_agent_and_the_defaults_with_their_agent() {
+        let merge = |higher: &str, lower: &str| {
+            let higher: SettingsLayer = format!("_version = 1\n{higher}").parse().expect("higher");
+            let lower: SettingsLayer = format!("_version = 1\n{lower}").parse().expect("lower");
+            Combine::combine(higher, lower)
+                .run
+                .and_then(|run| run.agent)
+                .and_then(|agent| agent.acp)
+                .expect("an acp table")
+        };
+        // A layer that names no agent sets the defaults of the agent below.
+        let acp = merge(
+            "[run.agent.acp]\nmodel = \"sonnet\"\n",
+            "[run.agent.acp]\nid = \"claude\"\nmodel = \"opus\"\nreasoning_effort = \"high\"\n",
+        );
+        assert_eq!(acp.id.as_deref(), Some("claude"));
+        assert_eq!(acp.model.as_deref(), Some("sonnet"));
+        assert_eq!(acp.reasoning_effort.as_deref(), Some("high"));
+        // A layer that names an agent leaves the lower agent's defaults behind.
+        let acp = merge(
+            "[run.agent.acp]\ncommand = \"other\"\n",
+            "[run.agent.acp]\nid = \"claude\"\nmodel = \"opus\"\nfabro_mcp = \"off\"\n",
+        );
+        assert_eq!(acp.id, None);
+        assert_eq!(acp.command.as_deref(), Some("other"));
+        assert_eq!(acp.model, None);
+        assert!(acp.fabro_mcp.is_some(), "fabro_mcp still merges by field");
+    }
+}

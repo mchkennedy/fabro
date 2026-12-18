@@ -23,7 +23,9 @@ use fabro_static::EnvVars;
 use fabro_types::diagnostic::{Diagnostic, Severity};
 use fabro_types::settings::cli::OutputVerbosity;
 use fabro_types::settings::interp::InterpString;
-use fabro_types::settings::run::{McpServerSettings, RunGoal, RunMode, RunNamespace};
+use fabro_types::settings::run::{
+    AcpAgentCatalogEntry, McpServerSettings, RunGoal, RunMode, RunNamespace,
+};
 use fabro_types::{
     BundledProvider, ManifestPath, RunGraph, RunId, SandboxProviderKind, ServerSettings,
     WorkflowSettings,
@@ -75,6 +77,7 @@ pub(crate) fn prepare_manifest_with_environment_defaults(
     manifest_run_defaults: &RunLayer,
     manifest_environment_defaults: &MergeMap<EnvironmentLayer>,
     manifest_mcp_server_catalog: &HashMap<String, McpServerSettings>,
+    manifest_acp_agent_catalog: &HashMap<String, AcpAgentCatalogEntry>,
     manifest: &types::RunManifest,
 ) -> Result<PreparedManifest> {
     if manifest.version != 1 {
@@ -102,7 +105,8 @@ pub(crate) fn prepare_manifest_with_environment_defaults(
             manifest_run_defaults.clone(),
             manifest_environment_defaults.clone(),
         )
-        .server_mcp_catalog(manifest_mcp_server_catalog.clone());
+        .server_mcp_catalog(manifest_mcp_server_catalog.clone())
+        .server_acp_agent_catalog(manifest_acp_agent_catalog.clone());
     if let Some(run) = args_overrides.run {
         workflow_settings_builder = workflow_settings_builder.run_overrides(run);
     }
@@ -1684,6 +1688,7 @@ mod tests {
             manifest_run_defaults,
             &environment_defaults_fixture(),
             &HashMap::new(),
+            &HashMap::new(),
             manifest,
         )
     }
@@ -1810,6 +1815,7 @@ enabled = {clone_enabled}
         let prepared = super::prepare_manifest_with_environment_defaults(
             &manifest_run_defaults(Some(&default_settings_fixture())),
             &environment_defaults,
+            &HashMap::new(),
             &HashMap::new(),
             &manifest,
         )

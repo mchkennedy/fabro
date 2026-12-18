@@ -44,14 +44,11 @@ fn request(
         Launch::default(),
         &runtime,
     );
-    assert_eq!(
-        graphs.graph.policy.stall_timeout,
-        if budget == "0s" {
-            None
-        } else {
-            Some(Duration::from_secs(1))
-        }
-    );
+    assert_eq!(graphs.graph.policy.stall_timeout, match budget {
+        "0s" => None,
+        "2s" => Some(Duration::from_secs(2)),
+        _ => Some(Duration::from_secs(1)),
+    });
     run_request(
         "stall",
         root,
@@ -316,6 +313,9 @@ async fn pending_question_parks_the_clock_and_answer_gets_a_full_budget() {
     assert_no_tasks().await;
 }
 
+// The stream lasts three seconds. Petri records a streaming block at least
+// once a second, so the budget must be longer than that and shorter than the
+// stream for the refresh to be what keeps the run alive.
 #[tokio::test]
 async fn streaming_model_activity_in_child_branches_refreshes_the_budget() {
     case(r#"
@@ -324,7 +324,7 @@ async fn streaming_model_activity_in_child_branches_refreshes_the_budget() {
         b [shape=box, prompt="Reply briefly", model="test/model", timeout="10s", project_memory=false]
         join [shape=tripleoctagon]
         start -> fan; fan -> a; fan -> b; a -> join; b -> join; join -> exit
-    "#, "1s", RuntimeSpec { model_client: Some(slow_stream::client()), ..RuntimeSpec::default() }, RunStatus::Success).await;
+    "#, "2s", RuntimeSpec { model_client: Some(slow_stream::client()), ..RuntimeSpec::default() }, RunStatus::Success).await;
 }
 
 #[tokio::test]

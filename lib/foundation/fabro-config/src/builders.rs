@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
-use fabro_types::settings::run::McpServerSettings;
+use fabro_types::settings::run::{AcpAgentCatalogEntry, McpServerSettings};
 use fabro_types::settings::server::ServerListenSettings;
 use fabro_types::settings::{RunNamespace, WorkflowNamespace};
 use fabro_types::{ServerSettings, UserSettings, WorkflowSettings};
@@ -245,6 +245,7 @@ impl RunSettingsBuilder {
             &layer.run.clone().unwrap_or_default(),
             &layer.environments,
             &HashMap::new(),
+            &HashMap::new(),
             &mut errors,
         );
         finish_result(run, "failed to resolve run settings", errors)
@@ -357,6 +358,7 @@ pub struct WorkflowSettingsBuilder {
     user:               SettingsLayer,
     server:             SettingsLayer,
     mcp_server_catalog: HashMap<String, McpServerSettings>,
+    acp_agent_catalog:  HashMap<String, AcpAgentCatalogEntry>,
 }
 
 impl WorkflowSettingsBuilder {
@@ -475,6 +477,17 @@ impl WorkflowSettingsBuilder {
         self
     }
 
+    /// The server's ACP agent catalog, which `[run.agent.acp] id` (and a
+    /// hook's `acp.id`) resolves against. Without it every `id` is unknown.
+    #[must_use]
+    pub fn server_acp_agent_catalog(
+        mut self,
+        catalog: HashMap<String, AcpAgentCatalogEntry>,
+    ) -> Self {
+        self.acp_agent_catalog = catalog;
+        self
+    }
+
     #[must_use]
     pub fn run_overrides(self, run: RunLayer) -> Self {
         self.args_layer(SettingsLayer {
@@ -513,19 +526,21 @@ impl WorkflowSettingsBuilder {
 
     pub fn build(self) -> std::result::Result<WorkflowSettings, ResolveErrors> {
         let mcp_server_catalog = self.mcp_server_catalog.clone();
+        let acp_agent_catalog = self.acp_agent_catalog.clone();
         let layer = self.build_layer();
-        Self::from_layer_with_mcp_server_catalog(&layer, &mcp_server_catalog)
+        Self::from_layer_with_catalogs(&layer, &mcp_server_catalog, &acp_agent_catalog)
     }
 
     pub(crate) fn from_layer(
         layer: &SettingsLayer,
     ) -> std::result::Result<WorkflowSettings, ResolveErrors> {
-        Self::from_layer_with_mcp_server_catalog(layer, &HashMap::new())
+        Self::from_layer_with_catalogs(layer, &HashMap::new(), &HashMap::new())
     }
 
-    fn from_layer_with_mcp_server_catalog(
+    fn from_layer_with_catalogs(
         layer: &SettingsLayer,
         mcp_server_catalog: &HashMap<String, McpServerSettings>,
+        acp_agent_catalog: &HashMap<String, AcpAgentCatalogEntry>,
     ) -> std::result::Result<WorkflowSettings, ResolveErrors> {
         let layer = layer.clone().combine(DEFAULTS_LAYER.clone());
         let mut errors = Vec::new();
@@ -535,6 +550,7 @@ impl WorkflowSettingsBuilder {
             &layer.run.clone().unwrap_or_default(),
             &layer.environments,
             mcp_server_catalog,
+            acp_agent_catalog,
             &mut errors,
         );
         finish_dense_result(

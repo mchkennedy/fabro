@@ -753,6 +753,9 @@ async fn runtime_spec(
         sandbox: SandboxProviderConfig::from_lookup(daytona, crate::process_env_var),
         settings_toml: None,
         mcp_catalog_toml: None,
+        // The run executes the graphs admitted at create, where the server
+        // resolved every catalog agent: nothing lowers here.
+        acp_agent_catalog_toml: None,
         model_client,
         dry_run: run_state.spec.settings.run.execution.mode == RunMode::DryRun,
         fabro_home,

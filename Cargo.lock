@@ -2011,6 +2011,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabro-acp-agent-store"
+version = "0.449.0-nightly.0"
+dependencies = [
+ "chrono",
+ "fabro-db",
+ "fabro-types",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "fabro-api"
 version = "0.449.0-nightly.0"
 dependencies = [
@@ -2677,6 +2692,7 @@ dependencies = [
  "cookie",
  "croner",
  "fabro-acp",
+ "fabro-acp-agent-store",
  "fabro-api",
  "fabro-auth",
  "fabro-automation",
@@ -3858,7 +3874,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -5180,7 +5196,7 @@ dependencies = [
 [[package]]
 name = "pebble-cli-core"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble?branch=main#51fb29e19953b4b48e7b5a42293521e0ebb7c19f"
+source = "git+https://github.com/lithoscomputer/pebble?branch=main#03a33a2b3d1c5aaa10b553e71f95af0c131f36e1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5251,7 +5267,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "petri-attractor-steps"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "globset",
@@ -5282,7 +5298,7 @@ dependencies = [
 [[package]]
 name = "petri-driver"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -5302,7 +5318,7 @@ dependencies = [
 [[package]]
 name = "petri-engine"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "petri-ir",
  "serde",
@@ -5314,7 +5330,7 @@ dependencies = [
 [[package]]
 name = "petri-execution"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5338,7 +5354,7 @@ dependencies = [
 [[package]]
 name = "petri-executor"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "libc",
@@ -5353,7 +5369,7 @@ dependencies = [
 [[package]]
 name = "petri-executor-sandbox"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "petri-executor",
@@ -5375,7 +5391,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "marked-yaml",
  "petri-ir",
@@ -5389,7 +5405,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-attractor"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "minijinja",
  "petri-frontend",
@@ -5406,7 +5422,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-fabro"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "petri-frontend",
  "petri-frontend-attractor",
@@ -5422,7 +5438,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-native"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "petri-frontend",
  "petri-ir",
@@ -5433,7 +5449,7 @@ dependencies = [
 [[package]]
 name = "petri-ir"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "regex",
  "serde",
@@ -5446,7 +5462,7 @@ dependencies = [
 [[package]]
 name = "petri-runtime"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5467,7 +5483,7 @@ dependencies = [
 [[package]]
 name = "petri-steps"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "petri-executor",
@@ -5483,7 +5499,7 @@ dependencies = [
 [[package]]
 name = "petri-store"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -5498,7 +5514,7 @@ dependencies = [
 [[package]]
 name = "petri-testkit"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#e24b77fa7dc31c5f13c6d1f8457c6d08ba309f2d"
+source = "git+https://github.com/mchkennedy/petri.git?branch=acp-everywhere#d9e3f968c64421bbc9919edc4e675c14a08c267d"
 dependencies = [
  "async-trait",
  "petri-driver",

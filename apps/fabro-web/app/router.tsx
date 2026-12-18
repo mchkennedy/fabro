@@ -45,6 +45,9 @@ import * as SettingsSandboxes from "./routes/settings-sandboxes";
 import * as SettingsEnvironments from "./routes/settings-environments";
 import * as SettingsEnvironmentsNew from "./routes/settings-environments-new";
 import * as SettingsEnvironmentsEdit from "./routes/settings-environments-edit";
+import * as SettingsAcpAgents from "./routes/settings-acp-agents";
+import * as SettingsAcpAgentsNew from "./routes/settings-acp-agents-new";
+import * as SettingsAcpAgentsEdit from "./routes/settings-acp-agents-edit";
 import * as SettingsMcps from "./routes/settings-mcps";
 import * as SettingsMcpsNew from "./routes/settings-mcps-new";
 import * as SettingsMcpsEdit from "./routes/settings-mcps-edit";
@@ -170,6 +173,9 @@ export const routes: RouteObject[] = [
               route("mcps", SettingsMcps),
               route("mcps/new", SettingsMcpsNew),
               route("mcps/:id/edit", SettingsMcpsEdit),
+              route("acp-agents", SettingsAcpAgents),
+              route("acp-agents/new", SettingsAcpAgentsNew),
+              route("acp-agents/:id/edit", SettingsAcpAgentsEdit),
               route("variables", SettingsVariables),
               route("variables/new", SettingsVariablesNew),
               route("variables/:name/edit", SettingsVariablesEdit),

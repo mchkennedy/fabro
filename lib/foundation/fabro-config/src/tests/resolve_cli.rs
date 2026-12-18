@@ -204,11 +204,25 @@ fn cli_exec_agent_backend_and_acp_resolve_and_are_validated() {
             .and_then(|acp| acp.command.as_deref()),
         Some("agent --acp")
     );
+    let acp = UserSettingsBuilder::from_toml(
+        "_version = 1\n[cli.exec.agent.acp]\ncommand = \"a\"\nmodel = \"opus\"\nreasoning_effort = \"high\"\n",
+    )
+    .expect("the agent's defaults resolve")
+    .cli
+    .exec
+    .agent
+    .acp
+    .expect("acp");
+    assert_eq!(acp.model.as_deref(), Some("opus"));
+    assert_eq!(acp.reasoning_effort.as_deref(), Some("high"));
 
     for source in [
         "[cli.exec.agent.acp]\ncommand = \"'unbalanced\"\n",
         "[cli.exec.agent.acp]\ncommand = \"a\"\nread_only_mode = \"plan\"\n",
         "[cli.exec.agent.acp]\ncommand = \"a\"\nfabro_mcp = \"http\"\n",
+        // `fabro exec` has no server catalog: an id is an unknown agent.
+        "[cli.exec.agent.acp]\nid = \"claude\"\n",
+        "[cli.exec.agent.acp]\ncommand = \"a\"\nmodel = \" \"\n",
     ] {
         assert!(
             UserSettingsBuilder::from_toml(&format!("_version = 1\n{source}")).is_err(),

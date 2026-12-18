@@ -658,6 +658,7 @@ pub(crate) async fn create_run_from_intent(
         server_run_defaults: state.manifest_run_defaults().as_ref().clone(),
         server_environment_defaults: state.environment_store().catalog_layer().as_ref().clone(),
         server_mcp_catalog: state.mcp_server_store().catalog_settings(),
+        server_acp_agent_catalog: state.acp_agent_store().catalog_settings(),
         workflow_layer: lowered.workflow_layer,
         run_overrides: Some(run_overrides),
         input_overrides,
@@ -1211,10 +1212,12 @@ async fn run_preflight(
     let manifest_run_defaults = state.manifest_run_defaults();
     let manifest_environment_defaults = state.environment_store().catalog_layer();
     let manifest_mcp_server_catalog = state.mcp_server_store().catalog_settings();
+    let manifest_acp_agent_catalog = state.acp_agent_store().catalog_settings();
     let mut prepared = match run_manifest::prepare_manifest_with_environment_defaults(
         manifest_run_defaults.as_ref(),
         manifest_environment_defaults.as_ref(),
         &manifest_mcp_server_catalog,
+        &manifest_acp_agent_catalog,
         &req,
     ) {
         Ok(prepared) => prepared,
@@ -1264,10 +1267,12 @@ async fn validate_run_manifest(
     let manifest_run_defaults = state.manifest_run_defaults();
     let manifest_environment_defaults = state.environment_store().catalog_layer();
     let manifest_mcp_server_catalog = state.mcp_server_store().catalog_settings();
+    let manifest_acp_agent_catalog = state.acp_agent_store().catalog_settings();
     let mut prepared = match run_manifest::prepare_manifest_with_environment_defaults(
         manifest_run_defaults.as_ref(),
         manifest_environment_defaults.as_ref(),
         &manifest_mcp_server_catalog,
+        &manifest_acp_agent_catalog,
         &req,
     ) {
         Ok(prepared) => prepared,
