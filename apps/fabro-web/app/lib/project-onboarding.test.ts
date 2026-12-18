@@ -4,6 +4,7 @@ import {
   initialOnboardingState,
   nextOnboardingStep,
   onboardingReducer,
+  onboardingStore,
   parseOnboardingState,
   previousOnboardingStep,
   resolveOnboardingStep,
@@ -89,5 +90,17 @@ describe("project onboarding state", () => {
     expect(
       parseOnboardingState(JSON.stringify({ completed: ["repository", "bogus"] })).completed,
     ).toEqual(["repository"]);
+  });
+
+  test("deleting the wizard's project drops its state; another project's does not", () => {
+    const state = apply(
+      { type: "select_repository", repository },
+      { type: "project_created", id: "web-app" },
+    );
+    onboardingStore.write(state);
+    onboardingStore.forgetProject("other");
+    expect(onboardingStore.read()).toEqual(state);
+    onboardingStore.forgetProject("web-app");
+    expect(onboardingStore.read()).toEqual(initialOnboardingState());
   });
 });

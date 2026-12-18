@@ -205,6 +205,13 @@ export const onboardingStore = {
     }
     for (const listener of listeners) listener();
   },
+  /**
+   * Drops the wizard state when it belongs to `projectId`: a deleted project
+   * must not leave the wizard resuming on it.
+   */
+  forgetProject(projectId: string): void {
+    if (onboardingStore.read().projectId === projectId) onboardingStore.clear();
+  },
   clear(): void {
     try {
       storage()?.removeItem(STORAGE_KEY);

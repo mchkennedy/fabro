@@ -22,6 +22,7 @@ import {
   SECONDARY_BUTTON_CLASS,
 } from "../components/ui";
 import { ApiError, apiData, projectsApi } from "../lib/api-client";
+import { onboardingStore } from "../lib/project-onboarding";
 import { replaceRequest } from "../lib/project-settings";
 import {
   useEnvironments,
@@ -188,6 +189,7 @@ function DangerZone({ project }: { project: Project }) {
     setDeleting(true);
     try {
       await apiData(() => projectsApi.deleteProject(project.id, `"${project.revision}"`));
+      onboardingStore.forgetProject(project.id);
       void mutate(queryKeys.projects.list());
       toast.push({ message: `Project “${project.name}” deleted.` });
       navigate("/projects");
