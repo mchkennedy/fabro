@@ -11,7 +11,7 @@ import {
 import { Link } from "react-router";
 
 import { EditableRunTitle } from "../../components/editable-run-title";
-import { GitPullRequestIcon } from "../../components/icons";
+import { PullRequestControl } from "../../components/pull-request-control";
 import { SizeChip } from "../../components/size-chip";
 import {
   HoverCard,
@@ -23,7 +23,6 @@ import {
   Tooltip,
 } from "../../components/ui";
 import type {
-  PullRequestDetails,
   RepositoryRef,
   RunLifecycle,
   RunTiming,
@@ -36,6 +35,7 @@ import {
   formatRelativeTime,
 } from "../../lib/format";
 import { classNames } from "../../lib/class-names";
+import { pullRequestStatus } from "../../lib/pull-request-status";
 import { useRunPullRequest } from "../../lib/queries";
 import { sandboxRuntime } from "../../lib/run-sandbox-lifecycle";
 import { ActionsMenu, type ActionsMenuProps } from "./actions";
@@ -187,17 +187,12 @@ export function RunDetailHeader({
         </div>
 
         {run.pullRequestUrl && run.number != null && (
-          <HoverCard content={<PullRequestPopover runId={runId} />}>
-            <a
-              href={run.pullRequestUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={SECONDARY_BUTTON_CLASS}
-            >
-              <GitPullRequestIcon className="size-4 text-mint" />
-              <span className="font-mono">#{run.number}</span>
-            </a>
-          </HoverCard>
+          <PullRequestControl
+            runId={runId}
+            number={run.number}
+            url={run.pullRequestUrl}
+            hoverContent={<PullRequestPopover runId={runId} />}
+          />
         )}
 
         {actions.approval.visible && (
@@ -351,15 +346,6 @@ function DurationPopover({
   );
 }
 
-function prStateBadge(details: PullRequestDetails): { label: string; className: string } {
-  if (details.merged) return { label: "Merged", className: "bg-mint/15 text-mint" };
-  if (details.draft) return { label: "Draft", className: "bg-overlay-strong text-fg-3" };
-  if (details.state === "closed") {
-    return { label: "Closed", className: "bg-coral/15 text-coral" };
-  }
-  return { label: "Open", className: "bg-teal-500/15 text-teal-300" };
-}
-
 /** Fetches live PR details on hover — mounted only while the card is open. */
 function PullRequestPopover({ runId }: { runId: string }) {
   const prQuery = useRunPullRequest(runId);
@@ -373,15 +359,15 @@ function PullRequestPopover({ runId }: { runId: string }) {
   } else if (!details) {
     body = <div className="text-fg-3">Live details unavailable.</div>;
   } else {
-    const badge = prStateBadge(details);
+    const status = pullRequestStatus(details);
     body = (
       <div className="space-y-2">
         <div className="break-words text-fg">{details.title}</div>
         <div className="flex items-center gap-2">
           <span
-            className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${badge.className}`}
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${status.badge}`}
           >
-            {badge.label}
+            {status.label}
           </span>
           <span className="flex min-w-0 items-center gap-1 font-mono text-fg-3">
             <span className="truncate">{details.head_branch}</span>
@@ -389,6 +375,7 @@ function PullRequestPopover({ runId }: { runId: string }) {
             <span className="truncate">{details.base_branch}</span>
           </span>
         </div>
+        {status.hint ? <div className="text-fg-3">{status.hint}</div> : null}
       </div>
     );
   }

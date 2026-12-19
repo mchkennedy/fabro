@@ -330,6 +330,7 @@ function PrCard({
           <PullRequestChip
             number={pr.number}
             url={pr.pullRequestUrl}
+            runId={pr.id}
             className={`ml-auto inline-flex items-center gap-1 font-mono text-xs ${iconColor}`}
             iconClassName="size-3.5 shrink-0"
           />

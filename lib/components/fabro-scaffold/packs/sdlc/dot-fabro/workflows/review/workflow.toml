@@ -12,8 +12,8 @@ gate_pre_pr = "on"
 # carries its own.
 [run.pull_request]
 enabled = <@ pr_enabled @>
-draft = true
-# auto_merge = true
+draft = <@ pr_draft @>
+auto_merge = <@ pr_auto_merge @>
 <% if exclude_globs %>
 [run.checkpoint]
 exclude_globs = [<% for glob in exclude_globs %>"<@ glob @>"<% if not loop.last %>, <% endif %><% endfor %>]

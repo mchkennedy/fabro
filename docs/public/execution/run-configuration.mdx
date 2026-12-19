@@ -624,7 +624,7 @@ merge_strategy = "squash"
 |---|---|
 | `enabled` | When `true`, Fabro creates a PR from the agent's working branch after a successful run. Default: `false`. |
 | `draft` | When `true`, the PR is created as a draft pull request. Default: `true`. |
-| `auto_merge` | When `true`, enables GitHub auto-merge on the created PR. Implies `draft = false` since GitHub doesn't allow auto-merge on draft PRs. The repository must have auto-merge enabled in GitHub settings. Default: `false`. |
+| `auto_merge` | When `true`, the PR is merged without a person. Fabro opens it ready for review (`draft` is ignored) and enables GitHub auto-merge, so GitHub merges it once the required checks and reviews pass. When GitHub refuses auto-merge (the repository has it turned off, or requires nothing to wait for), Fabro merges the PR directly; if that also fails, the PR is left open and ready, and the run page flags it. Default: `false`. |
 | `merge_strategy` | Merge method when `auto_merge` is enabled: `squash` (default), `merge`, or `rebase`. |
 
 ### `[[run.hooks]]`

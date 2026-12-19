@@ -139,6 +139,7 @@ fn pull_request_response_json_matches_openapi_shape() {
                 "merged": true,
                 "merged_at": "2026-04-23T15:45:00Z",
                 "mergeable": false,
+                "auto_merge": false,
                 "additions": 234,
                 "deletions": 67,
                 "changed_files": 5,

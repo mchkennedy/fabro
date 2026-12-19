@@ -851,10 +851,13 @@ fn resolve_pull_request(pull_request: Option<&RunPullRequestLayer>) -> Option<Pu
         return None;
     }
 
+    // GitHub merges no draft, so asking for auto-merge asks for a pull
+    // request that is ready.
+    let auto_merge = pull_request.auto_merge.unwrap_or(false);
     Some(PullRequestSettings {
-        enabled:        true,
-        draft:          pull_request.draft.unwrap_or(true),
-        auto_merge:     pull_request.auto_merge.unwrap_or(false),
+        enabled: true,
+        draft: !auto_merge && pull_request.draft.unwrap_or(true),
+        auto_merge,
         merge_strategy: pull_request.merge_strategy.unwrap_or(MergeStrategy::Squash),
     })
 }

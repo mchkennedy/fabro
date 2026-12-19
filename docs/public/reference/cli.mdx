@@ -564,6 +564,7 @@ fabro init [OPTIONS] [PATH]
 | `--dry-run` | Show what would be written without writing it |
 | `--force` | Overwrite files that already exist |
 | `--gates <gates>` | Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate |
+| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
 | `--pack <pack>` | Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests and review. Asked interactively when omitted in a terminal; otherwise `minimal` |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
 | `--stack <stack>` | Use this stack's usual commands instead of detecting them: rust, node, python, go or generic |
@@ -1081,6 +1082,7 @@ fabro repo init [OPTIONS] [PATH]
 | `--dry-run` | Show what would be written without writing it |
 | `--force` | Overwrite files that already exist |
 | `--gates <gates>` | Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate |
+| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
 | `--pack <pack>` | Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests and review. Asked interactively when omitted in a terminal; otherwise `minimal` |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
 | `--stack <stack>` | Use this stack's usual commands instead of detecting them: rust, node, python, go or generic |

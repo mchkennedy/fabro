@@ -3033,6 +3033,58 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/runs/{id}/pull_request/ready:
+    post:
+      operationId: markRunPullRequestReady
+      tags: [Runs]
+      summary: Mark Run Pull Request Ready
+      description: Marks the stored draft pull request for a run ready for review on GitHub.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      responses:
+        "200":
+          description: Pull request marked ready for review
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MarkRunPullRequestReadyResponse"
+        "400":
+          description: Marking ready does not apply to this run
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Run or stored pull request record not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub rejected the request
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub integration is unavailable on the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/runs/{id}/events:
     get:
       operationId: listRunEvents
@@ -16055,6 +16107,10 @@ components:
         mergeable:
           type: ["boolean", "null"]
           example: true
+        auto_merge:
+          description: GitHub will merge the pull request itself once it may.
+          type: boolean
+          default: false
         additions:
           type: integer
           example: 234
@@ -16205,6 +16261,21 @@ components:
           example: https://github.com/fabro-sh/fabro/pull/123
         method:
           $ref: "#/components/schemas/MergeMethod"
+
+    MarkRunPullRequestReadyResponse:
+      description: Response body for marking a run pull request ready for review.
+      type: object
+      required:
+        - number
+        - html_url
+      properties:
+        number:
+          type: integer
+          example: 123
+        html_url:
+          type: string
+          format: uri
+          example: https://github.com/fabro-sh/fabro/pull/123
 
     CloseRunPullRequestResponse:
       description: Response body for closing a run pull request.
@@ -19677,6 +19748,12 @@ components:
         pre_pr:
           $ref: "#/components/schemas/ProjectGatePolicy"
 
+    ProjectPullRequests:
+      type: string
+      description: "How each workflow leaves the pull request it opens. `auto_merge`: ready for review and merged once GitHub allows it. `ready`: ready for review, for someone to merge. `draft`: a draft."
+      enum: [auto_merge, ready, draft]
+      default: auto_merge
+
     ProjectPack:
       type: string
       description: "`sdlc` is the delivery workflows; `minimal` is one hello workflow."
@@ -19906,6 +19983,8 @@ components:
             - type: "null"
         gates:
           $ref: "#/components/schemas/ProjectGates"
+        pull_requests:
+          $ref: "#/components/schemas/ProjectPullRequests"
         command_overrides:
           type: array
           default: []
@@ -20015,6 +20094,8 @@ components:
             - type: "null"
         gates:
           $ref: "#/components/schemas/ProjectGates"
+        pull_requests:
+          $ref: "#/components/schemas/ProjectPullRequests"
         command_overrides:
           type: array
           default: []

@@ -246,6 +246,7 @@ mod tests {
             pack: Pack::Sdlc,
             project_name: "demo".to_string(),
             gates: Gates::default(),
+            pull_requests: crate::PullRequests::default(),
             profile,
         })
         .unwrap();

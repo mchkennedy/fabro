@@ -1697,6 +1697,76 @@ pub async fn close_pull_request_with_client(
     }
 }
 
+/// Mark a draft pull request ready for review. A pull request that is
+/// already ready is left as it is.
+pub async fn mark_pull_request_ready(
+    ctx: &GitHubContext<'_>,
+    owner: &str,
+    repo: &str,
+    number: u64,
+) -> Result<(), PullRequestApiError> {
+    let client = ctx.http_client()?;
+    mark_pull_request_ready_with_client(&client, ctx, owner, repo, number).await
+}
+
+pub async fn mark_pull_request_ready_with_client(
+    client: &impl HttpClient,
+    ctx: &GitHubContext<'_>,
+    owner: &str,
+    repo: &str,
+    number: u64,
+) -> Result<(), PullRequestApiError> {
+    let detail = get_pull_request_with_client(client, ctx, owner, repo, number).await?;
+    if !detail.draft {
+        return Ok(());
+    }
+    let node_id = detail
+        .node_id
+        .ok_or_else(|| anyhow!("GitHub returned no node id for pull request #{number}"))?;
+    tracing::debug!(owner, repo, number, "Marking pull request ready for review");
+
+    let token = ctx
+        .creds
+        .resolve_bearer_token(
+            client,
+            owner,
+            repo,
+            ctx.base_url,
+            serde_json::json!({ "contents": "write", "pull_requests": "write" }),
+        )
+        .await?;
+    // GitHub's REST API cannot leave draft; only this mutation does.
+    let query = "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) \
+                 { pullRequest { isDraft } } }";
+    let graphql_url = format!("{}/graphql", ctx.base_url);
+    let auth = format!("Bearer {token}");
+    let graphql_body = serde_json::json!({ "query": query, "variables": { "id": node_id } });
+    let resp = client
+        .request(
+            HttpMethod::Post,
+            &graphql_url,
+            &[("Authorization", auth.as_str()), ("User-Agent", "fabro")],
+            Some(&graphql_body),
+        )
+        .await
+        .context("Failed to mark pull request ready for review")?;
+    let status = resp.status;
+    let body: serde_json::Value = resp
+        .json()
+        .context("Failed to parse the ready-for-review response")?;
+    if !(200..300).contains(&status) {
+        return Err(
+            anyhow!("Marking pull request #{number} ready failed ({status}): {body}").into(),
+        );
+    }
+    if let Some(errors) = body.get("errors") {
+        return Err(
+            anyhow!("GitHub refused to mark pull request #{number} ready: {errors}").into(),
+        );
+    }
+    Ok(())
+}
+
 /// Request a scoped Installation Access Token with `issues: write`
 /// and `organization_projects: write`. Used for GitHub Projects V2.
 pub async fn create_installation_access_token_for_projects(

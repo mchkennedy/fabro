@@ -251,6 +251,7 @@ models/manifest-goal.ts
 models/manifest-target.ts
 models/manifest-workflow-config.ts
 models/manifest-workflow.ts
+models/mark-run-pull-request-ready-response.ts
 models/mcp-http-protocol.ts
 models/mcp-server-list-meta.ts
 models/mcp-server-list-response.ts
@@ -367,6 +368,7 @@ models/project-namespace.ts
 models/project-notify-event.ts
 models/project-pack.ts
 models/project-profile.ts
+models/project-pull-requests.ts
 models/project-repo-facts.ts
 models/project-run-trigger.ts
 models/project-settings.ts

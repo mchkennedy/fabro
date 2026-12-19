@@ -47,7 +47,7 @@ Needs attention:
 
 ## Pull requests
 
-<% if pr_enabled %>Each workflow opens a draft pull request when its run succeeds. This needs a Docker or Daytona environment.
+<% if pr_enabled %>Each workflow opens a pull request when its run succeeds<% if pr_auto_merge %> and merges it once GitHub allows it<% elif pr_draft %>, as a draft<% else %>, ready for review<% endif %>. `draft` and `auto_merge` under `[run.pull_request]` in each `workflow.toml` change that. This needs a Docker or Daytona environment.
 <% else %>No GitHub remote was found at init, so pull requests are turned off in each `workflow.toml`. After you add a GitHub remote and push, set `enabled = true` under `[run.pull_request]`.
 <% endif %>
 Settings under `[run]` in `.fabro/project.toml` are not sent with a run. Change a workflow's `workflow.toml` instead.

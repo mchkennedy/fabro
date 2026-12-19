@@ -198,14 +198,15 @@ fn demo_preview(request: &ProjectSetupPreviewRequest) -> Result<ProjectSetupPrev
         )
     })?;
     let rendered = fabro_scaffold::render(&ScaffoldRequest {
-        pack:         request.pack,
-        project_name: request
+        pack:          request.pack,
+        project_name:  request
             .repository
             .split_once('/')
             .map_or("project", |(_, name)| name)
             .to_string(),
-        gates:        request.gates,
-        profile:      match request.pack {
+        gates:         request.gates,
+        pull_requests: request.pull_requests.unwrap_or_default(),
+        profile:       match request.pack {
             Pack::Minimal => Profile::default(),
             Pack::Sdlc => profile.clone(),
         },
@@ -264,6 +265,7 @@ pub(crate) async fn apply(
         pack:              request.pack,
         stack:             request.stack,
         gates:             request.gates,
+        pull_requests:     request.pull_requests,
         command_overrides: request.command_overrides.clone(),
         overwrite:         request.overwrite,
     };

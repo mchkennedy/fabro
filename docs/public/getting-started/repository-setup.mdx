@@ -17,7 +17,7 @@ Open it from **Runs → Set up a repository**, or from the GitHub panel in **Set
 
 1. **Repository.** Search the repositories the server's credential reaches. Each shows whether it is private and whether it is empty. For a repository with code you can name a branch; the default is the default branch.
 2. **Analysis.** The server checks the branch out in an isolated cache, without running hooks, following symlinks or executing anything in the repository, and detects its build tooling the way `fabro repo analyze` does. A repository with no commits skips the checkout and asks for a stack instead.
-3. **Workflows.** Choose the delivery workflows or the minimal pack, and set the three human approval gates (spec, plan, before the pull request) to required, optional or off.
+3. **Workflows.** Choose the delivery workflows or the minimal pack, and set the three human approval gates (spec, plan, before the pull request) to required, optional or off. Also choose what happens to the pull request a successful run opens: merged automatically (the default), left ready for a person to merge, or left as a draft. The choice is written to `[run.pull_request]` in every workflow's `workflow.toml`.
 4. **Commands.** Review and edit the setup and check commands for each detected ecosystem. An empty field removes a command. The minimal pack skips this step.
 5. **Review.** See every file with its status (new, replace or kept), the contents of new files and a diff for replaced ones, plus any validation errors and any setup pull request that is already open. Existing files are kept unless you turn on **Replace existing files**. Validation errors block the next step.
 6. **Apply.**

@@ -18,7 +18,7 @@ pub use preset::Stack;
 pub use profile::{
     Command, CommandSource, Commands, Confidence, Ecosystem, EcosystemKind, Profile, RepoFacts,
 };
-pub use render::{GatePolicy, Gates, Pack, RenderedFile, ScaffoldRequest, render};
+pub use render::{GatePolicy, Gates, Pack, PullRequests, RenderedFile, ScaffoldRequest, render};
 pub use write::{ExistingFile, WriteReport, existing_file, write_files};
 
 /// A failure to scaffold a project.

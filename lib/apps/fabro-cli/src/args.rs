@@ -1913,6 +1913,11 @@ pub(crate) struct RepoInitArgs {
     #[arg(long, value_name = "GATES")]
     pub(crate) gates: Option<Gates>,
 
+    /// How each workflow leaves the pull request it opens: auto-merge
+    /// (the default), ready or draft
+    #[arg(long, value_name = "MODE")]
+    pub(crate) pull_requests: Option<fabro_scaffold::PullRequests>,
+
     /// Accept detected settings without asking
     #[arg(long, short = 'y')]
     pub(crate) yes: bool,
