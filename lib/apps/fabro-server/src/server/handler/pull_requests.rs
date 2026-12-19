@@ -12,9 +12,9 @@ use fabro_types::settings::run::RunAgentSettings;
 
 use super::super::{
     ApiError, AppState, CloseRunPullRequestResponse, CreateRunPullRequestRequest, IntoResponse,
-    Json, LinkRunPullRequestRequest, MergeRunPullRequestRequest, MergeRunPullRequestResponse,
-    PullRequestLink, RequireRunScoped, Response, Router, RunId, State, StatusCode, get, post,
-    run_records, warn,
+    Json, LinkRunPullRequestRequest, MarkRunPullRequestReadyResponse, MergeRunPullRequestRequest,
+    MergeRunPullRequestResponse, PullRequestLink, RequireRunScoped, Response, Router, RunId, State,
+    StatusCode, get, post, run_records, warn,
 };
 use crate::final_patch;
 
@@ -38,6 +38,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route(
             "/runs/{id}/pull_request/close",
             post(close_run_pull_request),
+        )
+        .route(
+            "/runs/{id}/pull_request/ready",
+            post(mark_run_pull_request_ready),
         )
 }
 
@@ -596,6 +600,33 @@ async fn merge_run_pull_request(
                 .expect("stored pull request number should fit in i64"),
             html_url: ctx.record.html_url(),
             method:   body.method,
+        })
+        .into_response(),
+        Err(fabro_github::PullRequestApiError::NotFound { .. }) => {
+            github_pull_request_not_found_error(ctx.number).into_response()
+        }
+        Err(err) => ApiError::new(StatusCode::BAD_GATEWAY, err.to_string()).into_response(),
+    }
+}
+
+async fn mark_run_pull_request_ready(
+    RequireRunScoped(id): RequireRunScoped,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let ctx = match load_pull_request_github_context(&state, &id).await {
+        Ok(ctx) => ctx,
+        Err(err) => return err.into_response(),
+    };
+    let github = match server_github_context(state.as_ref(), &ctx.creds) {
+        Ok(github) => github,
+        Err(err) => return err.into_response(),
+    };
+
+    match fabro_github::mark_pull_request_ready(&github, &ctx.owner, &ctx.repo, ctx.number).await {
+        Ok(()) => Json(MarkRunPullRequestReadyResponse {
+            number:   i64::try_from(ctx.number)
+                .expect("stored pull request number should fit in i64"),
+            html_url: ctx.record.html_url(),
         })
         .into_response(),
         Err(fabro_github::PullRequestApiError::NotFound { .. }) => {

@@ -584,16 +584,51 @@ async fn enable_auto_merge_if_requested(
     let Some(options) = options else {
         return;
     };
-    match github_app::enable_auto_merge(github, owner, repo, node_id, options.merge_strategy).await
-    {
-        Ok(()) => info!(pr_number = number, "Auto-merge enabled"),
-        Err(err) => warn!(
-            pr_number = number,
-            error = %err,
-            "Failed to enable auto-merge (repo may not have auto-merge enabled in settings)"
-        ),
+    let refusal =
+        match github_app::enable_auto_merge(github, owner, repo, node_id, options.merge_strategy)
+            .await
+        {
+            Ok(()) => {
+                info!(pr_number = number, "Auto-merge enabled");
+                return;
+            }
+            Err(err) => err,
+        };
+    // GitHub refuses auto-merge when the repository has it turned off, and
+    // when nothing stands between the pull request and a merge (no required
+    // check or review to wait for). Either way a pull request GitHub would
+    // merge now is merged now; any other is left open and ready.
+    info!(
+        pr_number = number,
+        error = %refusal,
+        "GitHub did not enable auto-merge; merging directly"
+    );
+    for attempt in 1..=DIRECT_MERGE_ATTEMPTS {
+        match github_app::merge_pull_request(github, owner, repo, number, options.merge_strategy)
+            .await
+        {
+            Ok(()) => {
+                info!(pr_number = number, "Pull request merged");
+                return;
+            }
+            // GitHub works out whether a new pull request merges in the
+            // background, and refuses a merge until it has.
+            Err(_) if attempt < DIRECT_MERGE_ATTEMPTS => {
+                sleep(DIRECT_MERGE_RETRY_DELAY).await;
+            }
+            Err(err) => warn!(
+                pr_number = number,
+                auto_merge_error = %refusal,
+                merge_error = %err,
+                "Pull request was neither set to auto-merge nor merged; it is left open"
+            ),
+        }
     }
 }
+
+/// How many times to try merging a pull request GitHub would not auto-merge.
+const DIRECT_MERGE_ATTEMPTS: u32 = 3;
+const DIRECT_MERGE_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// How many times to read the remote branch head before giving up.
 ///

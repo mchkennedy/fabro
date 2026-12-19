@@ -23,19 +23,20 @@ fn help() {
       [PATH]  Directory to initialize; created, with a git repository, when missing. Defaults to the current repository
 
     Options:
-          --json              Output as JSON [env: FABRO_JSON=]
-          --pack <PACK>       Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests and review. Asked interactively when omitted in a terminal; otherwise `minimal`
-          --debug             Enable DEBUG-level logging (default is INFO) [env: FABRO_DEBUG=]
-          --stack <STACK>     Use this stack's usual commands instead of detecting them: rust, node, python, go or generic
-          --gates <GATES>     Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate
-          --no-upgrade-check  Disable automatic upgrade check [env: FABRO_NO_UPGRADE_CHECK=true]
-          --quiet             Suppress non-essential output [env: FABRO_QUIET=]
-      -y, --yes               Accept detected settings without asking
-          --dry-run           Show what would be written without writing it
-          --verbose           Enable verbose output [env: FABRO_VERBOSE=]
-          --force             Overwrite files that already exist
-          --server <SERVER>   Fabro server target: http(s) URL or absolute Unix socket path [env: FABRO_SERVER=]
-      -h, --help              Print help
+          --json                  Output as JSON [env: FABRO_JSON=]
+          --pack <PACK>           Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests and review. Asked interactively when omitted in a terminal; otherwise `minimal`
+          --debug                 Enable DEBUG-level logging (default is INFO) [env: FABRO_DEBUG=]
+          --stack <STACK>         Use this stack's usual commands instead of detecting them: rust, node, python, go or generic
+          --gates <GATES>         Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate
+          --no-upgrade-check      Disable automatic upgrade check [env: FABRO_NO_UPGRADE_CHECK=true]
+          --pull-requests <MODE>  How each workflow leaves the pull request it opens: auto-merge (the default), ready or draft
+          --quiet                 Suppress non-essential output [env: FABRO_QUIET=]
+          --verbose               Enable verbose output [env: FABRO_VERBOSE=]
+      -y, --yes                   Accept detected settings without asking
+          --dry-run               Show what would be written without writing it
+          --force                 Overwrite files that already exist
+          --server <SERVER>       Fabro server target: http(s) URL or absolute Unix socket path [env: FABRO_SERVER=]
+      -h, --help                  Print help
     ----- stderr -----
     ");
 }
@@ -103,8 +104,8 @@ fn repo_init_creates_project_toml_and_hello_workflow() {
     # Auto-create pull requests on successful workflow runs.
     [run.pull_request]
     enabled = true
-    draft = true
-    # auto_merge = true
+    draft = false
+    auto_merge = true
     "###
     );
 }

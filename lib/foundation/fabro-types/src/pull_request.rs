@@ -239,6 +239,12 @@ pub struct PullRequestRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestGithubDetail {
     pub number:        u64,
+    /// The GraphQL id, which GitHub's mutations take.
+    #[serde(default)]
+    pub node_id:       Option<String>,
+    /// GitHub's auto-merge request, when one is waiting on the pull request.
+    #[serde(default)]
+    pub auto_merge:    Option<serde_json::Value>,
     pub title:         String,
     pub body:          Option<String>,
     pub state:         String,
@@ -270,6 +276,9 @@ pub struct PullRequestDetails {
     pub merged:        bool,
     pub merged_at:     Option<String>,
     pub mergeable:     Option<bool>,
+    /// GitHub will merge the pull request itself once it may.
+    #[serde(default)]
+    pub auto_merge:    bool,
     pub additions:     u64,
     pub deletions:     u64,
     pub changed_files: u64,
@@ -289,6 +298,7 @@ impl From<PullRequestGithubDetail> for PullRequestDetails {
             merged:        detail.merged,
             merged_at:     detail.merged_at,
             mergeable:     detail.mergeable,
+            auto_merge:    detail.auto_merge.is_some_and(|request| !request.is_null()),
             additions:     detail.additions,
             deletions:     detail.deletions,
             changed_files: detail.changed_files,

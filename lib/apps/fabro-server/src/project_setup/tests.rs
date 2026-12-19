@@ -42,6 +42,7 @@ fn request(head_sha: Option<String>) -> SetupRequest {
         pack: Pack::Sdlc,
         stack: None,
         gates: Gates::default(),
+        pull_requests: fabro_scaffold::PullRequests::default(),
         command_overrides: Vec::new(),
         overwrite: false,
     }
@@ -511,10 +512,11 @@ async fn nothing_to_write_is_refused() {
     let setup = test_project_setup(dir.path());
     let upstream = empty_upstream(dir.path());
     let minimal = fabro_scaffold::render(&fabro_scaffold::ScaffoldRequest {
-        pack:         Pack::Minimal,
-        project_name: String::new(),
-        gates:        Gates::default(),
-        profile:      fabro_scaffold::Profile::default(),
+        pack:          Pack::Minimal,
+        project_name:  String::new(),
+        gates:         Gates::default(),
+        pull_requests: fabro_scaffold::PullRequests::default(),
+        profile:       fabro_scaffold::Profile::default(),
     })
     .unwrap();
     let files = minimal

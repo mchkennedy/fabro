@@ -35,6 +35,7 @@ pub(crate) struct SetupRequest {
     pub(crate) pack:              Pack,
     pub(crate) stack:             Option<Stack>,
     pub(crate) gates:             Gates,
+    pub(crate) pull_requests:     fabro_scaffold::PullRequests,
     pub(crate) command_overrides: Vec<CommandOverride>,
     pub(crate) overwrite:         bool,
 }
@@ -48,6 +49,7 @@ impl From<ProjectSetupPreviewRequest> for SetupRequest {
             pack:              request.pack,
             stack:             request.stack,
             gates:             request.gates,
+            pull_requests:     request.pull_requests.unwrap_or_default(),
             command_overrides: request.command_overrides,
             overwrite:         request.overwrite,
         }
@@ -64,6 +66,7 @@ impl SetupRequest {
                 pack:              request.pack,
                 stack:             request.stack,
                 gates:             request.gates,
+                pull_requests:     request.pull_requests.unwrap_or_default(),
                 command_overrides: request.command_overrides,
                 overwrite:         request.overwrite,
             },
@@ -175,6 +178,7 @@ async fn prepare(
         pack:         request.pack,
         project_name: slug.repo().to_string(),
         gates:        request.gates,
+        pull_requests: request.pull_requests,
         profile:      render_profile,
     })
     .map_err(|err| {

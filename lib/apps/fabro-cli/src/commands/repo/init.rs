@@ -333,10 +333,11 @@ async fn init_minimal(
         );
     }
     let files = render(&ScaffoldRequest {
-        pack:         Pack::Minimal,
-        project_name: String::new(),
-        gates:        Gates::default(),
-        profile:      Profile::default(),
+        pack:          Pack::Minimal,
+        project_name:  String::new(),
+        gates:         Gates::default(),
+        pull_requests: fabro_scaffold::PullRequests::default(),
+        profile:       Profile::default(),
     })?;
     if args.dry_run {
         return Ok(dry_run(
@@ -410,6 +411,7 @@ async fn init_sdlc(
         pack: Pack::Sdlc,
         project_name,
         gates,
+        pull_requests: args.pull_requests.unwrap_or_default(),
         profile,
     })?;
 

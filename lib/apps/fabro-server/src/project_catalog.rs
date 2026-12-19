@@ -331,10 +331,11 @@ issue_number = ""
     fn the_sdlc_pack_offers_brief_and_explore_with_a_required_request() {
         let temp = tempfile::tempdir().unwrap();
         let files = fabro_scaffold::render(&fabro_scaffold::ScaffoldRequest {
-            pack:         fabro_scaffold::Pack::Sdlc,
-            project_name: "demo".to_string(),
-            gates:        fabro_scaffold::Gates::default(),
-            profile:      fabro_scaffold::Profile::default(),
+            pack:          fabro_scaffold::Pack::Sdlc,
+            project_name:  "demo".to_string(),
+            gates:         fabro_scaffold::Gates::default(),
+            pull_requests: fabro_scaffold::PullRequests::default(),
+            profile:       fabro_scaffold::Profile::default(),
         })
         .unwrap();
         for file in files {

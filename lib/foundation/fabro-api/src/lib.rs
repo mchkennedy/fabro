@@ -32,7 +32,8 @@ pub mod types {
         Commands as ProjectCommands, Confidence as ProjectCommandConfidence,
         Ecosystem as ProjectEcosystem, EcosystemKind as ProjectEcosystemKind,
         GatePolicy as ProjectGatePolicy, Gates as ProjectGates, Pack as ProjectPack,
-        Profile as ProjectProfile, RepoFacts as ProjectRepoFacts, Stack as ProjectStack,
+        Profile as ProjectProfile, PullRequests as ProjectPullRequests,
+        RepoFacts as ProjectRepoFacts, Stack as ProjectStack,
     };
     pub use fabro_types::settings::run::{
         McpHttpProtocol, RunIntegrationsGithubSettings, RunIntegrationsSettings, RunModelControls,
