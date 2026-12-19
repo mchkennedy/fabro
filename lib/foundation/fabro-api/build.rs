@@ -913,6 +913,7 @@ fn main() {
         ("ProjectGates", "fabro_scaffold::Gates", &[]),
         ("ProjectGatePolicy", "fabro_scaffold::GatePolicy", &[]),
         ("ProjectPack", "fabro_scaffold::Pack", &[]),
+        ("ProjectPullRequests", "fabro_scaffold::PullRequests", &[]),
         ("ProjectStack", "fabro_scaffold::Stack", &[]),
         ("ProjectCommandSlot", "fabro_scaffold::CommandSlot", &[]),
         (

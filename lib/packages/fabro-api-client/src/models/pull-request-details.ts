@@ -31,6 +31,10 @@ export interface PullRequestDetails {
     'merged': boolean;
     'merged_at'?: string | null;
     'mergeable'?: boolean | null;
+    /**
+     * GitHub will merge the pull request itself once it may.
+     */
+    'auto_merge'?: boolean;
     'additions': number;
     'deletions': number;
     'changed_files': number;

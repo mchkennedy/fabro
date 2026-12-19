@@ -7,6 +7,7 @@ import type {
   ProjectCommandSlot,
   ProjectEcosystem,
   ProjectGates,
+  ProjectPullRequests,
   ProjectPack,
   ProjectProfile,
   ProjectSetupAnalysis,
@@ -44,6 +45,9 @@ export const DEFAULT_GATES: ProjectGates = {
   pre_pr:       "off",
 };
 
+/** How each workflow leaves the pull request it opens, unless told otherwise. */
+export const DEFAULT_PULL_REQUESTS: ProjectPullRequests = "auto_merge";
+
 export interface SelectedRepository {
   slug:          string;
   defaultBranch: string;
@@ -62,6 +66,7 @@ export interface SetupState {
   stack:            ProjectStack | null;
   pack:             ProjectPack;
   gates:            ProjectGates;
+  pullRequests:     ProjectPullRequests;
   /** Edited command text by `commandKey`. */
   commandEdits:     Record<string, string>;
   overwrite:        boolean;
@@ -77,6 +82,7 @@ export type SetupAction =
   | { type: "set_stack"; stack: ProjectStack | null }
   | { type: "set_pack"; pack: ProjectPack }
   | { type: "set_gates"; gates: ProjectGates }
+  | { type: "set_pull_requests"; pullRequests: ProjectPullRequests }
   | { type: "edit_command"; key: string; run: string }
   | { type: "reset_command"; key: string }
   | { type: "set_overwrite"; overwrite: boolean }
@@ -94,6 +100,7 @@ export function initialSetupState(): SetupState {
     stack:            null,
     pack:             "sdlc",
     gates:            DEFAULT_GATES,
+    pullRequests:     DEFAULT_PULL_REQUESTS,
     commandEdits:     {},
     overwrite:        false,
     completed:        [],
@@ -167,6 +174,13 @@ export function setupReducer(state: SetupState, action: SetupAction): SetupState
         result:       null,
         gates:     action.gates,
         completed: uncompleteFrom(state.completed, "options"),
+      };
+    case "set_pull_requests":
+      return {
+        ...state,
+        result:       null,
+        pullRequests: action.pullRequests,
+        completed:    uncompleteFrom(state.completed, "options"),
       };
     case "edit_command":
       return {
@@ -325,6 +339,7 @@ export function baseRequest(state: SetupState): ProjectSetupPreviewRequest | nul
     // over them; generic means "no stack override" there.
     stack:             detected && state.stack === "generic" ? null : state.stack,
     gates:             state.gates,
+    pull_requests:     state.pullRequests,
     command_overrides: [],
     overwrite:         state.overwrite,
   };
@@ -424,6 +439,9 @@ export function parseSetupState(raw: string | null): SetupState {
       stack:            typeof stored.stack === "string" ? stored.stack : null,
       pack:             stored.pack === "minimal" ? "minimal" : "sdlc",
       gates:            isGates(stored.gates) ? stored.gates : initial.gates,
+      pullRequests:     isPullRequests(stored.pullRequests)
+        ? stored.pullRequests
+        : initial.pullRequests,
       commandEdits:     isStringRecord(stored.commandEdits) ? stored.commandEdits : {},
       overwrite:        stored.overwrite === true,
       completed:        Array.isArray(stored.completed)
@@ -446,6 +464,12 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 }
 
 const GATE_POLICIES = ["off", "optional", "required"];
+
+const PULL_REQUEST_MODES = ["auto_merge", "ready", "draft"];
+
+function isPullRequests(value: unknown): value is ProjectPullRequests {
+  return PULL_REQUEST_MODES.includes(value as string);
+}
 
 function isGates(value: unknown): value is ProjectGates {
   return (

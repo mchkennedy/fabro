@@ -24,6 +24,9 @@ import type { ProjectGates } from './project-gates';
 import type { ProjectPack } from './project-pack';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ProjectPullRequests } from './project-pull-requests';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ProjectStack } from './project-stack';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -43,6 +46,7 @@ export interface ProjectSetupPreviewRequest {
     'pack': ProjectPack;
     'stack'?: ProjectStack | null;
     'gates': ProjectGates;
+    'pull_requests'?: ProjectPullRequests;
     'command_overrides'?: Array<ProjectCommandOverride>;
     /**
      * Replace files that already exist instead of keeping them.

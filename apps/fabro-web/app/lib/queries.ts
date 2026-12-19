@@ -460,12 +460,19 @@ export function useRunQuestions(id: string | undefined, enabled: boolean) {
   );
 }
 
-// Fetches live pull request details from GitHub. The header popover mounts the
-// consumer of this hook only on hover, so the request stays lazy.
-export function useRunPullRequest(id: string | undefined) {
+// Fetches live pull request details from GitHub.
+export function useRunPullRequest(
+  id: string | undefined,
+  options?: {
+    refreshInterval?:   number | ((latest: PullRequestResponse | null | undefined) => number);
+    dedupingInterval?:  number;
+    revalidateOnFocus?: boolean;
+  },
+) {
   return useSWR<PullRequestResponse | null>(
     id ? queryKeys.runs.pullRequest(id) : null,
     () => apiNullableData(() => runsApi.getRunPullRequest(id!)),
+    options,
   );
 }
 

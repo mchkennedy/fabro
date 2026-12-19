@@ -13,12 +13,12 @@ use fabro_api::types::{
     ProjectCommands as ApiProjectCommands, ProjectEcosystem as ApiProjectEcosystem,
     ProjectEcosystemKind as ApiProjectEcosystemKind, ProjectGatePolicy as ApiProjectGatePolicy,
     ProjectGates as ApiProjectGates, ProjectPack as ApiProjectPack,
-    ProjectProfile as ApiProjectProfile, ProjectRepoFacts as ApiProjectRepoFacts,
-    ProjectStack as ApiProjectStack,
+    ProjectProfile as ApiProjectProfile, ProjectPullRequests as ApiProjectPullRequests,
+    ProjectRepoFacts as ApiProjectRepoFacts, ProjectStack as ApiProjectStack,
 };
 use fabro_scaffold::{
     Command, CommandOverride, CommandSlot, CommandSource, Commands, Confidence, Ecosystem,
-    EcosystemKind, GatePolicy, Gates, Pack, Profile, RepoFacts, Stack,
+    EcosystemKind, GatePolicy, Gates, Pack, Profile, PullRequests, RepoFacts, Stack,
 };
 use serde_json::{Value, json};
 
@@ -35,6 +35,7 @@ fn project_setup_types_reuse_the_scaffold_types() {
     assert_same_type::<ApiProjectGates, Gates>();
     assert_same_type::<ApiProjectGatePolicy, GatePolicy>();
     assert_same_type::<ApiProjectPack, Pack>();
+    assert_same_type::<ApiProjectPullRequests, PullRequests>();
     assert_same_type::<ApiProjectStack, Stack>();
     assert_same_type::<ApiProjectCommandSlot, CommandSlot>();
     assert_same_type::<ApiProjectCommandOverride, CommandOverride>();
@@ -131,6 +132,26 @@ fn every_enum_variant_is_in_the_spec() {
         CommandSlot::Test,
     ] {
         assert_valid("ProjectCommandSlot", &serde_json::to_value(slot).unwrap());
+    }
+}
+
+#[test]
+fn pull_request_modes_match_the_openapi_schema_and_round_trip() {
+    assert_eq!(
+        serde_json::to_value(PullRequests::default()).unwrap(),
+        json!("auto_merge")
+    );
+    for mode in [
+        PullRequests::AutoMerge,
+        PullRequests::Ready,
+        PullRequests::Draft,
+    ] {
+        let value = serde_json::to_value(mode).unwrap();
+        assert_valid("ProjectPullRequests", &value);
+        assert_eq!(
+            serde_json::from_value::<ApiProjectPullRequests>(value).unwrap(),
+            mode
+        );
     }
 }
 

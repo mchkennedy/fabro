@@ -48,6 +48,8 @@ import type { ForkResponse } from '../models';
 // @ts-ignore
 import type { LinkRunPullRequestRequest } from '../models';
 // @ts-ignore
+import type { MarkRunPullRequestReadyResponse } from '../models';
+// @ts-ignore
 import type { MergeRunPullRequestRequest } from '../models';
 // @ts-ignore
 import type { MergeRunPullRequestResponse } from '../models';
@@ -862,6 +864,46 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             if (project !== undefined) {
                 localVarQueryParameter['project'] = project;
             }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Marks the stored draft pull request for a run ready for review on GitHub.
+         * @summary Mark Run Pull Request Ready
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        markRunPullRequestReady: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('markRunPullRequestReady', 'id', id)
+            const localVarPath = `/api/v1/runs/{id}/pull_request/ready`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -1838,6 +1880,19 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Marks the stored draft pull request for a run ready for review on GitHub.
+         * @summary Mark Run Pull Request Ready
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async markRunPullRequestReady(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MarkRunPullRequestReadyResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.markRunPullRequestReady(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['RunsApi.markRunPullRequestReady']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Merges the stored pull request for a run on GitHub.
          * @summary Merge Run Pull Request
          * @param {string} id Unique run identifier (ULID).
@@ -2266,6 +2321,16 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, sort, direction, project, options).then((request) => request(axios, basePath));
         },
         /**
+         * Marks the stored draft pull request for a run ready for review on GitHub.
+         * @summary Mark Run Pull Request Ready
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        markRunPullRequestReady(id: string, options?: RawAxiosRequestConfig): AxiosPromise<MarkRunPullRequestReadyResponse> {
+            return localVarFp.markRunPullRequestReady(id, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Merges the stored pull request for a run on GitHub.
          * @summary Merge Run Pull Request
          * @param {string} id Unique run identifier (ULID).
@@ -2656,6 +2721,17 @@ export class RunsApi extends BaseAPI {
      */
     public listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, project?: string, options?: RawAxiosRequestConfig) {
         return RunsApiFp(this.configuration).listRuns(pageLimit, pageOffset, includeArchived, parentId, status, sort, direction, project, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Marks the stored draft pull request for a run ready for review on GitHub.
+     * @summary Mark Run Pull Request Ready
+     * @param {string} id Unique run identifier (ULID).
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public markRunPullRequestReady(id: string, options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).markRunPullRequestReady(id, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

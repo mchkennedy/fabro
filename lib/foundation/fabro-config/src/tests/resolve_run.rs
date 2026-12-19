@@ -390,6 +390,24 @@ push = true
 }
 
 #[test]
+fn auto_merge_opens_a_pull_request_that_is_ready() {
+    for (draft_line, auto_merge, draft) in [
+        ("", false, true),
+        ("draft = true\nauto_merge = true", true, false),
+        ("auto_merge = true", true, false),
+        ("draft = false", false, false),
+    ] {
+        let settings = super::workflow_settings_from_toml(&format!(
+            "_version = 1\n\n[run.pull_request]\nenabled = true\n{draft_line}\n"
+        ))
+        .expect("settings should resolve");
+        let pull_request = settings.run.pull_request.expect("pull requests are on");
+        assert_eq!(pull_request.auto_merge, auto_merge, "{draft_line:?}");
+        assert_eq!(pull_request.draft, draft, "{draft_line:?}");
+    }
+}
+
+#[test]
 fn pull_request_requires_pushed_run_branch() {
     let disabled_branch = super::workflow_settings_from_toml(
         r"

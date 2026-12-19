@@ -139,13 +139,56 @@ impl FromStr for Gates {
     }
 }
 
+/// How each workflow leaves the pull request it opens.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum PullRequests {
+    /// Ready for review, and merged once GitHub allows it.
+    #[default]
+    #[strum(to_string = "auto_merge", serialize = "auto-merge")]
+    AutoMerge,
+    /// Ready for review, for someone to merge.
+    Ready,
+    /// A draft, for someone to mark ready and merge.
+    Draft,
+}
+
+impl PullRequests {
+    /// `[run.pull_request] draft`.
+    #[must_use]
+    pub fn draft(self) -> bool {
+        self == Self::Draft
+    }
+
+    /// `[run.pull_request] auto_merge`.
+    #[must_use]
+    pub fn auto_merge(self) -> bool {
+        self == Self::AutoMerge
+    }
+}
+
 /// What to render.
 #[derive(Debug, Clone)]
 pub struct ScaffoldRequest {
-    pub pack:         Pack,
-    pub project_name: String,
-    pub gates:        Gates,
-    pub profile:      Profile,
+    pub pack:          Pack,
+    pub project_name:  String,
+    pub gates:         Gates,
+    pub pull_requests: PullRequests,
+    pub profile:       Profile,
 }
 
 /// One file to write, relative to the repository root.
@@ -178,6 +221,8 @@ pub fn render(request: &ScaffoldRequest) -> Result<Vec<RenderedFile>, ScaffoldEr
         pr_enabled => profile.repo.github_remote,
         private_registries => profile.repo.private_registries,
         gates => request.gates,
+        pr_draft => request.pull_requests.draft(),
+        pr_auto_merge => request.pull_requests.auto_merge(),
         generic => profile.is_generic(),
         setup_script => setup_script(profile)?,
         verify_script => verify_script(profile)?,
@@ -398,6 +443,7 @@ mod tests {
             pack,
             project_name: "demo".to_string(),
             gates,
+            pull_requests: PullRequests::default(),
             profile: Profile {
                 ecosystems: stack.ecosystem().into_iter().collect(),
                 ..Profile::default()
@@ -416,6 +462,46 @@ mod tests {
             .unwrap_or_else(|| panic!("{path} was not rendered"))
             .contents
             .as_str()
+    }
+
+    #[test]
+    fn every_workflow_leaves_its_pull_request_as_the_request_says() {
+        for (mode, draft, auto_merge) in [
+            (
+                PullRequests::AutoMerge,
+                "draft = false",
+                "auto_merge = true",
+            ),
+            (PullRequests::Ready, "draft = false", "auto_merge = false"),
+            (PullRequests::Draft, "draft = true", "auto_merge = false"),
+        ] {
+            for pack in [Pack::Minimal, Pack::Sdlc] {
+                let files = render(&ScaffoldRequest {
+                    pull_requests: mode,
+                    ..request(pack, Gates::default(), Stack::Rust)
+                })
+                .unwrap();
+                let configs: Vec<_> = files
+                    .iter()
+                    .filter(|file| file.workflow_name().is_some())
+                    .filter(|file| file.contents.contains("[run.pull_request]"))
+                    .collect();
+                assert!(!configs.is_empty(), "{pack} opens pull requests");
+                for file in configs {
+                    if file.contents.contains("enabled = false") {
+                        continue;
+                    }
+                    assert!(file.contents.contains(draft), "{mode}: {}", file.path);
+                    assert!(file.contents.contains(auto_merge), "{mode}: {}", file.path);
+                }
+            }
+        }
+        assert_eq!(PullRequests::default(), PullRequests::AutoMerge);
+        assert_eq!(
+            PullRequests::from_str("auto-merge").unwrap(),
+            PullRequests::AutoMerge
+        );
+        assert_eq!(PullRequests::AutoMerge.to_string(), "auto_merge");
     }
 
     #[test]
@@ -558,6 +644,7 @@ mod tests {
             pack: Pack::Sdlc,
             project_name: "demo".to_string(),
             gates: Gates::default(),
+            pull_requests: PullRequests::default(),
             profile,
         })
         .unwrap();
@@ -601,6 +688,7 @@ mod tests {
             pack: Pack::Sdlc,
             project_name: "demo\n# injected".to_string(),
             gates: Gates::default(),
+            pull_requests: PullRequests::default(),
             profile,
         })
         .unwrap();

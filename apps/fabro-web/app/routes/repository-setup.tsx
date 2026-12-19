@@ -6,6 +6,7 @@ import type {
   ProjectEcosystem,
   ProjectGatePolicy,
   ProjectGates,
+  ProjectPullRequests,
   ProjectPack,
   ProjectSetupPreview,
   ProjectSetupPreviewRequest,
@@ -591,6 +592,42 @@ const POLICIES: ReadonlyArray<{ id: ProjectGatePolicy; label: string }> = [
   { id: "off", label: "Off: never ask" },
 ];
 
+const PULL_REQUEST_MODES: ReadonlyArray<{ id: ProjectPullRequests; label: string }> = [
+  { id: "auto_merge", label: "Merge automatically" },
+  { id: "ready", label: "Ready for review: a person merges" },
+  { id: "draft", label: "Draft: a person marks it ready and merges" },
+];
+
+const RADIO_CLASS =
+  "cursor-pointer rounded-md bg-overlay px-3 py-1.5 text-xs text-fg-2 outline-1 -outline-offset-1 outline-white/10 hover:bg-overlay-strong data-checked:bg-teal-500/10 data-checked:text-fg data-checked:outline-teal-500/60 data-focus:outline-2 data-focus:outline-teal-500";
+
+function PullRequestsField({ state, dispatch }: { state: SetupState; dispatch: Dispatch }) {
+  return (
+    <fieldset>
+      <legend className="text-sm font-medium text-fg">Pull requests</legend>
+      <p className="mt-1 text-xs/5 text-fg-3">
+        What happens to the pull request a successful run opens. Merging automatically waits
+        for the checks and reviews the repository requires, and merges at once when it
+        requires none.
+      </p>
+      <RadioGroup
+        value={state.pullRequests}
+        onChange={(pullRequests: ProjectPullRequests) =>
+          dispatch({ type: "set_pull_requests", pullRequests })
+        }
+        aria-label="Pull requests"
+        className="mt-2 flex flex-wrap gap-2"
+      >
+        {PULL_REQUEST_MODES.map((mode) => (
+          <Radio key={mode.id} value={mode.id} className={RADIO_CLASS}>
+            {mode.label}
+          </Radio>
+        ))}
+      </RadioGroup>
+    </fieldset>
+  );
+}
+
 function OptionsStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch }) {
   const navigate = useNavigate();
   return (
@@ -630,7 +667,7 @@ function OptionsStep({ state, dispatch }: { state: SetupState; dispatch: Dispatc
                   <Radio
                     key={policy.id}
                     value={policy.id}
-                    className="cursor-pointer rounded-md bg-overlay px-3 py-1.5 text-xs text-fg-2 outline-1 -outline-offset-1 outline-white/10 hover:bg-overlay-strong data-checked:bg-teal-500/10 data-checked:text-fg data-checked:outline-teal-500/60 data-focus:outline-2 data-focus:outline-teal-500"
+                    className={RADIO_CLASS}
                   >
                     {policy.label}
                   </Radio>
@@ -638,15 +675,16 @@ function OptionsStep({ state, dispatch }: { state: SetupState; dispatch: Dispatc
               </RadioGroup>
             </fieldset>
           ))}
-          <p className="text-xs/5 text-fg-3">
-            Automatic pull requests need runs in a Docker or Daytona environment.{" "}
-            <Link to="/settings/environments" className="text-teal-300 hover:text-teal-500">
-              Check your environments
-            </Link>
-            .
-          </p>
         </div>
       ) : null}
+      <PullRequestsField state={state} dispatch={dispatch} />
+      <p className="text-xs/5 text-fg-3">
+        Automatic pull requests need runs in a Docker or Daytona environment.{" "}
+        <Link to="/settings/environments" className="text-teal-300 hover:text-teal-500">
+          Check your environments
+        </Link>
+        .
+      </p>
     </StepPanel>
   );
 }

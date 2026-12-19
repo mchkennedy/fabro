@@ -6,5 +6,5 @@ graph = "workflow.fabro"
 # Auto-create pull requests on successful workflow runs.
 [run.pull_request]
 enabled = true
-draft = true
-# auto_merge = true
+draft = <@ pr_draft @>
+auto_merge = <@ pr_auto_merge @>
