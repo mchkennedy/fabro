@@ -16,6 +16,9 @@
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ProjectWorkflowInput } from './project-workflow-input';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { PullRequestSettings } from './pull-request-settings';
 
 /**
  * One workflow in a project\'s catalog.
@@ -30,4 +33,8 @@ export interface ProjectWorkflow {
      */
     'description': string | null;
     'inputs': Array<ProjectWorkflowInput>;
+    /**
+     * The workflow\'s resolved `[run.pull_request]` settings: what a run started from it publishes. Absent when the workflow opens no pull request or its settings could not be resolved.
+     */
+    'pull_request'?: PullRequestSettings;
 }

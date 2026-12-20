@@ -574,14 +574,12 @@ async fn the_startup_pass_catches_up_a_view_nobody_signalled() {
     let scenario = command_scenario().await;
     run_unobserved(&scenario).await;
     let projector = Projector::new(scenario.pool.clone(), scenario.pool.clone());
-    let report = projector
-        .startup_pass()
+    let report = Box::pin(projector.startup_pass())
         .await
         .expect("the startup pass runs");
     assert_eq!((report.runs, report.projected), (1, 1));
     assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
-    let again = projector
-        .startup_pass()
+    let again = Box::pin(projector.startup_pass())
         .await
         .expect("a second startup pass");
     assert_eq!((again.runs, again.projected), (1, 0), "nothing left to do");
@@ -604,8 +602,7 @@ async fn concurrent_passes_over_one_run_commit_one_contiguous_stream() {
         ));
     }
     projector.signal(scenario.run_id);
-    projector
-        .startup_pass()
+    Box::pin(projector.startup_pass())
         .await
         .expect("the startup pass runs");
     for pass in passes {
@@ -760,7 +757,9 @@ async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix(
 
     // A new projector, as a restarted server builds one.
     let after = Projector::new(replayed.clone(), replayed.clone());
-    let report = after.startup_pass().await.expect("the restart catches up");
+    let report = Box::pin(after.startup_pass())
+        .await
+        .expect("the restart catches up");
     assert_eq!((report.runs, report.projected), (1, 1));
     let (positions_after, stream_after) =
         petri_support::stored_positions(&replayed, scenario.run_id)
@@ -794,7 +793,9 @@ async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix(
     assert_view_equals_rebuild(&replayed, scenario.run_id).await;
     // And the copy agrees with the run projected in one go over the source.
     let source = Projector::new(scenario.pool.clone(), scenario.pool.clone());
-    source.startup_pass().await.expect("the source projects");
+    Box::pin(source.startup_pass())
+        .await
+        .expect("the source projects");
     let whole = petri_support::stored_projection(&scenario.pool, scenario.run_id)
         .await
         .expect("reads")
@@ -834,8 +835,7 @@ async fn a_restarted_projector_agrees_over_nested_child_executions() {
     for row in &early {
         insert_petri_row(&staged, scenario.run_id, row).await;
     }
-    first
-        .startup_pass()
+    Box::pin(first.startup_pass())
         .await
         .expect("the first projector passes");
     for row in &late {
@@ -843,14 +843,15 @@ async fn a_restarted_projector_agrees_over_nested_child_executions() {
     }
     drop(first);
     let second = Projector::new(staged.clone(), staged.clone());
-    second
-        .startup_pass()
+    Box::pin(second.startup_pass())
         .await
         .expect("the second projector passes");
     assert_view_equals_rebuild(&staged, scenario.run_id).await;
 
     let whole = Projector::new(scenario.pool.clone(), scenario.pool.clone());
-    whole.startup_pass().await.expect("the source projects");
+    Box::pin(whole.startup_pass())
+        .await
+        .expect("the source projects");
     let one_go = petri_support::stored_projection(&scenario.pool, scenario.run_id)
         .await
         .expect("reads")
@@ -1426,14 +1427,15 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
         let platform = PlatformRecordStore::new(scenario.pool.clone());
         for record in [
             PlatformRecord::Checkpoint(CheckpointRecord {
-                execution:      0,
-                firing:         0,
-                attempt:        Some(1),
-                workspace:      None,
-                git_commit_sha: Some(head_sha.to_string()),
-                diff_summary:   Some(summary),
-                patch_blob:     Some(patch_blob),
-                operation:      None,
+                execution:               0,
+                firing:                  0,
+                attempt:                 Some(1),
+                workspace:               None,
+                git_commit_sha:          Some(head_sha.to_string()),
+                diff_summary:            Some(summary),
+                patch_blob:              Some(patch_blob),
+                operation:               None,
+                cumulative_diff_summary: None,
             }),
             PlatformRecord::RunDiff(RunDiffRecord {
                 base_sha:     None,

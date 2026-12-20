@@ -2643,6 +2643,17 @@ paths:
               - TB
               - BT
               - RL
+        - name: expand
+          in: query
+          required: false
+          description: |
+            Imported subworkflows to render expanded: a comma-separated list
+            of node-ID prefixes (e.g. `implement,implement.checks`), or `all`
+            to expand every subworkflow. Omitted, subworkflows render
+            collapsed.
+          schema:
+            type: string
+            example: implement,implement.checks
       responses:
         "200":
           description: SVG image of the workflow graph
@@ -2675,6 +2686,34 @@ paths:
             text/vnd.graphviz:
               schema:
                 type: string
+        "404":
+          description: Run not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/runs/{id}/graph/files:
+    get:
+      operationId: listRunGraphFiles
+      tags: [Runs]
+      summary: List workflow graph files
+      description: |
+        Returns the source of every workflow graph the run was created with:
+        the root workflow first, then each imported or child workflow by
+        path.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      responses:
+        "200":
+          description: The run's workflow graph files
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunGraphFilesResponse"
         "404":
           description: Run not found
           headers:
@@ -8879,6 +8918,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ProjectWorkflowInput"
+        pull_request:
+          description: |
+            The workflow's resolved `[run.pull_request]` settings: what a run
+            started from it publishes. Absent when the workflow opens no pull
+            request or its settings could not be resolved.
+          $ref: "#/components/schemas/PullRequestSettings"
 
     ProjectWorkflowInput:
       description: One input a workflow declares or reads.
@@ -15154,6 +15199,35 @@ components:
         diff:
           $ref: "#/components/schemas/RunDiff"
 
+    RunGraphFilesResponse:
+      description: The workflow graph files a run was created with.
+      type: object
+      additionalProperties: false
+      required:
+        - files
+      properties:
+        files:
+          type: array
+          description: The root workflow first, then the others by path.
+          items:
+            $ref: "#/components/schemas/RunGraphFile"
+
+    RunGraphFile:
+      description: One workflow graph file of a run.
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - contents
+      properties:
+        path:
+          type: string
+          description: The file's path, relative to the workflow bundle root.
+          example: workflow.fabro
+        contents:
+          type: string
+          description: The file's Graphviz DOT source.
+
     CheckpointRecord:
       description: Sequence-tagged checkpoint history entry with the diff observed at that checkpoint.
       type: object
@@ -15169,6 +15243,12 @@ components:
           $ref: "#/components/schemas/RunCheckpoint"
         diff:
           $ref: "#/components/schemas/RunDiff"
+        cumulative_diff_summary:
+          description: |
+            The workspace's whole change at this checkpoint, measured against
+            the run's base commit. Absent on checkpoints recorded before the
+            field existed.
+          $ref: "#/components/schemas/DiffSummary"
 
     ArtifactSource:
       description: Exactly one payload source; object content is owned by the containing run.
@@ -15424,6 +15504,11 @@ components:
           oneOf:
             - $ref: "#/components/schemas/RepositoryRef"
             - type: "null"
+        project:
+          description: |
+            The project whose GitHub repository the run is on, resolved when
+            the run is served. Absent when the run is on no project.
+          $ref: "#/components/schemas/ProjectRef"
         created_by:
           $ref: "#/components/schemas/Principal"
         origin:
@@ -15901,6 +15986,22 @@ components:
           type: string
           description: Human-readable run title.
           example: "PR #312 — Add OAuth2 PKCE flow"
+
+    ProjectRef:
+      description: A reference to the project a run belongs to.
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: string
+          description: The project's slug.
+          example: fabro
+        name:
+          type: string
+          example: Fabro
 
     RepositoryRef:
       description: Durable repository metadata for a run.
@@ -16598,6 +16699,7 @@ components:
         - pending
         - running
         - retrying
+        - awaiting_input
         - succeeded
         - partially_succeeded
         - failed

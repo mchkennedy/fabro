@@ -166,8 +166,8 @@ use crate::worker_token::{
     McpGrant, WorkerScopeSet, WorkerTokenKeys, issue_mcp_token, issue_worker_token_with_scopes,
 };
 use crate::{
-    canonical_host, demo, diagnostics, run_agent_default, run_manifest, security_headers,
-    static_files, web_auth,
+    canonical_host, demo, diagnostics, project_attention, run_agent_default, run_manifest,
+    security_headers, static_files, web_auth,
 };
 
 mod automation_scheduler;
@@ -1579,6 +1579,25 @@ pub(crate) struct AskFabroReadiness {
     default_model: Option<String>,
 }
 
+/// Fills a run's served-time fields: Ask Fabro readiness and its project.
+pub(crate) struct RunDecorator {
+    ask_fabro: AskFabroReadiness,
+    projects:  Vec<fabro_project::Project>,
+}
+
+impl RunDecorator {
+    pub(crate) fn decorate(&self, run: fabro_types::Run) -> fabro_types::Run {
+        let mut run = self.ask_fabro.decorate(run);
+        run.project = project_attention::project_of(&run, &self.projects).map(|project| {
+            fabro_types::ProjectRef {
+                id:   project.id.to_string(),
+                name: project.name.clone(),
+            }
+        });
+        run
+    }
+}
+
 impl AskFabroReadiness {
     pub(crate) fn decorate(&self, mut run: fabro_types::Run) -> fabro_types::Run {
         run.ask_fabro = self.ask_fabro_for(&run);
@@ -1802,17 +1821,35 @@ impl AppState {
     }
 
     pub(crate) async fn decorate_run_summary(&self, run: fabro_types::Run) -> fabro_types::Run {
-        self.ask_fabro_readiness().await.decorate(run)
+        self.run_decorator().await.decorate(run)
     }
 
     pub(crate) async fn decorate_run_summaries(
         &self,
         runs: Vec<fabro_types::Run>,
     ) -> Vec<fabro_types::Run> {
-        let readiness = self.ask_fabro_readiness().await;
+        let decorator = self.run_decorator().await;
         runs.into_iter()
-            .map(|run| readiness.decorate(run))
+            .map(|run| decorator.decorate(run))
             .collect()
+    }
+
+    /// What a served run is decorated with: Ask Fabro readiness and the
+    /// projects a run's repository is matched against. Resolve it once per
+    /// request; it reads credentials and the project table.
+    pub(crate) async fn run_decorator(&self) -> RunDecorator {
+        let ask_fabro = self.ask_fabro_readiness().await;
+        let projects = match self.project_store().list().await {
+            Ok(projects) => projects,
+            Err(err) => {
+                tracing::warn!(error = %err, "Listing projects to decorate runs failed");
+                Vec::new()
+            }
+        };
+        RunDecorator {
+            ask_fabro,
+            projects,
+        }
     }
 
     pub(crate) async fn ask_fabro_readiness(&self) -> AskFabroReadiness {

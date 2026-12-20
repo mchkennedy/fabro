@@ -112,6 +112,9 @@ pub enum StageState {
     Pending,
     Running,
     Retrying,
+    /// The stage is blocked waiting for a human (or an agent's question) to
+    /// be answered. In flight, not terminal.
+    AwaitingInput,
     Succeeded,
     PartiallySucceeded,
     Failed,
@@ -379,6 +382,7 @@ mod tests {
         assert!(StageState::Cancelled.is_terminal());
         assert!(!StageState::Retrying.is_terminal());
         assert!(!StageState::Running.is_terminal());
+        assert!(!StageState::AwaitingInput.is_terminal());
     }
 
     #[test]

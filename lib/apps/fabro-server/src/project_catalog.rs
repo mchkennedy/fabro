@@ -62,6 +62,7 @@ fn describe(checkout: &Path, slug: String) -> ProjectWorkflow {
                 slug,
                 description: None,
                 inputs: Vec::new(),
+                pull_request: None,
             };
         }
     };
@@ -122,6 +123,10 @@ fn describe(checkout: &Path, slug: String) -> ProjectWorkflow {
         slug,
         description,
         inputs: inputs.into_values().collect(),
+        // The resolved `[run.pull_request]` needs the server and project
+        // layers a run's settings are built from; until the catalog resolves
+        // them, it names none.
+        pull_request: None,
     }
 }
 
@@ -364,9 +369,9 @@ issue_number = ""
     #[test]
     fn missing_inputs_names_required_inputs_absent_or_null() {
         let workflow = ProjectWorkflow {
-            slug:        "brief".to_string(),
-            description: None,
-            inputs:      vec![
+            slug:         "brief".to_string(),
+            description:  None,
+            inputs:       vec![
                 ProjectWorkflowInput {
                     name:     "request".to_string(),
                     default:  serde_json::Value::Null,
@@ -378,6 +383,7 @@ issue_number = ""
                     required: false,
                 },
             ],
+            pull_request: None,
         };
         let mut inputs = serde_json::Map::new();
         assert_eq!(missing_inputs(&workflow, &inputs), ["request"]);

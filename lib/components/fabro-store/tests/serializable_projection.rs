@@ -72,9 +72,10 @@ fn serializable_projection_round_trips_and_trims_bulky_node_fields() {
     });
     projection.status = RunStatus::Running;
     projection.checkpoints.push(CheckpointRecord {
-        seq:        7,
-        checkpoint: sample_checkpoint(),
-        diff:       RunDiff::default(),
+        seq:                     7,
+        checkpoint:              sample_checkpoint(),
+        diff:                    RunDiff::default(),
+        cumulative_diff_summary: None,
     });
     let sandbox_plan = RunSandboxPlan {
         provider: SandboxProviderKind::LOCAL,
@@ -200,9 +201,10 @@ fn projection_query_methods_expose_common_state() {
     projection.status = RunStatus::Dead;
     projection.archived_at = Some(Utc::now());
     projection.checkpoints.push(CheckpointRecord {
-        seq:        7,
-        checkpoint: sample_checkpoint(),
-        diff:       RunDiff::default(),
+        seq:                     7,
+        checkpoint:              sample_checkpoint(),
+        diff:                    RunDiff::default(),
+        cumulative_diff_summary: None,
     });
     projection.pending_interviews =
         BTreeMap::from([("q-1".to_string(), fabro_store::PendingInterviewRecord {

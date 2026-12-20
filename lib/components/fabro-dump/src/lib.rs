@@ -549,9 +549,10 @@ mod tests {
             reason: SuccessReason::Completed,
         };
         projection.checkpoints.push(CheckpointRecord {
-            seq:        7,
-            checkpoint: sample_checkpoint(),
-            diff:       RunDiff::default(),
+            seq:                     7,
+            checkpoint:              sample_checkpoint(),
+            diff:                    RunDiff::default(),
+            cumulative_diff_summary: None,
         });
         projection.conclusion = Some(Conclusion {
             timestamp:            Utc

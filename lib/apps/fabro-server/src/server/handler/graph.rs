@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use fabro_api::types::{RunGraphFile, RunGraphFilesResponse};
+use fabro_workflow::workflow_bundle::RunDefinition;
+
 use super::super::{
     ApiError, AppState, AsyncWriteExt, Command, EnvVars, IntoResponse, Json, LazyLock, Path,
     PathBuf, Query, RenderWorkflowGraphDirection, RenderWorkflowGraphRequest, RequiredUser,
@@ -15,6 +18,7 @@ pub(super) fn run_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/runs/{id}/graph", get(get_graph))
         .route("/runs/{id}/graph/source", get(get_graph_source))
+        .route("/runs/{id}/graph/files", get(list_graph_files))
 }
 
 const RENDER_ERROR_PREFIX: &[u8] = b"RENDER_ERROR:";
@@ -312,5 +316,122 @@ async fn get_graph_source(
     match load_run_dot_source(&state, &id).await {
         Ok(dot) => (StatusCode::OK, [("content-type", "text/vnd.graphviz")], dot).into_response(),
         Err(response) => response,
+    }
+}
+
+/// The path a run's only graph file is served under when the run records no
+/// definition to name it.
+const FALLBACK_GRAPH_FILE_PATH: &str = "workflow.fabro";
+
+async fn list_graph_files(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let id = match parse_run_id_path(&id) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+
+    let projection = match state.load_run_projection(&id).await {
+        Ok(projection) => projection,
+        Err(err) => return err.into_response(),
+    };
+
+    let definition = match projection.spec.definition_blob.as_ref() {
+        Some(hash) => match state.store_ref().blobs().read(hash).await {
+            Ok(Some(bytes)) => match serde_json::from_slice::<RunDefinition>(&bytes) {
+                Ok(definition) => Some(definition),
+                Err(err) => {
+                    tracing::warn!(run_id = %id, error = %err, "Run definition blob did not parse; serving the graph source");
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(err) => {
+                return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+
+    let files = if let Some(definition) = definition {
+        graph_files_of(definition)
+    } else {
+        match load_run_dot_source(&state, &id).await {
+            Ok(dot) => vec![RunGraphFile {
+                path:     FALLBACK_GRAPH_FILE_PATH.to_string(),
+                contents: dot,
+            }],
+            Err(response) => return response,
+        }
+    };
+
+    (StatusCode::OK, Json(RunGraphFilesResponse { files })).into_response()
+}
+
+/// Every workflow graph in `definition`, root first, then the rest by path.
+/// The definition blob is unredacted, so each source passes through the
+/// redaction stored events get before it is served.
+fn graph_files_of(definition: RunDefinition) -> Vec<RunGraphFile> {
+    let root = definition.workflow_path;
+    let mut workflows = definition.workflows.into_iter().collect::<Vec<_>>();
+    workflows.sort_by(|(left, _), (right, _)| {
+        (left != &root)
+            .cmp(&(right != &root))
+            .then_with(|| left.to_string().cmp(&right.to_string()))
+    });
+    workflows
+        .into_iter()
+        .map(|(path, workflow)| RunGraphFile {
+            path:     path.to_string(),
+            contents: fabro_redact::redact_string(&workflow.source),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod graph_files_tests {
+    use std::collections::HashMap;
+
+    use fabro_workflow::ManifestPath;
+    use fabro_workflow::workflow_bundle::{BundledWorkflow, RunDefinition};
+
+    use super::graph_files_of;
+
+    fn workflow(path: &str, source: &str) -> (ManifestPath, BundledWorkflow) {
+        let path = ManifestPath::from_wire(path).unwrap();
+        (path.clone(), BundledWorkflow {
+            path,
+            source: source.to_string(),
+            config: None,
+            files: HashMap::new(),
+        })
+    }
+
+    #[test]
+    fn root_workflow_is_listed_first_then_others_by_path() {
+        let definition = RunDefinition {
+            workflow_path: ManifestPath::from_wire("workflow.fabro").unwrap(),
+            workflows:     HashMap::from([
+                workflow("lib/verify.fabro", "digraph verify {}"),
+                workflow("workflow.fabro", "digraph root {}"),
+                workflow("lib/checks.fabro", "digraph checks {}"),
+            ]),
+        };
+
+        let files = graph_files_of(definition);
+
+        let paths = files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [
+            "workflow.fabro",
+            "lib/checks.fabro",
+            "lib/verify.fabro"
+        ]);
+        assert_eq!(files[0].contents, "digraph root {}");
     }
 }

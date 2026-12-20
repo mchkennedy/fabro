@@ -231,6 +231,7 @@ mod tests {
                 diff_summary: None,
                 patch_blob: None,
                 operation: None,
+                cumulative_diff_summary: None,
             }),
             position: Some(StagePosition {
                 execution: 0,

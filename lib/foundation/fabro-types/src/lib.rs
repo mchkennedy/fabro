@@ -163,9 +163,10 @@ pub use run_sandbox::{
 };
 pub use run_stream::{RunStreamItem, RunStreamItemKind, petri_event_name};
 pub use run_summary::{
-    AskFabro, AskFabroUnavailableReason, AutomationRef, ResolvedAutomationGitWorkflowSource, Run,
-    RunApproval, RunApprovalState, RunError, RunLifecycle, RunLinks, RunModel, RunOrigin,
-    RunOriginKind, RunSize, RunTimestamps, WorkflowRef,
+    AskFabro, AskFabroUnavailableReason, AutomationRef, ProjectRef,
+    ResolvedAutomationGitWorkflowSource, Run, RunApproval, RunApprovalState, RunError,
+    RunLifecycle, RunLinks, RunModel, RunOrigin, RunOriginKind, RunSize, RunTimestamps,
+    WorkflowRef,
 };
 pub use run_title::{
     MAX_RUN_TITLE_CHARS, RunTitleError, infer_run_title, normalize_explicit_run_title,

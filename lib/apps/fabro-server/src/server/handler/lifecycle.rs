@@ -6,17 +6,16 @@ use fabro_store::platform_records::{PlatformRecord, RunLifecycleKind, RunLifecyc
 use tokio::time::{Instant, sleep_until};
 
 use super::super::{
-    ApiError, AppState, AskFabroReadiness, BatchDeleteRunsRequest, BatchDeleteRunsResponse,
-    BatchDeleteRunsResult, BatchDeleteRunsResultOutcome, BatchDeleteRunsSummary,
-    BatchRunLifecycleRequest, BatchRunLifecycleResponse, BatchRunLifecycleResult,
-    BatchRunLifecycleResultOutcome, BatchRunLifecycleSummary, DeleteRunOutcome, DeleteRunSandbox,
-    DenyRunRequest, FailureReason, IntoResponse, Json, Path, PendingReason, Principal,
-    RequireRunManagementTarget, RequiredUser, Response, Router, RunAnswerTransport,
-    RunControlAction, RunExecutionMode, RunId, RunRunnableSource, RunStatus, StartRunRequest,
-    State, StatusCode, Storage, WORKER_CANCEL_GRACE, WorkflowError, append_control_request,
-    apply_lifecycle_to_managed_run, clear_live_run_state, delete_run_internal, durable_run_status,
-    load_pending_control, managed_run, parse_run_id_path, persist_cancelled_run_status, post,
-    reject_if_archived, run_records,
+    ApiError, AppState, BatchDeleteRunsRequest, BatchDeleteRunsResponse, BatchDeleteRunsResult,
+    BatchDeleteRunsResultOutcome, BatchDeleteRunsSummary, BatchRunLifecycleRequest,
+    BatchRunLifecycleResponse, BatchRunLifecycleResult, BatchRunLifecycleResultOutcome,
+    BatchRunLifecycleSummary, DeleteRunOutcome, DeleteRunSandbox, DenyRunRequest, FailureReason,
+    IntoResponse, Json, Path, PendingReason, Principal, RequireRunManagementTarget, RequiredUser,
+    Response, Router, RunAnswerTransport, RunControlAction, RunDecorator, RunExecutionMode, RunId,
+    RunRunnableSource, RunStatus, StartRunRequest, State, StatusCode, Storage, WORKER_CANCEL_GRACE,
+    WorkflowError, append_control_request, apply_lifecycle_to_managed_run, clear_live_run_state,
+    delete_run_internal, durable_run_status, load_pending_control, managed_run, parse_run_id_path,
+    persist_cancelled_run_status, post, reject_if_archived, run_records,
 };
 use crate::worker_runtime::WorkerRef;
 
@@ -842,14 +841,14 @@ async fn batch_run_archive_action(
         Err(err) => return err.into_response(),
     };
 
-    // Resolve Ask Fabro readiness once per batch instead of inside each
-    // per-item summary lookup; readiness is identical for every run in the
-    // request and resolving it performs LLM credential work.
-    let readiness = state.ask_fabro_readiness().await;
+    // Resolve the run decorator once per batch instead of inside each
+    // per-item summary lookup; it is identical for every run in the request
+    // and resolving it performs LLM credential work and a project read.
+    let decorator = state.run_decorator().await;
     let mut results = Vec::with_capacity(ids.len());
     for id in ids {
         results.push(
-            batch_run_archive_item(state.as_ref(), &readiness, actor.clone(), id, action).await,
+            batch_run_archive_item(state.as_ref(), &decorator, actor.clone(), id, action).await,
         );
     }
 
@@ -942,7 +941,7 @@ fn batch_delete_success(
 
 async fn batch_run_archive_item(
     state: &AppState,
-    readiness: &AskFabroReadiness,
+    decorator: &RunDecorator,
     actor: Principal,
     id: RunId,
     action: ArchiveAction,
@@ -965,7 +964,7 @@ async fn batch_run_archive_item(
             run_id: id.to_string(),
             ok: true,
             outcome,
-            run: Some(readiness.decorate(summary)),
+            run: Some(decorator.decorate(summary)),
             error: None,
         },
         Ok(None) => batch_result_failure(

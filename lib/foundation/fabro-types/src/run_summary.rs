@@ -58,6 +58,10 @@ pub struct Run {
     pub automation:       Option<AutomationRef>,
     #[serde(default)]
     pub repository:       Option<RepositoryRef>,
+    /// The project whose repository the run is on, resolved when the run is
+    /// served; absent when the run is on no project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project:          Option<ProjectRef>,
     pub created_by:       Principal,
     pub origin:           RunOrigin,
     pub labels:           HashMap<String, String>,
@@ -91,6 +95,14 @@ pub struct Run {
     #[serde(default)]
     pub retried_from:     Option<RunId>,
     pub links:            RunLinks,
+}
+
+/// A reference to the project a run belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRef {
+    /// The project's slug.
+    pub id:   String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

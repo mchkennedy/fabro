@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import type { StageState } from "@qltysh/fabro-api-client";
 import {
   ArrowPathIcon,
+  ChatBubbleLeftEllipsisIcon,
   CheckCircleIcon,
   ExclamationCircleIcon,
   NoSymbolIcon,
@@ -31,6 +32,7 @@ const statusConfig: Record<StageState, { icon: ComponentType<{ className?: strin
   pending: { icon: PauseCircleIcon, color: "text-fg-muted" },
   running: { icon: ArrowPathIcon, color: "text-teal-500" },
   retrying: { icon: ArrowPathIcon, color: "text-amber" },
+  awaiting_input: { icon: ChatBubbleLeftEllipsisIcon, color: "text-amber" },
   succeeded: { icon: CheckCircleIcon, color: "text-mint" },
   partially_succeeded: { icon: ExclamationCircleIcon, color: "text-amber" },
   failed: { icon: XCircleIcon, color: "text-coral" },

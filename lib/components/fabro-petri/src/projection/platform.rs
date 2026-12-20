@@ -101,6 +101,7 @@ impl RunView {
                         patch,
                         summary: record.diff_summary,
                     },
+                    cumulative_diff_summary: record.cumulative_diff_summary,
                 });
             }
             PlatformRecord::ArtifactCollected(record) => {

@@ -207,6 +207,7 @@ fn main() {
         ("RunSize", "fabro_types::RunSize", &[]),
         ("DiffSummary", "fabro_types::DiffSummary", &[]),
         ("RepositoryRef", "fabro_types::RepositoryRef", &[]),
+        ("ProjectRef", "fabro_types::ProjectRef", &[]),
         ("WorkflowSettings", "fabro_types::WorkflowSettings", &[]),
         // Run-level GitHub integration settings reuse the canonical resolved
         // types instead of generating parallel API DTOs; the wire shape is
@@ -702,6 +703,11 @@ fn main() {
         (
             "MergeMethod",
             "fabro_types::settings::run::MergeStrategy",
+            &[],
+        ),
+        (
+            "PullRequestSettings",
+            "fabro_types::settings::run::PullRequestSettings",
             &[],
         ),
         ("SecretType", "fabro_types::SecretType", &[]),

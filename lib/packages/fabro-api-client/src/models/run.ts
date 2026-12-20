@@ -27,6 +27,9 @@ import type { DiffSummary } from './diff-summary';
 import type { Principal } from './principal';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ProjectRef } from './project-ref';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { PullRequestLink } from './pull-request-link';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -83,6 +86,10 @@ export interface Run {
     'workflow': WorkflowRef;
     'automation': AutomationRef | null;
     'repository': RepositoryRef | null;
+    /**
+     * The project whose GitHub repository the run is on, resolved when the run is served. Absent when the run is on no project.
+     */
+    'project'?: ProjectRef;
     'created_by': Principal;
     'origin': RunOrigin;
     'labels': { [key: string]: string; };

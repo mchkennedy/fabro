@@ -963,14 +963,15 @@ impl FabroHooks {
                 .append(
                     &self.run_id,
                     &PlatformRecord::Checkpoint(CheckpointRecord {
-                        execution:      key.execution,
-                        firing:         key.firing,
-                        attempt:        Some(key.attempt),
-                        workspace:      None,
-                        git_commit_sha: None,
-                        diff_summary:   None,
-                        patch_blob:     None,
-                        operation:      Some(key.operation()),
+                        execution:               key.execution,
+                        firing:                  key.firing,
+                        attempt:                 Some(key.attempt),
+                        workspace:               None,
+                        git_commit_sha:          None,
+                        diff_summary:            None,
+                        patch_blob:              None,
+                        operation:               Some(key.operation()),
+                        cumulative_diff_summary: None,
                     }),
                     Some(StagePosition {
                         execution: key.execution,
@@ -1033,6 +1034,7 @@ impl FabroHooks {
             diff_summary,
             patch_blob,
             operation: Some(key.operation()),
+            cumulative_diff_summary: None,
         });
         self.records
             .append(

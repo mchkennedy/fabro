@@ -58,7 +58,8 @@ fn created_by(run: &Run, identity: &IdpIdentity) -> bool {
     matches!(&run.created_by, Principal::User(user) if &user.identity == identity)
 }
 
-fn project_of<'a>(run: &Run, projects: &'a [Project]) -> Option<&'a Project> {
+/// The project whose GitHub repository `run` is on, if any.
+pub(crate) fn project_of<'a>(run: &Run, projects: &'a [Project]) -> Option<&'a Project> {
     let repository = run.repository.as_ref()?;
     if repository.provider != RepositoryProvider::Github {
         return None;
