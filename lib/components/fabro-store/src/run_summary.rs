@@ -2,7 +2,7 @@
 //! the board and the scheduler read, derived from the projection.
 
 use fabro_types::{
-    AskFabro, RepositoryRef, Run, RunId, RunLifecycle, RunLinks, RunModel, RunOrigin,
+    AskFabro, DiffSummary, RepositoryRef, Run, RunId, RunLifecycle, RunLinks, RunModel, RunOrigin,
     RunProjection, RunSize, RunTimestamps, WorkflowRef, sum_usage,
 };
 use lithos_llm::types::Usage;
@@ -12,17 +12,7 @@ use lithos_llm::types::Usage;
 #[must_use]
 pub fn build_summary(state: &RunProjection, run_id: &RunId) -> Run {
     let goal = state.spec.graph.goal().to_string();
-    let diff_summary = state
-        .conclusion
-        .as_ref()
-        .and_then(|conclusion| conclusion.diff.summary)
-        .or_else(|| {
-            state
-                .checkpoints
-                .iter()
-                .rev()
-                .find_map(|checkpoint| checkpoint.diff.summary)
-        });
+    let diff_summary = run_diff_summary(state);
 
     let current_question = state
         .pending_interviews
@@ -106,6 +96,32 @@ pub fn build_summary(state: &RunProjection, run_id: &RunId) -> Run {
             web: state.web_url.clone(),
         },
     }
+}
+
+/// The run's change: the run's diff once it concluded, else the latest
+/// checkpoint's change against the run's base, so a stage that changed
+/// nothing (a gate, a check) does not read as an empty run mid-way. Runs
+/// recorded before checkpoints carried that fall back to the latest
+/// stage's own diff, as they always read.
+fn run_diff_summary(state: &RunProjection) -> Option<DiffSummary> {
+    state
+        .conclusion
+        .as_ref()
+        .and_then(|conclusion| conclusion.diff.summary)
+        .or_else(|| {
+            state
+                .checkpoints
+                .iter()
+                .rev()
+                .find_map(|checkpoint| checkpoint.cumulative_diff_summary)
+        })
+        .or_else(|| {
+            state
+                .checkpoints
+                .iter()
+                .rev()
+                .find_map(|checkpoint| checkpoint.diff.summary)
+        })
 }
 
 /// The run's usage: the conclusion's total once the run ended, else the sum
