@@ -8,19 +8,25 @@ import { setupReactTestEnv } from "../lib/test-utils";
 let currentGraphData: string | null | undefined;
 let currentGraphError: Error | undefined;
 let currentGraphLoading = false;
+let currentRunState: unknown;
+const graphExpandCalls: Array<string | undefined> = [];
 
 const graphMutateMock = mock(() => Promise.resolve(currentGraphData));
 
 mock.module("../lib/queries", () => ({
   useRun: () => ({ data: undefined }),
   useRunStages: () => ({ data: undefined }),
-  useRunGraph: () => ({
+  useRunGraph: (_id: string, _direction?: string, expand?: string) => {
+    graphExpandCalls.push(expand);
+    return {
     data:      currentGraphData,
     error:     currentGraphError,
     isLoading: currentGraphLoading,
     mutate:    graphMutateMock,
-  }),
+    };
+  },
   useRunGraphSource: () => ({ data: undefined }),
+  useRunState: () => ({ data: currentRunState }),
 }));
 
 mock.module("../components/run-summary-panel", () => ({
@@ -31,7 +37,7 @@ mock.module("../components/stage-sidebar", () => ({
   StageSidebar: () => <nav>stages</nav>,
 }));
 
-const { default: RunOverview } = await import("./run-overview");
+const { default: RunOverview, anchorPanShift } = await import("./run-overview");
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
@@ -92,6 +98,8 @@ afterEach(() => {
   currentGraphData = undefined;
   currentGraphError = undefined;
   currentGraphLoading = false;
+  currentRunState = undefined;
+  graphExpandCalls.length = 0;
   graphMutateMock.mockClear();
   teardownReactTestEnv();
 });
@@ -139,5 +147,99 @@ describe("RunOverview", () => {
     act(() => renderer.unmount());
     const other = renderAt("/runs/run-b");
     expect(graphTransform(other)).toBe(initial);
+  });
+});
+
+const GROUPED_STATE = {
+  spec: {
+    graph: {
+      name: "deliver",
+      nodes: Object.fromEntries(
+        ["start", "spec.draft", "spec.gate", "implement.plan", "implement.checks.verify", "implement.checks.fixup", "exit"].map(
+          (id) => [id, { label: id, kind: "agent" }],
+        ),
+      ),
+    },
+  },
+};
+
+function buttonByText(renderer: TestRenderer.ReactTestRenderer, label: string) {
+  return renderer.root.findAll((n) => n.type === "button" && n.children.includes(label))[0];
+}
+
+describe("anchorPanShift", () => {
+  const before = { left: 100, top: 200, width: 80, height: 40 };
+
+  test("left-to-right holds the left edge and vertical center", () => {
+    const after = { left: 60, top: 120, width: 400, height: 200 };
+    expect(anchorPanShift(before, after, "LR")).toEqual({ x: 40, y: 220 - 220 });
+    expect(anchorPanShift(before, { left: 130, top: 100, width: 400, height: 200 }, "LR")).toEqual({
+      x: -30,
+      y: 20,
+    });
+  });
+
+  test("top-to-bottom holds the top edge and horizontal center", () => {
+    const after = { left: 0, top: 150, width: 300, height: 500 };
+    expect(anchorPanShift(before, after, "TB")).toEqual({ x: 140 - 150, y: 50 });
+  });
+});
+
+describe("RunOverview subworkflow expansion", () => {
+  test("hides Expand all for a flat workflow", () => {
+    currentGraphData = "<svg viewBox='0 0 100 100'></svg>";
+    const renderer = renderAt("/runs/flat-run");
+    expect(buttonByText(renderer, "Expand all")).toBeUndefined();
+    expect(graphExpandCalls.at(-1)).toBeUndefined();
+  });
+
+  test("Expand all requests every group, then Collapse all returns to the collapsed render", () => {
+    currentGraphData = "<svg viewBox='0 0 100 100'></svg>";
+    currentRunState = GROUPED_STATE;
+    const renderer = renderAt("/runs/grouped-run");
+    expect(graphExpandCalls.at(-1)).toBeUndefined();
+
+    act(() => buttonByText(renderer, "Expand all").props.onClick());
+    expect(graphExpandCalls.at(-1)).toBe("implement,implement.checks,spec");
+
+    act(() => buttonByText(renderer, "Collapse all").props.onClick());
+    expect(graphExpandCalls.at(-1)).toBeUndefined();
+    expect(buttonByText(renderer, "Expand all")).toBeDefined();
+  });
+
+  test("persists the expanded groups per run in sessionStorage", () => {
+    const store = new Map<string, string>();
+    const sessionStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    const globals = globalThis as { window?: unknown };
+    const hadWindow = "window" in globals;
+    const previousWindow = globals.window;
+    globals.window = { sessionStorage };
+    try {
+      currentGraphData = "<svg viewBox='0 0 100 100'></svg>";
+      currentRunState = GROUPED_STATE;
+      const first = renderAt("/runs/persist-run");
+      act(() => buttonByText(first, "Expand all").props.onClick());
+      expect(JSON.parse(store.get("fabro:run-graph-expanded:persist-run")!)).toEqual([
+        "implement",
+        "implement.checks",
+        "spec",
+      ]);
+
+      act(() => first.unmount());
+      graphExpandCalls.length = 0;
+      renderAt("/runs/persist-run");
+      expect(graphExpandCalls[0]).toBe("implement,implement.checks,spec");
+
+      graphExpandCalls.length = 0;
+      renderAt("/runs/another-run");
+      expect(graphExpandCalls[0]).toBeUndefined();
+    } finally {
+      if (hadWindow) globals.window = previousWindow;
+      else delete globals.window;
+    }
   });
 });
