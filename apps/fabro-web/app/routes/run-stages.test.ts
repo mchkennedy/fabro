@@ -12,6 +12,7 @@ import {
   formatStageModelUsageLabel,
   groupConsecutiveTools,
   isAcpModelUsage,
+  isStageLive,
   searchableText,
   selectStageRenderer,
   turnSummary,
@@ -21,7 +22,7 @@ import {
 } from "./run-stages";
 import { threadSelectionId } from "../components/event-debug";
 import { makeUsage } from "../lib/test-fixtures";
-import { makePebbleItem } from "../lib/test-utils";
+import { makePebbleItem, makePetriItem } from "../lib/test-utils";
 import type { UnknownRecord } from "../lib/unknown";
 
 const CODE_STAGE = { name: "code", visit: 1 };
@@ -1036,5 +1037,160 @@ describe("tool batch boundaries", () => {
       kind: "group",
       childTurnIndices: group.children.map((c) => c.turnIndex),
     });
+  });
+});
+
+// ── ACP stages ──────────────────────────────────────────────────────────
+
+/** One `kind: "acp"` `session/update` envelope the `code@1` stage recorded. */
+function acpUpdate(seq: number, update: UnknownRecord): RunStreamItem {
+  return makePetriItem(
+    seq,
+    {
+      event: "step.progress.recorded",
+      firing: 1,
+      ev: {
+        custom: {
+          kind: "acp",
+          node: "code",
+          firing: 1,
+          attempt: 1,
+          event: { method: "session/update", update, session_id: "ses-1", seq },
+        },
+      },
+    },
+    { stage: CODE_STAGE },
+  );
+}
+
+function acpChunk(seq: number, text: string, extra: UnknownRecord = {}): RunStreamItem {
+  return acpUpdate(seq, { sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...extra });
+}
+
+function acpStage(state: string, extra: Partial<StageProjection> = {}): StageProjection {
+  return {
+    first_event_seq: 1,
+    state,
+    usage: makeUsage(),
+    ...extra,
+  } as StageProjection;
+}
+
+describe("buildPetriStageActivity on an ACP stage", () => {
+  const transcript = [
+    acpChunk(1, "I'll run "),
+    acpChunk(2, "the tests."),
+    acpUpdate(3, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Tests first." } }),
+    acpUpdate(4, {
+      sessionUpdate: "tool_call",
+      toolCallId: "t1",
+      title: "`cargo test`",
+      kind: "execute",
+      status: "pending",
+      rawInput: {},
+      _meta: { claudeCode: { toolName: "Bash" } },
+    }),
+    acpUpdate(5, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "in_progress", rawInput: { command: "cargo test" } }),
+    acpUpdate(6, { sessionUpdate: "usage_update", used: 10, size: 100 }),
+    acpUpdate(7, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "ok" } }],
+    }),
+    acpChunk(8, "All green."),
+  ];
+
+  test("builds the interleaved prompt, message, thought, tool and message turns", () => {
+    const stage = acpStage("succeeded", {
+      prompt: "Run the tests",
+      response: "I'll run the tests.All green.",
+    });
+    const { turns, pendingTools } = buildPetriStageActivity(transcript, stage, "agent");
+    expect(turns.map((turn) => turn.kind)).toEqual(["system", "assistant", "thought", "tool", "assistant"]);
+    expect(turns[0]).toMatchObject({ kind: "system", content: "Run the tests" });
+    expect(turns[1]).toMatchObject({ kind: "assistant", content: "I'll run the tests." });
+    expect(turns[2]).toMatchObject({ kind: "thought", content: "Tests first." });
+    expect(turns[3]).toMatchObject({
+      kind: "tool",
+      toolName: "Bash",
+      title: "`cargo test`",
+      toolKind: "execute",
+      status: "completed",
+      input: JSON.stringify({ command: "cargo test" }),
+      result: "ok",
+      isError: false,
+      durationMs: 3000,
+    });
+    // The run-on `response` blob is not appended once chunks carried the text.
+    expect(turns[4]).toMatchObject({ kind: "assistant", content: "All green." });
+    expect(pendingTools).toEqual([]);
+  });
+
+  test("falls back to the projection's response when no message chunk arrived", () => {
+    const items = [acpUpdate(1, { sessionUpdate: "available_commands_update", availableCommands: [] })];
+    const { turns } = buildPetriStageActivity(items, acpStage("succeeded", { response: "Done." }), "agent");
+    expect(turns).toEqual([expect.objectContaining({ kind: "assistant", content: "Done." })]);
+  });
+
+  test("a live stage's in-flight calls are pending tools, not turns", () => {
+    const items = transcript.slice(0, 5);
+    const { turns, pendingTools } = buildPetriStageActivity(items, acpStage("running"), "agent");
+    expect(turns.map((turn) => turn.kind)).toEqual(["assistant", "thought"]);
+    expect(pendingTools).toEqual([
+      { toolCallId: "t1", toolName: "Bash", input: JSON.stringify({ command: "cargo test" }) },
+    ]);
+  });
+
+  test("a pending call with no input yet shows its title", () => {
+    const { pendingTools } = buildPetriStageActivity(transcript.slice(0, 4), undefined, "agent");
+    expect(pendingTools).toEqual([{ toolCallId: "t1", toolName: "Bash", input: "`cargo test`" }]);
+  });
+
+  test("a stage awaiting input is live", () => {
+    const { pendingTools } = buildPetriStageActivity(
+      transcript.slice(0, 5),
+      acpStage("awaiting_input"),
+      "agent",
+    );
+    expect(pendingTools).toHaveLength(1);
+    expect(isStageLive("awaiting_input")).toBe(true);
+    expect(isStageLive("running")).toBe(true);
+    expect(isStageLive("succeeded")).toBe(false);
+    expect(isStageLive(undefined)).toBe(false);
+  });
+
+  test("a settled stage keeps an unfinished call in the transcript", () => {
+    const { turns, pendingTools } = buildPetriStageActivity(transcript.slice(0, 5), acpStage("failed"), "agent");
+    expect(pendingTools).toEqual([]);
+    expect(turns[2]).toMatchObject({ kind: "tool", status: "in_progress", durationMs: 0 });
+  });
+
+  test("a failed call is an error turn", () => {
+    const items = [
+      acpUpdate(1, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read /nope", status: "pending" }),
+      acpUpdate(2, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "failed", rawOutput: "ENOENT" }),
+    ];
+    const [turn] = buildPetriStageActivity(items, acpStage("running"), "agent").turns;
+    expect(turn).toMatchObject({ kind: "tool", isError: true, status: "failed", result: "ENOENT" });
+  });
+
+  test("thoughts and titled tools summarize, search and draw like the rest", () => {
+    const { turns } = buildPetriStageActivity(transcript, acpStage("succeeded"), "agent");
+    const thought = turns.find((turn) => turn.kind === "thought")!;
+    const tool = turns.find((turn) => turn.kind === "tool")!;
+    expect(turnSummary(thought)).toBe("Tests first.");
+    expect(turnSummary(tool)).toBe("Bash · `cargo test`");
+    expect(searchableText(tool)).toContain("cargo test");
+    expect(EVENT_KINDS).toContain("thought");
+    const items = groupConsecutiveTools(turns.map((turn, index) => ({ turn, index })));
+    const dna = buildThreadDnaItems(items, "2026-04-09T12:00:00Z");
+    expect(dna.map((item) => item.label)).toEqual([
+      "agent.message",
+      "agent.thought",
+      "Bash",
+      "agent.message",
+    ]);
+    expect(filterDisplayItems(items, EVENT_KINDS.filter((kind) => kind !== "thought"), "")).toHaveLength(3);
   });
 });

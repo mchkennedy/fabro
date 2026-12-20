@@ -3,7 +3,10 @@ import { describe, expect, test } from "bun:test";
 import { loadPetriFixture } from "./petri-fixtures";
 import type { RunStreamItem } from "@qltysh/fabro-api-client";
 
+import { makePebbleItem, makePetriItem } from "./test-utils";
+import type { UnknownRecord } from "./unknown";
 import {
+  acpTranscriptOf,
   agentEnvelopesOf,
   commandOutcomeOf,
   commandScriptOf,
@@ -12,6 +15,7 @@ import {
   deriveRunPhasesFromStream,
   extractPetriStageContext,
   findPetriEdgeForStage,
+  inferQuestionType,
   isStreamItemPayload,
   isTerminalLifecycleItem,
   itemsForStage,
@@ -25,6 +29,7 @@ import {
   platformRecordKind,
   reducerTranscriptFromProjection,
   stagesFromProjection,
+  stepLogLinesOf,
   streamItemName,
 } from "./petri-stream";
 
@@ -181,6 +186,67 @@ describe("questions", () => {
     const [pair] = parsePetriInterviewPairs([question(value)]);
     expect(pair.question.reviewTarget).toBeNull();
     expect(pair.question.question).toBe("Review the document.");
+  });
+
+  function shapedQuestion(shape: UnknownRecord, seq = 1): RunStreamItem {
+    return {
+      run_id: "run-shape",
+      stream_seq: seq,
+      kind: "petri",
+      id: `execution 0/${seq}/0`,
+      recorded_at: 1_000 * seq,
+      item: {
+        record: { body: { event: "step.progress.recorded" } },
+        derived: {
+          parsed: { kind: "question", question: { id: `q#${seq}`, text: "Pick one", ...shape } },
+        },
+      },
+    };
+  }
+
+  const OPTIONS = [
+    { key: "A", label: "Approve" },
+    { key: "R", label: "Revise" },
+  ];
+
+  test.each([null, undefined])(
+    "a question with kind %p and options is multiple choice, as the server reads it",
+    (kind) => {
+      const [pair] = parsePetriInterviewPairs([shapedQuestion({ kind, options: OPTIONS })]);
+      expect(pair.question.questionType).toBe("multiple_choice");
+      expect(pair.question.options.map((option) => option.key)).toEqual(["A", "R"]);
+    },
+  );
+
+  test.each([null, undefined])("a question with kind %p and no options is freeform", (kind) => {
+    const [noOptions] = parsePetriInterviewPairs([shapedQuestion({ kind })]);
+    expect(noOptions.question.questionType).toBe("freeform");
+    const [emptyOptions] = parsePetriInterviewPairs([shapedQuestion({ kind, options: [] })]);
+    expect(emptyOptions.question.questionType).toBe("freeform");
+  });
+
+  test("options that do not parse leave a question freeform", () => {
+    const [pair] = parsePetriInterviewPairs([
+      shapedQuestion({ options: [{ key: "A" }, { label: "no key" }] }),
+    ]);
+    expect(pair.question.options).toEqual([]);
+    expect(pair.question.questionType).toBe("freeform");
+  });
+
+  test("a kind the gate names wins over the shape", () => {
+    const [pair] = parsePetriInterviewPairs([
+      shapedQuestion({ kind: "multi_select", options: OPTIONS }),
+    ]);
+    expect(pair.question.questionType).toBe("multi_select");
+    const [freeform] = parsePetriInterviewPairs([shapedQuestion({ kind: "freeform", options: OPTIONS })]);
+    expect(freeform.question.questionType).toBe("freeform");
+  });
+
+  test("inferQuestionType falls back on the shape for a kind Fabro does not know", () => {
+    expect(inferQuestionType("bogus", OPTIONS)).toBe("multiple_choice");
+    expect(inferQuestionType("bogus", [])).toBe("freeform");
+    expect(inferQuestionType(undefined, [])).toBe("freeform");
+    expect(inferQuestionType("yes_no", [])).toBe("yes_no");
   });
 });
 
@@ -438,5 +504,317 @@ describe("stage renderers", () => {
       dropped: [],
     });
     expect(mcpReportOf(itemsForStage(hello.stream, "greet@1"))).toBeNull();
+  });
+});
+
+// ── ACP transcript ──────────────────────────────────────────────────────
+
+const ACP_STAGE = { name: "implement", visit: 1 };
+let acpSeq = 0;
+
+/** One `kind: "acp"` envelope the `implement@1` stage recorded. */
+function acp(update: UnknownRecord, opts: { method?: string; at?: number } = {}): RunStreamItem {
+  acpSeq += 1;
+  const seq = acpSeq;
+  const event: UnknownRecord =
+    opts.method && opts.method !== "session/update"
+      ? { method: opts.method, params: update, session_id: "ses-1", seq }
+      : { method: "session/update", update, session_id: "ses-1", seq };
+  const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+  if (toolCallId) event.tool_call_id = toolCallId;
+  return makePetriItem(
+    seq,
+    {
+      event: "step.progress.recorded",
+      firing: 1,
+      ev: {
+        custom: { kind: "acp", node: "implement", firing: 1, attempt: 1, scope: "s", event },
+      },
+    },
+    { stage: ACP_STAGE, recorded_at: opts.at ?? Date.parse("2026-04-09T12:00:00Z") + seq * 1000 },
+  );
+}
+
+function chunk(text: string, messageId?: string): RunStreamItem {
+  return acp({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+    ...(messageId ? { messageId } : {}),
+  });
+}
+
+function thought(text: string): RunStreamItem {
+  return acp({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text } });
+}
+
+function toolCall(id: string, extra: UnknownRecord = {}): RunStreamItem {
+  return acp({
+    sessionUpdate: "tool_call",
+    toolCallId: id,
+    title: "Terminal",
+    kind: "execute",
+    status: "pending",
+    rawInput: {},
+    _meta: { claudeCode: { toolName: "Bash" } },
+    ...extra,
+  });
+}
+
+function toolUpdate(id: string, extra: UnknownRecord): RunStreamItem {
+  return acp({ sessionUpdate: "tool_call_update", toolCallId: id, ...extra });
+}
+
+describe("acpTranscriptOf", () => {
+  test("a stage with no ACP envelopes has no transcript", () => {
+    expect(acpTranscriptOf([])).toBeNull();
+    expect(
+      acpTranscriptOf([makePebbleItem(1, "2026-04-09T12:00:00Z", ACP_STAGE, "AssistantMessage", { text: "hi" })]),
+    ).toBeNull();
+  });
+
+  test("coalesces consecutive message chunks into one message", () => {
+    const transcript = acpTranscriptOf([chunk("Hello"), chunk(", "), chunk("world.")]);
+    expect(transcript?.sawMessage).toBe(true);
+    expect(transcript?.entries).toEqual([
+      expect.objectContaining({ kind: "message", text: "Hello, world." }),
+    ]);
+  });
+
+  test("a message spans its first to its last chunk", () => {
+    const first = chunk("a");
+    const last = chunk("b");
+    const [entry] = acpTranscriptOf([first, last])!.entries;
+    expect(entry).toMatchObject({
+      startTs: new Date(first.recorded_at).toISOString(),
+      ts: new Date(last.recorded_at).toISOString(),
+    });
+  });
+
+  test("a new messageId starts a new message", () => {
+    const transcript = acpTranscriptOf([
+      chunk("First paragraph.", "m1"),
+      chunk(" More.", "m1"),
+      chunk("Second message.", "m2"),
+    ]);
+    expect(transcript?.entries.map((entry) => entry.kind === "message" && entry.text)).toEqual([
+      "First paragraph. More.",
+      "Second message.",
+    ]);
+  });
+
+  test("a tool call between chunks splits the message, and the call lands between them", () => {
+    const transcript = acpTranscriptOf([
+      chunk("Let me check."),
+      toolCall("t1"),
+      toolUpdate("t1", { status: "completed" }),
+      chunk("The build passes."),
+    ]);
+    expect(transcript?.entries.map((entry) => entry.kind)).toEqual(["message", "tool", "message"]);
+    const texts = transcript?.entries.flatMap((entry) => (entry.kind === "message" ? [entry.text] : []));
+    expect(texts).toEqual(["Let me check.", "The build passes."]);
+  });
+
+  test("a tool update alone between chunks also splits the message", () => {
+    const transcript = acpTranscriptOf([
+      toolCall("t1", { status: "in_progress" }),
+      chunk("While it runs"),
+      toolUpdate("t1", { status: "completed" }),
+      chunk("it finished."),
+    ]);
+    expect(transcript?.entries.map((entry) => entry.kind)).toEqual(["tool", "message", "message"]);
+  });
+
+  test("thought chunks coalesce into a thought of their own", () => {
+    const transcript = acpTranscriptOf([
+      thought("I should "),
+      thought("read the file."),
+      chunk("Reading it now."),
+      thought("Done."),
+    ]);
+    expect(transcript?.entries).toEqual([
+      expect.objectContaining({ kind: "thought", text: "I should read the file." }),
+      expect.objectContaining({ kind: "message", text: "Reading it now." }),
+      expect.objectContaining({ kind: "thought", text: "Done." }),
+    ]);
+    expect(acpTranscriptOf([thought("only thinking")])?.sawMessage).toBe(false);
+  });
+
+  test("merges tool_call and tool_call_update by toolCallId", () => {
+    const transcript = acpTranscriptOf([
+      toolCall("t1", { title: "`cargo test`" }),
+      toolUpdate("t1", {
+        status: "in_progress",
+        rawInput: { command: "cargo test", description: "Run tests" },
+      }),
+      // An update that repeats the empty opening input does not erase it.
+      toolUpdate("t1", { rawInput: {} }),
+      toolUpdate("t1", {
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "test result: ok" } }],
+        locations: [{ path: "/repo/src/lib.rs", line: 3 }],
+      }),
+    ]);
+    expect(transcript?.entries).toHaveLength(1);
+    const [entry] = transcript!.entries;
+    expect(entry.kind).toBe("tool");
+    if (entry.kind !== "tool") return;
+    expect(entry.call).toMatchObject({
+      toolCallId: "t1",
+      toolName: "Bash",
+      title: "`cargo test`",
+      toolKind: "execute",
+      status: "completed",
+      rawInput: { command: "cargo test", description: "Run tests" },
+      output: "test result: ok",
+      locations: ["/repo/src/lib.rs"],
+    });
+    expect(entry.call.endTs).not.toBeNull();
+    expect(transcript?.pendingTools).toEqual([]);
+  });
+
+  test("names a tool by _meta.claudeCode.toolName, then name, then title", () => {
+    const transcript = acpTranscriptOf([
+      toolCall("meta"),
+      acp({ sessionUpdate: "tool_call", toolCallId: "named", name: "read_file", title: "Read x" }),
+      acp({ sessionUpdate: "tool_call", toolCallId: "titled", title: "Read /tmp/x" }),
+      acp({ sessionUpdate: "tool_call", toolCallId: "bare" }),
+    ]);
+    const names = transcript?.entries.map((entry) => entry.kind === "tool" && entry.call.toolName);
+    expect(names).toEqual(["Bash", "read_file", "Read /tmp/x", "tool"]);
+  });
+
+  test("a failed call keeps its error output; diffs and rawOutput read as text", () => {
+    const transcript = acpTranscriptOf([
+      toolCall("fail"),
+      toolUpdate("fail", { status: "failed", rawOutput: "permission denied" }),
+      toolCall("edit", { kind: "edit", _meta: { claudeCode: { toolName: "Edit" } } }),
+      toolUpdate("edit", {
+        status: "completed",
+        content: [{ type: "diff", path: "a.txt", oldText: "old", newText: "new" }],
+      }),
+    ]);
+    const calls = transcript!.entries.flatMap((entry) => (entry.kind === "tool" ? [entry.call] : []));
+    expect(calls[0]).toMatchObject({ status: "failed", output: "permission denied" });
+    expect(calls[1].output).toBe("--- a.txt\n+++ a.txt\n-old\n+new");
+  });
+
+  test("calls still pending or in progress are the live tools, in start order", () => {
+    const transcript = acpTranscriptOf([
+      toolCall("t1"),
+      toolCall("t2"),
+      toolUpdate("t2", { status: "in_progress", rawInput: { file_path: "/tmp/x" } }),
+      toolCall("t3"),
+      toolUpdate("t3", { status: "completed" }),
+    ]);
+    expect(transcript?.pendingTools.map((call) => [call.toolCallId, call.status])).toEqual([
+      ["t1", "pending"],
+      ["t2", "in_progress"],
+    ]);
+  });
+
+  test("an update for a call never opened still makes a call", () => {
+    const transcript = acpTranscriptOf([toolUpdate("late", { status: "completed", title: "Late" })]);
+    expect(transcript?.entries).toEqual([
+      { kind: "tool", call: expect.objectContaining({ toolCallId: "late", status: "completed" }) },
+    ]);
+  });
+
+  test("ignores non-transcript notifications without splitting a message", () => {
+    const transcript = acpTranscriptOf([
+      chunk("Hello "),
+      acp({ sessionUpdate: "usage_update", used: 1000, size: 200000 }),
+      acp({ sessionUpdate: "session_info_update", title: "Session" }),
+      acp({ sessionUpdate: "available_commands_update", availableCommands: [] }),
+      acp({ sessionUpdate: "auth/status_update" }),
+      acp({ sessionUpdate: "quota/status_update" }),
+      acp({ status: "ok" }, { method: "_auth/status_update" }),
+      acp({ status: "ok" }, { method: "quota/status_update" }),
+      acp({ sessionUpdate: "plan", entries: [] }),
+      acp({ sessionUpdate: "agent_message_chunk", content: { type: "image", data: "…" } }),
+      chunk("world"),
+    ]);
+    expect(transcript?.entries).toEqual([
+      expect.objectContaining({ kind: "message", text: "Hello world" }),
+    ]);
+  });
+
+  test("an ACP interrupt ends the message and stands in the transcript", () => {
+    const interrupted = makePetriItem(
+      90,
+      {
+        event: "step.progress.recorded",
+        ev: { custom: { kind: "attractor.turn.interrupted", backend: "acp", session: "ses-1" } },
+      },
+      { stage: ACP_STAGE },
+    );
+    const transcript = acpTranscriptOf([chunk("Working on"), interrupted, chunk("Steered.")]);
+    expect(transcript?.entries.map((entry) => entry.kind)).toEqual(["message", "interrupt", "message"]);
+  });
+
+  test("Pebble envelopes are not read as ACP, nor ACP envelopes as Pebble", () => {
+    const items = [chunk("acp text")];
+    expect(agentEnvelopesOf(items)).toEqual([]);
+  });
+
+  test("coalesces thousands of chunks in linear time", () => {
+    const items: RunStreamItem[] = [];
+    for (let i = 0; i < 4_000; i += 1) {
+      items.push(chunk(`w${i} `, `m${Math.floor(i / 1_000)}`));
+      if (i % 500 === 499) {
+        items.push(toolCall(`t${i}`));
+        items.push(toolUpdate(`t${i}`, { status: "completed" }));
+      }
+    }
+    const started = performance.now();
+    const transcript = acpTranscriptOf(items);
+    const elapsed = performance.now() - started;
+    const messages = transcript!.entries.filter((entry) => entry.kind === "message");
+    // Tool boundaries after chunks 499, 999, …, 3499 split the text seven
+    // times (the one after 3999 ends it); every messageId change lands on one.
+    expect(messages).toHaveLength(8);
+    expect(transcript!.entries.filter((entry) => entry.kind === "tool")).toHaveLength(8);
+    const joined = messages.map((entry) => (entry.kind === "message" ? entry.text : "")).join("");
+    expect(joined.startsWith("w0 w1 ")).toBe(true);
+    expect(joined.endsWith("w3999 ")).toBe(true);
+    expect(joined.split(" ").filter(Boolean)).toHaveLength(4_000);
+    expect(elapsed).toBeLessThan(500);
+  });
+});
+
+// ── Step logs ───────────────────────────────────────────────────────────
+
+describe("stepLogLinesOf", () => {
+  test("reads each StepEvent::Log line with its stage and stream", () => {
+    const stream = [
+      makePetriItem(
+        1,
+        { event: "step.progress.recorded", ev: { log: { stream: "stdout", line: "Compiling fabro" } } },
+        { stage: { name: "build", visit: 2, kind: "command" } },
+      ),
+      chunk("not a log"),
+      makePetriItem(
+        3,
+        { event: "step.progress.recorded", ev: { log: { stream: "stderr", line: "warning: unused" } } },
+        { stage: { name: "implement" } },
+      ),
+      makePetriItem(4, { event: "step.progress.recorded", ev: { log: { stream: "stdout", line: "" } } }),
+    ];
+    expect(stepLogLinesOf(stream)).toEqual([
+      {
+        seq: 1,
+        recordedAt: stream[0].recorded_at,
+        stageLabel: "build@2",
+        stream: "stdout",
+        line: "Compiling fabro",
+      },
+      {
+        seq: 3,
+        recordedAt: stream[2].recorded_at,
+        stageLabel: "implement@1",
+        stream: "stderr",
+        line: "warning: unused",
+      },
+      { seq: 4, recordedAt: stream[3].recorded_at, stageLabel: null, stream: "stdout", line: "" },
+    ]);
   });
 });

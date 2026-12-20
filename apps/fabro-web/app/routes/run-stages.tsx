@@ -81,8 +81,10 @@ import {
 import { costSourceTag, hasUsage, usageTokenBuckets } from "../lib/usage";
 import { plural } from "../lib/plural";
 import {
+  acpTranscriptOf,
   agentEnvelopesOf,
   commandOutcomeOf,
+  isAcpToolInFlight,
   mcpReportOf,
   commandScriptOf,
   outputLossNote,
@@ -94,6 +96,9 @@ import {
   parallelOverviewFromProjection,
   parsePetriInterviewPairs,
   reducerTranscriptFromProjection,
+  type AcpToolCall,
+  type AcpToolStatus,
+  type AcpTranscript,
   type CommandOutputLoss,
   type DebugRow,
   type StageMcpReport,
@@ -117,6 +122,7 @@ import {
   isRecord,
   type UnknownRecord,
 } from "../lib/unknown";
+import { StageState } from "@qltysh/fabro-api-client";
 import type {
   ReasoningOutput,
   RunProjection,
@@ -145,6 +151,12 @@ type TurnType =
       reasoning: ReasoningOutput | null;
     }
   | {
+      /** An ACP agent's thinking: its `agent_thought_chunk`s, joined. */
+      kind: "thought";
+      ts: string;
+      content: string;
+    }
+  | {
       kind: "tool";
       ts: string;
       toolName: string;
@@ -152,6 +164,12 @@ type TurnType =
       result: string;
       isError: boolean;
       durationMs: number;
+      /** An ACP call's lifecycle; absent for a call that only reports completion. */
+      status?: AcpToolStatus;
+      /** An ACP call's own one-line description. */
+      title?: string | null;
+      /** An ACP call's tool kind (`read`, `edit`, `execute`, …). */
+      toolKind?: string | null;
     }
   | {
       kind: "command";
@@ -186,6 +204,7 @@ export const EVENT_KINDS = [
   "pair_user",
   "pair_system",
   "assistant",
+  "thought",
   "tool",
   "command",
 ] as const;
@@ -198,6 +217,7 @@ const EVENT_KIND_LABEL: Record<EventKind, string> = {
   pair_user: "Human",
   pair_system: "System",
   assistant: "Agent",
+  thought: "Thinking",
   tool: "Tool",
   command: "Command",
 };
@@ -326,11 +346,106 @@ export interface PetriRunData {
 }
 
 /**
+ * Whether a stage is still live: running, retrying, or waiting on an answer
+ * to a question it asked. A live stage shows activity indicators instead of
+ * an empty transcript.
+ */
+export function isStageLive(state: string | null | undefined): boolean {
+  return (
+    state != null &&
+    (ACTIVE_STAGE_STATES.has(state as StageState) ||
+      state === StageState.AWAITING_INPUT)
+  );
+}
+
+function acpToolInput(call: AcpToolCall): string {
+  return isEmptyRecord(call.rawInput) ? "" : JSON.stringify(call.rawInput);
+}
+
+function isEmptyRecord(value: unknown): boolean {
+  return (
+    value == null || (isRecord(value) && Object.keys(value).length === 0)
+  );
+}
+
+function acpToolTurn(call: AcpToolCall): ToolTurn {
+  return {
+    kind: "tool",
+    ts: call.startTs,
+    toolName: call.toolName,
+    input: acpToolInput(call),
+    result: call.output,
+    isError: call.status === "failed",
+    durationMs: call.endTs ? durationBetween(call.startTs, call.endTs) : 0,
+    status: call.status,
+    title: call.title,
+    toolKind: call.toolKind,
+  };
+}
+
+/**
+ * The live tool line of an in-flight ACP call: its input once an update
+ * brought one, else the agent's title for it (`rawInput` opens empty).
+ */
+function acpPendingTool(call: AcpToolCall): PendingToolCall {
+  return {
+    toolCallId: call.toolCallId,
+    toolName: call.toolName,
+    input: acpToolInput(call) || (call.title ?? ""),
+  };
+}
+
+/**
+ * Append an ACP stage's transcript to its turns: messages, thoughts and
+ * finished tool calls where they happened. A call still in flight is a live
+ * tool line while the stage runs; once the stage settles, it stays in the
+ * transcript with the status it last reported.
+ */
+function appendAcpTurns(
+  turns: TurnType[],
+  transcript: AcpTranscript,
+  settled: boolean,
+): PendingToolCall[] {
+  for (const entry of transcript.entries) {
+    switch (entry.kind) {
+      case "message":
+        turns.push({
+          kind: "assistant",
+          ts: entry.ts,
+          content: entry.text,
+          inputTokens: 0,
+          outputTokens: 0,
+          toolCallCount: null,
+          reasoning: null,
+        });
+        break;
+      case "thought":
+        turns.push({ kind: "thought", ts: entry.ts, content: entry.text });
+        break;
+      case "tool":
+        if (settled || !isAcpToolInFlight(entry.call.status)) {
+          turns.push(acpToolTurn(entry.call));
+        }
+        break;
+      case "interrupt":
+        turns.push({
+          kind: "interrupt",
+          ts: entry.ts,
+          content: "Interrupted — waiting for steering",
+        });
+        break;
+    }
+  }
+  return settled ? [] : transcript.pendingTools.map(acpPendingTool);
+}
+
+/**
  * The turns of a stage that ran on Petri: the prompt the projection holds,
- * the Pebble envelopes the stage's step recorded (assistant messages, tool
- * calls, interrupts), and, when no envelope carried the answer, the
- * projection's response as the one assistant turn. A command stage is one
- * command turn from its `step.started` and final `step.finished`.
+ * the backend envelopes the stage's step recorded — Pebble's assistant
+ * messages, tool calls and interrupts, or an ACP agent's coalesced messages,
+ * thoughts and merged tool calls — and, when no envelope carried the answer,
+ * the projection's response as the one assistant turn. A command stage is
+ * one command turn from its `step.started` and final `step.finished`.
  */
 export function buildPetriStageActivity(
   items: RunStreamItem[],
@@ -367,6 +482,7 @@ export function buildPetriStageActivity(
   }
 
   const envelopes = agentEnvelopesOf(items);
+  const acp = acpTranscriptOf(items);
   // The prompt is the session's `UserInput`; the projection's `prompt` stands
   // in for a stage whose session recorded none (a prompt node).
   if (stage?.prompt && !envelopes.some((envelope) => envelope.variant === "UserInput")) {
@@ -435,6 +551,14 @@ export function buildPetriStageActivity(
         break;
     }
   }
+  let acpPendingTools: PendingToolCall[] = [];
+  if (acp) {
+    // A stage with no projection yet is one whose first events just
+    // arrived: still live.
+    const settled = stage != null && !isStageLive(stage.state);
+    acpPendingTools = appendAcpTurns(turns, acp, settled);
+    if (acp.sawMessage) sawAssistantMessage = true;
+  }
   if (!sawAssistantMessage && stage?.response) {
     const tokens = stage.usage?.tokens;
     turns.push({
@@ -450,11 +574,14 @@ export function buildPetriStageActivity(
 
   return {
     turns,
-    pendingTools: Array.from(pendingTools, ([toolCallId, tool]) => ({
-      toolCallId,
-      toolName: tool.toolName,
-      input: tool.input,
-    })),
+    pendingTools: [
+      ...Array.from(pendingTools, ([toolCallId, tool]) => ({
+        toolCallId,
+        toolName: tool.toolName,
+        input: tool.input,
+      })),
+      ...acpPendingTools,
+    ],
   };
 }
 
@@ -785,17 +912,18 @@ export function buildThreadDnaItems(
           });
           advance(tsMs);
           break;
-        case "assistant": {
+        case "assistant":
+        case "thought": {
           // turn.ts is the moment the assistant message arrived (end of
           // generation). Its bar covers the gap from the last activity to
           // that moment: the model's response time, tool-call-only responses
-          // included.
+          // included. A thought is the same kind of generation.
           const startSourceMs = prevEndMs ?? tsMs;
           const startMs = Math.max(0, startSourceMs - anchorMs);
           const durationMs = Math.max(0, tsMs - startSourceMs);
           out.push({
             category: "agent",
-            label: "agent.message",
+            label: turn.kind === "thought" ? "agent.thought" : "agent.message",
             startMs,
             durationMs,
             selection,
@@ -950,6 +1078,8 @@ function turnLabel(turn: TurnType): string {
       return "System";
     case "assistant":
       return "Agent";
+    case "thought":
+      return "Thinking";
     case "tool":
       return "Tool";
     case "command":
@@ -971,6 +1101,8 @@ function turnTone(turn: TurnType): string {
       return "bg-amber/15 text-amber";
     case "assistant":
       return "bg-teal-500/15 text-teal-500";
+    case "thought":
+      return "bg-overlay-strong text-fg-3";
     case "tool":
     case "command":
       return "bg-mint/15 text-mint";
@@ -1023,6 +1155,7 @@ export function turnSummary(turn: TurnType): string {
     case "interrupt":
     case "pair_user":
     case "pair_system":
+    case "thought":
       return oneLine(turn.content);
     case "assistant": {
       const line = oneLine(nonBlankAssistantContent(turn) ?? "");
@@ -1035,8 +1168,14 @@ export function turnSummary(turn: TurnType): string {
       }
       return "Model response contained no text";
     }
-    case "tool":
-      return humanizeToolName(turn.toolName);
+    case "tool": {
+      const name = humanizeToolName(turn.toolName);
+      // An ACP call's title says what it did (`cargo test`, `Read src/x.rs`).
+      const title = turn.title ? oneLine(turn.title) : "";
+      return title && title !== turn.toolName && title !== name
+        ? `${name} · ${title}`
+        : name;
+    }
     case "command":
       return oneLine(turn.script) || (turn.running ? "running…" : "");
   }
@@ -1064,6 +1203,7 @@ export function turnMetric(turn: TurnType): string | null {
     case "system":
     case "pair_user":
     case "pair_system":
+    case "thought":
       return null;
   }
 }
@@ -1075,6 +1215,7 @@ export function searchableText(turn: TurnType): string {
     case "interrupt":
     case "pair_user":
     case "pair_system":
+    case "thought":
       return turn.content;
     case "assistant": {
       // Text-free responses are findable by the copy the thread shows.
@@ -1082,7 +1223,7 @@ export function searchableText(turn: TurnType): string {
       return content ?? turnSummary(turn);
     }
     case "tool":
-      return `${humanizeToolName(turn.toolName)} ${turn.toolName} ${turn.input} ${turn.result}`;
+      return `${humanizeToolName(turn.toolName)} ${turn.toolName} ${turn.title ?? ""} ${turn.input} ${turn.result}`;
     case "command":
       return turn.script;
   }
@@ -1110,7 +1251,14 @@ function EventRow({
     <span className="inline-flex items-center justify-end gap-1.5 font-mono text-xs tabular-nums text-fg-muted">
       {turn.kind === "tool" && turn.isError && (
         <span className="rounded bg-coral/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-coral">
-          Error
+          {turn.status === "failed" ? "Failed" : "Error"}
+        </span>
+      )}
+      {/* A call the transcript keeps while it never finished: the stage
+          settled before the agent reported it done. */}
+      {turn.kind === "tool" && turn.status && isAcpToolInFlight(turn.status) && (
+        <span className="rounded bg-overlay-strong px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-fg-3">
+          Incomplete
         </span>
       )}
       {MetricIcon && <MetricIcon className="size-3" aria-hidden="true" />}
@@ -1214,6 +1362,13 @@ function ToolGroupRow({
 }
 
 const COLLAPSIBLE_PREVIEW_CHARS = 280;
+
+const ACP_TOOL_STATUS_LABEL: Record<AcpToolStatus, string> = {
+  pending: "Pending",
+  in_progress: "In progress",
+  completed: "Completed",
+  failed: "Failed",
+};
 
 /**
  * Shared disclosure for long stage text. By default it preserves raw text;
@@ -1356,19 +1511,45 @@ export function EventDetails({
         </>
       )}
 
+      {turn.kind === "thought" && (
+        <DetailField label="Reasoning">
+          <CollapsibleContent
+            text={turn.content}
+            textClassName="wrap-break-word whitespace-pre-wrap"
+          />
+        </DetailField>
+      )}
+
       {turn.kind === "tool" && (
         <>
           {!hideMeta && (
             <DetailField label="Tool" mono>
               {humanizeToolName(turn.toolName)}{" "}
               <span className="text-fg-muted">({turn.toolName})</span>
+              {turn.toolKind && (
+                <span className="text-fg-muted"> · {turn.toolKind}</span>
+              )}
+            </DetailField>
+          )}
+          {turn.title && turn.title !== turn.toolName && (
+            <DetailField label="Title" mono>
+              {turn.title}
+            </DetailField>
+          )}
+          {turn.status && (
+            <DetailField label="Status" mono>
+              {ACP_TOOL_STATUS_LABEL[turn.status]}
             </DetailField>
           )}
           <DetailField label="Input">
-            <JsonBlock value={turn.input} />
+            <JsonBlock value={turn.input || "{}"} />
           </DetailField>
           <DetailField label={turn.isError ? "Error" : "Result"}>
-            <JsonBlock value={turn.result} />
+            {turn.result || !turn.status ? (
+              <JsonBlock value={turn.result} />
+            ) : (
+              <span className="text-fg-muted">No output reported</span>
+            )}
           </DetailField>
         </>
       )}
@@ -1657,6 +1838,62 @@ function ChatLiveToolLine({ tool }: { tool: PendingToolCall }) {
   );
 }
 
+// An ACP agent's thinking, collapsed to a one-line preview: a thought can
+// run thousands of characters, and the answer it led to matters more.
+function ChatThoughtBlock({ content }: { content: string }) {
+  return (
+    <details className="group rounded-md border border-line bg-panel-alt/50 text-xs text-fg-muted">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 select-none hover:text-fg-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-500 [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon
+          className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
+          aria-hidden="true"
+        />
+        <span className="shrink-0 font-medium">Thinking</span>
+        <span className="min-w-0 truncate italic group-open:hidden">
+          {oneLine(content)}
+        </span>
+      </summary>
+      <p className="border-t border-line px-3 py-2 wrap-break-word whitespace-pre-wrap text-fg-3">
+        {content}
+      </p>
+    </details>
+  );
+}
+
+/**
+ * What a live stage shows while nothing is in flight: never a blank pane. A
+ * stage waiting on an answer is static (the dock carries the one animated
+ * awaiting-input cue); otherwise a spinner says the agent is connecting or
+ * working.
+ */
+export function StageLiveIndicator({
+  stage,
+  hasActivity,
+}: {
+  stage: Stage;
+  hasActivity: boolean;
+}) {
+  if (stage.status === StageState.AWAITING_INPUT) {
+    return (
+      <div role="status" className="flex items-center gap-2.5 text-xs text-amber">
+        <span className="size-1.5 rounded-full bg-amber" aria-hidden="true" />
+        Awaiting input
+      </div>
+    );
+  }
+  const label = hasActivity
+    ? "Working…"
+    : isAcpModelUsage(stage.providerUsed)
+      ? "Connecting to ACP agent…"
+      : "Connecting to agent…";
+  return (
+    <div role="status" aria-live="polite" className="flex items-center gap-2.5 text-xs text-fg-muted">
+      <Spinner className="size-3 text-teal-500" />
+      {label}
+    </div>
+  );
+}
+
 export function StageChatView({
   turns,
   pendingTools,
@@ -1669,7 +1906,7 @@ export function StageChatView({
   className?: string;
 }) {
   const items = useMemo(() => buildChatItems(turns), [turns]);
-  const stageActive = ACTIVE_STAGE_STATES.has(stage.status);
+  const stageActive = isStageLive(stage.status);
   const duration = stage.duration === "--" ? null : stage.duration;
   let lastAssistantTurnIndex: number | null = null;
   for (let i = items.length - 1; i >= 0; i -= 1) {
@@ -1719,6 +1956,13 @@ export function StageChatView({
                 {turn.content}
               </p>
             );
+          case "thought":
+            return (
+              <ChatThoughtBlock
+                key={`turn-${turnIndex}`}
+                content={turn.content}
+              />
+            );
           case "assistant": {
             const assistantContent = nonBlankAssistantContent(turn);
             const metric = turnMetric(turn);
@@ -1756,7 +2000,20 @@ export function StageChatView({
           ))}
         </div>
       )}
+      {stageActive && pendingTools.length === 0 && (
+        <StageLiveIndicator stage={stage} hasActivity={hasAgentActivity(items)} />
+      )}
     </div>
+  );
+}
+
+/** Whether the agent has said or done anything past the prompt. */
+function hasAgentActivity(items: ChatItem[]): boolean {
+  return items.some(
+    (item) =>
+      item.kind === "tools" ||
+      item.turn.kind === "assistant" ||
+      item.turn.kind === "thought",
   );
 }
 
@@ -2102,6 +2359,41 @@ export function StageMcpServers({ report }: { report: StageMcpReport }) {
   );
 }
 
+// The Thread's live tail: the calls in flight, or what the stage is doing
+// while none is.
+function ThreadLiveActivity({
+  stage,
+  turns,
+  pendingTools,
+}: {
+  stage: Stage;
+  turns: TurnType[];
+  pendingTools: PendingToolCall[];
+}) {
+  return (
+    <div className="flex flex-col gap-2.5 px-5 py-3">
+      {pendingTools.length > 0 ? (
+        <div role="status" aria-live="polite" className="flex flex-col gap-2.5">
+          <span className="sr-only">
+            {pendingTools.length} tool{" "}
+            {plural(pendingTools.length, "call", "calls")} in progress
+          </span>
+          {pendingTools.map((tool) => (
+            <ChatLiveToolLine key={tool.toolCallId} tool={tool} />
+          ))}
+        </div>
+      ) : (
+        <StageLiveIndicator
+          stage={stage}
+          hasActivity={turns.some(
+            (turn) => turn.kind !== "system" && turn.kind !== "steer",
+          )}
+        />
+      )}
+    </div>
+  );
+}
+
 function StageActivityBody({
   effectiveTab,
   renderer,
@@ -2159,40 +2451,49 @@ function StageActivityBody({
         />
       ) : effectiveTab === "primary" ? (
         renderer === "agent" ? (
-          turns.length > 0 && visibleItems.length === 0 ? (
-            <div className="px-2 py-6 text-sm text-fg-muted">
-              No events match these filters.
-            </div>
-          ) : (
-            visibleItems.map((item) => {
-              const selection = item.selection;
-              const selectionId = threadSelectionId(selection);
-              const isSelected = threadSelectionsEqual(
-                selection,
-                panelSelection,
-              );
-              if (item.kind === "single") {
+          <>
+            {turns.length > 0 && visibleItems.length === 0 ? (
+              <div className="px-2 py-6 text-sm text-fg-muted">
+                No events match these filters.
+              </div>
+            ) : (
+              visibleItems.map((item) => {
+                const selection = item.selection;
+                const selectionId = threadSelectionId(selection);
+                const isSelected = threadSelectionsEqual(
+                  selection,
+                  panelSelection,
+                );
+                if (item.kind === "single") {
+                  return (
+                    <EventRow
+                      key={selectionId}
+                      turn={item.turn}
+                      runStart={runStart}
+                      selected={isSelected}
+                      onSelect={() => onPanelSelectionChange(selection)}
+                    />
+                  );
+                }
                 return (
-                  <EventRow
+                  <ToolGroupRow
                     key={selectionId}
-                    turn={item.turn}
+                    group={item}
                     runStart={runStart}
                     selected={isSelected}
                     onSelect={() => onPanelSelectionChange(selection)}
                   />
                 );
-              }
-              return (
-                <ToolGroupRow
-                  key={selectionId}
-                  group={item}
-                  runStart={runStart}
-                  selected={isSelected}
-                  onSelect={() => onPanelSelectionChange(selection)}
-                />
-              );
-            })
-          )
+              })
+            )}
+            {isStageLive(selectedStage.status) && (
+              <ThreadLiveActivity
+                stage={selectedStage}
+                turns={turns}
+                pendingTools={pendingTools}
+              />
+            )}
+          </>
         ) : renderer === "command" ? (
           <CommandLogs
             runId={runId}

@@ -6,7 +6,12 @@
  * keyed by `stream_seq`. The mapping from items to views follows
  * `lib/components/fabro-petri/VIEWS.md`.
  */
-import { ReviewTargetKind, StageOutcome, StageState } from "@qltysh/fabro-api-client";
+import {
+  QuestionType,
+  ReviewTargetKind,
+  StageOutcome,
+  StageState,
+} from "@qltysh/fabro-api-client";
 import type {
   ReviewTarget,
   RunProjection,
@@ -217,6 +222,22 @@ function answerText(answer: UnknownRecord): string {
   return "";
 }
 
+const QUESTION_TYPES: ReadonlySet<string> = new Set(Object.values(QuestionType));
+
+/**
+ * Fabro's question type, as the server's `question_type`
+ * (`fabro-petri/src/interview.rs`) reads it: the kind the gate names when it
+ * is one Fabro knows, else what the shape implies — multiple choice when the
+ * question offers options, freeform when it offers none.
+ */
+export function inferQuestionType(
+  kind: string | undefined,
+  options: readonly InterviewOption[],
+): string {
+  if (kind && QUESTION_TYPES.has(kind)) return kind;
+  return options.length > 0 ? QuestionType.MULTIPLE_CHOICE : QuestionType.FREEFORM;
+}
+
 /**
  * Pair each question a stage asked (`step.progress.recorded` with
  * `derived.parsed.kind === "question"`) with what resolved it: the delivered
@@ -245,14 +266,15 @@ export function parsePetriInterviewPairs(stream: PetriStream): HumanInterviewPai
       const id = getString(question, "id");
       if (!id) continue;
       const timeoutMs = getNumber(question, "timeout_ms");
+      const options = parseOptions(question?.options);
       askedAt.set(id, item.recorded_at);
       pairs.set(id, {
         question: {
           ts: streamItemTs(item),
           questionId: id,
           question: getString(question, "text") ?? "",
-          questionType: getString(question, "kind") ?? "freeform",
-          options: parseOptions(question?.options),
+          questionType: inferQuestionType(getString(question, "kind"), options),
+          options,
           allowFreeform: getBool(question, "freeform") === true,
           timeoutSeconds: timeoutMs !== undefined ? Math.round(timeoutMs / 1000) : null,
           contextDisplay: getString(question, "context") ?? null,
@@ -585,7 +607,11 @@ export function agentEnvelopesOf(items: PetriStream): PetriAgentEnvelope[] {
     if (petriEventName(item) !== "step.progress.recorded") continue;
     const custom = getObject(getObject(petriBody(item), "ev"), "custom");
     const envelope = getObject(custom, "event");
-    if (!custom || !envelope || !getString(custom, "kind")) continue;
+    const kind = getString(custom, "kind");
+    if (!custom || !envelope || !kind) continue;
+    // ACP's envelopes carry the agent's JSON-RPC notification, not a Pebble
+    // event: `acpTranscriptOf` reads them.
+    if (kind === ACP_ENVELOPE_KIND) continue;
     const event = getObject(envelope, "event");
     if (!event) continue;
     let variant: string | null = null;
@@ -603,6 +629,402 @@ export function agentEnvelopesOf(items: PetriStream): PetriAgentEnvelope[] {
       payload,
       sessionId: getString(envelope, "session_id") ?? null,
       parentSessionId: getString(envelope, "parent_session_id") ?? null,
+    });
+  }
+  return out;
+}
+
+// ── ACP transcript ──────────────────────────────────────────────────────
+
+/** The custom event kind Petri records an ACP agent's notifications under. */
+export const ACP_ENVELOPE_KIND = "acp";
+
+/** The custom event kind an agent step reports a host's interrupt under. */
+export const AGENT_INTERRUPTED_EVENT = "attractor.turn.interrupted";
+
+/**
+ * The `session/update` kinds that are not part of the conversation: account,
+ * quota and session bookkeeping, the agent's slash commands, and context
+ * usage (which the projection folds into the stage's usage). The transcript
+ * skips them, as it skips any kind it does not know.
+ */
+export const ACP_NON_TRANSCRIPT_UPDATES: ReadonlySet<string> = new Set([
+  "auth/status_update",
+  "_auth/status_update",
+  "quota/status_update",
+  "session_info_update",
+  "available_commands_update",
+  "current_mode_update",
+  "usage_update",
+]);
+
+/** An ACP tool call's lifecycle, as `tool_call` and its updates report it. */
+export type AcpToolStatus = "pending" | "in_progress" | "completed" | "failed";
+
+const ACP_TOOL_STATUSES: ReadonlySet<string> = new Set<AcpToolStatus>([
+  "pending",
+  "in_progress",
+  "completed",
+  "failed",
+]);
+
+/** Whether an ACP tool call has not finished yet. */
+export function isAcpToolInFlight(status: AcpToolStatus): boolean {
+  return status === "pending" || status === "in_progress";
+}
+
+/**
+ * One tool call of an ACP session: its `tool_call` merged with every
+ * `tool_call_update` that names the same `toolCallId`. The call opens with
+ * `rawInput: {}` and `status: "pending"`; its updates bring the input, the
+ * status and the output.
+ */
+export interface AcpToolCall {
+  toolCallId: string;
+  /** `_meta.claudeCode.toolName`, else `name`, else the title. */
+  toolName: string;
+  /** The agent's own one-line description, e.g. `` `cargo test` ``. */
+  title: string | null;
+  /** ACP's tool kind: `read`, `edit`, `execute`, `search`, `fetch`, … */
+  toolKind: string | null;
+  status: AcpToolStatus;
+  /** The last non-empty `rawInput`, or `{}` while none has arrived. */
+  rawInput: unknown;
+  /** The call's output: its text and diff content, else its `rawOutput`. */
+  output: string;
+  /** The paths the call reports touching. */
+  locations: string[];
+  /** When the call was first seen. */
+  startTs: string;
+  /** When the call first reported `completed` or `failed`. */
+  endTs: string | null;
+}
+
+/** One entry of an ACP stage's transcript, in the order it happened. */
+export type AcpTranscriptEntry =
+  | {
+      kind: "message";
+      /** The first chunk's time. */
+      startTs: string;
+      /** The last chunk's time: when the message finished arriving. */
+      ts: string;
+      text: string;
+      messageId: string | null;
+    }
+  | { kind: "thought"; startTs: string; ts: string; text: string }
+  | { kind: "tool"; call: AcpToolCall }
+  | { kind: "interrupt"; ts: string };
+
+/** What a stage's ACP session said, normalized for the stage views. */
+export interface AcpTranscript {
+  entries: AcpTranscriptEntry[];
+  /** The calls still pending or in progress, in the order they started. */
+  pendingTools: AcpToolCall[];
+  /** Whether any `agent_message_chunk` carried text. */
+  sawMessage: boolean;
+}
+
+/** A text segment under construction: its chunks join once, at the end. */
+interface SegmentBuilder {
+  kind: "message" | "thought";
+  startTs: string;
+  ts: string;
+  parts: string[];
+  messageId: string | null;
+}
+
+interface ToolBuilder {
+  call: AcpToolCall;
+  metaName: string | null;
+  name: string | null;
+  contentText: string | null;
+  rawOutputText: string | null;
+}
+
+type EntryBuilder =
+  | { kind: "segment"; segment: SegmentBuilder }
+  | { kind: "tool"; tool: ToolBuilder }
+  | { kind: "interrupt"; ts: string };
+
+function isEmptyInput(value: unknown): boolean {
+  if (value == null) return true;
+  if (typeof value === "string") return value.length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  return isRecord(value) && Object.keys(value).length === 0;
+}
+
+function stringifyOutput(value: unknown): string | null {
+  if (value == null) return null;
+  if (typeof value === "string") return value || null;
+  if (isEmptyInput(value)) return null;
+  return JSON.stringify(value, null, 2);
+}
+
+function diffText(path: string, oldText: string | undefined, newText: string): string {
+  const lines = [`--- ${path}`, `+++ ${path}`];
+  if (oldText) for (const line of oldText.split("\n")) lines.push(`-${line}`);
+  for (const line of newText.split("\n")) lines.push(`+${line}`);
+  return lines.join("\n");
+}
+
+/**
+ * The text of an ACP tool call's `content` collection: its text blocks, its
+ * diffs as `---`/`+++` hunks, and a marker for an embedded terminal.
+ */
+function toolContentText(content: unknown[]): string {
+  const parts: string[] = [];
+  for (const entry of content) {
+    if (!isRecord(entry)) continue;
+    switch (getString(entry, "type")) {
+      case "content": {
+        const block = getObject(entry, "content");
+        const text = getString(block, "text");
+        if (getString(block, "type") === "text" && text) parts.push(text);
+        break;
+      }
+      case "diff": {
+        const path = getString(entry, "path") ?? "";
+        const newText = typeof entry.newText === "string" ? entry.newText : "";
+        parts.push(diffText(path, getString(entry, "oldText"), newText));
+        break;
+      }
+      case "terminal": {
+        const id = getString(entry, "terminalId");
+        if (id) parts.push(`[terminal ${id}]`);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return parts.join("\n\n");
+}
+
+function mergeToolUpdate(tool: ToolBuilder, update: UnknownRecord, ts: string): void {
+  const { call } = tool;
+  const metaName = getString(getObject(getObject(update, "_meta"), "claudeCode"), "toolName");
+  if (metaName) tool.metaName = metaName;
+  const name = getString(update, "name");
+  if (name) tool.name = name;
+  const title = getString(update, "title");
+  if (title) call.title = title;
+  const toolKind = getString(update, "kind");
+  if (toolKind) call.toolKind = toolKind;
+  const status = getString(update, "status");
+  if (status && ACP_TOOL_STATUSES.has(status)) {
+    call.status = status as AcpToolStatus;
+    if (!isAcpToolInFlight(call.status) && call.endTs === null) call.endTs = ts;
+  }
+  // The opening `tool_call` carries `rawInput: {}`: an empty input never
+  // replaces one an update already brought.
+  if ("rawInput" in update && !isEmptyInput(update.rawInput)) call.rawInput = update.rawInput;
+  // ACP replaces the content collection on each update that carries one.
+  const content = getArray(update, "content");
+  if (content) tool.contentText = toolContentText(content) || null;
+  if ("rawOutput" in update) {
+    tool.rawOutputText = stringifyOutput(update.rawOutput) ?? tool.rawOutputText;
+  }
+  const locations = getArray(update, "locations");
+  if (locations) {
+    call.locations = locations
+      .map((location) => getString(location, "path"))
+      .filter((path): path is string => Boolean(path));
+  }
+}
+
+function finishTool(tool: ToolBuilder): AcpToolCall {
+  const { call } = tool;
+  call.toolName = tool.metaName ?? tool.name ?? call.title ?? "tool";
+  call.output = tool.contentText ?? tool.rawOutputText ?? "";
+  return call;
+}
+
+/** An ACP envelope's recorded exchange, or `undefined` for any other item. */
+function acpExchangeOf(item: RunStreamItem): UnknownRecord | undefined {
+  if (petriEventName(item) !== "step.progress.recorded") return undefined;
+  const custom = getObject(getObject(petriBody(item), "ev"), "custom");
+  if (getString(custom, "kind") !== ACP_ENVELOPE_KIND) return undefined;
+  return getObject(custom, "event");
+}
+
+function isAcpInterrupt(item: RunStreamItem): boolean {
+  if (petriEventName(item) !== "step.progress.recorded") return false;
+  const custom = getObject(getObject(petriBody(item), "ev"), "custom");
+  return (
+    getString(custom, "kind") === AGENT_INTERRUPTED_EVENT &&
+    getString(custom, "backend") === ACP_ENVELOPE_KIND
+  );
+}
+
+/**
+ * The transcript of a stage's ACP session, from the `kind: "acp"` envelopes
+ * Petri records with `step.progress.recorded` (`{kind, node, firing,
+ * attempt, scope, event}`, `event` being `{method: "session/update", update,
+ * session_id, seq, tool_call_id?}`). `null` when the stage recorded none.
+ *
+ * - Consecutive `agent_message_chunk` text joins into one message. A new
+ *   message starts when the `messageId` changes, or after a tool call, a
+ *   thought or an interrupt came between two chunks.
+ * - Consecutive `agent_thought_chunk` text joins into one thought the same way.
+ * - `tool_call` and every `tool_call_update` merge by `toolCallId` into one
+ *   call, placed where it was first seen.
+ * - Every other update (`ACP_NON_TRANSCRIPT_UPDATES`, plans, the agent's echo
+ *   of the prompt) and every other method is not part of the transcript.
+ *
+ * One pass, linear in the number of items: a long session records thousands
+ * of chunks, and chunks collect in arrays that join once per segment.
+ */
+export function acpTranscriptOf(items: PetriStream): AcpTranscript | null {
+  const builders: EntryBuilder[] = [];
+  const tools = new Map<string, ToolBuilder>();
+  let open: SegmentBuilder | null = null;
+  let sawEnvelope = false;
+  let sawMessage = false;
+
+  for (const item of items) {
+    if (isAcpInterrupt(item)) {
+      open = null;
+      builders.push({ kind: "interrupt", ts: streamItemTs(item) });
+      continue;
+    }
+    const exchange = acpExchangeOf(item);
+    if (!exchange) continue;
+    sawEnvelope = true;
+    if (getString(exchange, "method") !== "session/update") continue;
+    const update = getObject(exchange, "update");
+    const kind = getString(update, "sessionUpdate");
+    if (!update || !kind) continue;
+    const ts = streamItemTs(item);
+
+    switch (kind) {
+      case "agent_message_chunk":
+      case "agent_thought_chunk": {
+        const content = getObject(update, "content");
+        if (getString(content, "type") !== "text") break;
+        const text = typeof content?.text === "string" ? content.text : "";
+        if (!text) break;
+        const segmentKind = kind === "agent_message_chunk" ? "message" : "thought";
+        if (segmentKind === "message") sawMessage = true;
+        const messageId = getString(update, "messageId") ?? null;
+        const continues =
+          open !== null &&
+          open.kind === segmentKind &&
+          (messageId === null || open.messageId === null || open.messageId === messageId);
+        if (open !== null && continues) {
+          open.parts.push(text);
+          open.ts = ts;
+          open.messageId ??= messageId;
+        } else {
+          open = { kind: segmentKind, startTs: ts, ts, parts: [text], messageId };
+          builders.push({ kind: "segment", segment: open });
+        }
+        break;
+      }
+      case "tool_call":
+      case "tool_call_update": {
+        open = null;
+        const id = getString(update, "toolCallId") ?? getString(exchange, "tool_call_id");
+        if (!id) break;
+        let tool = tools.get(id);
+        if (!tool) {
+          tool = {
+            call: {
+              toolCallId: id,
+              toolName: "",
+              title: null,
+              toolKind: null,
+              status: "pending",
+              rawInput: {},
+              output: "",
+              locations: [],
+              startTs: ts,
+              endTs: null,
+            },
+            metaName: null,
+            name: null,
+            contentText: null,
+            rawOutputText: null,
+          };
+          tools.set(id, tool);
+          builders.push({ kind: "tool", tool });
+        }
+        mergeToolUpdate(tool, update, ts);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  if (!sawEnvelope) return null;
+
+  const entries: AcpTranscriptEntry[] = [];
+  const pendingTools: AcpToolCall[] = [];
+  for (const builder of builders) {
+    switch (builder.kind) {
+      case "segment": {
+        const { segment } = builder;
+        const text = segment.parts.join("");
+        if (segment.kind === "message") {
+          entries.push({
+            kind: "message",
+            startTs: segment.startTs,
+            ts: segment.ts,
+            text,
+            messageId: segment.messageId,
+          });
+        } else {
+          entries.push({ kind: "thought", startTs: segment.startTs, ts: segment.ts, text });
+        }
+        break;
+      }
+      case "tool": {
+        const call = finishTool(builder.tool);
+        entries.push({ kind: "tool", call });
+        if (isAcpToolInFlight(call.status)) pendingTools.push(call);
+        break;
+      }
+      case "interrupt":
+        entries.push({ kind: "interrupt", ts: builder.ts });
+        break;
+    }
+  }
+  return { entries, pendingTools, sawMessage };
+}
+
+// ── Step logs ───────────────────────────────────────────────────────────
+
+/**
+ * One line a step wrote, from a `step.progress.recorded` whose event is a
+ * `StepEvent::Log` (`ev.log = {stream, line}`): a command's or a container's
+ * stdout and stderr, an ACP agent's stderr.
+ */
+export interface StepLogLine {
+  /** The `stream_seq`: the line's key and its order. */
+  seq: number;
+  /** When the line was recorded, as epoch milliseconds. */
+  recordedAt: number;
+  /** The stage label (`node@visit`), or the node's name for a lowering node. */
+  stageLabel: string | null;
+  stream: "stdout" | "stderr";
+  line: string;
+}
+
+/** The step log lines of a run's stream, in stream order. */
+export function stepLogLinesOf(stream: PetriStream): StepLogLine[] {
+  const out: StepLogLine[] = [];
+  for (const item of stream) {
+    if (petriEventName(item) !== "step.progress.recorded") continue;
+    const log = getObject(getObject(petriBody(item), "ev"), "log");
+    if (!log) continue;
+    const line = typeof log.line === "string" ? log.line : null;
+    if (line === null) continue;
+    out.push({
+      seq: item.stream_seq,
+      recordedAt: item.recorded_at,
+      stageLabel: petriStageLabel(item) ?? getString(subjectNode(item), "name") ?? null,
+      stream: getString(log, "stream") === "stderr" ? "stderr" : "stdout",
+      line,
     });
   }
   return out;
