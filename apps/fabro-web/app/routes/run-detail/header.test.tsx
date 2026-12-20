@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { createElement } from "react";
+import TestRenderer, { act } from "react-test-renderer";
+import { MemoryRouter } from "react-router";
+import type { Run } from "@qltysh/fabro-api-client";
+
+import { makeProjectRun } from "../../lib/project-fixtures";
+import { setupReactTestEnv, textContent } from "../../lib/test-utils";
+
+let renderer: TestRenderer.ReactTestRenderer;
+let teardown: () => void;
+
+const passthrough = ({ children }: any) => createElement("span", null, children);
+mock.module("../../components/editable-run-title", () => ({
+  EditableRunTitle: ({ title }: { title: string }) => createElement("h1", null, title),
+}));
+mock.module("../../components/pull-request-control", () => ({ PullRequestControl: () => null }));
+mock.module("../../components/size-chip", () => ({ SizeChip: () => null }));
+mock.module("./actions", () => ({ ActionsMenu: () => null }));
+mock.module("../../components/ui", () => ({
+  HoverCard: passthrough,
+  Tooltip: passthrough,
+  PopoverHeader: passthrough,
+  PopoverRow: passthrough,
+  PopoverRows: passthrough,
+  PRIMARY_BUTTON_CLASS: "",
+  SECONDARY_BUTTON_CLASS: "",
+}));
+mock.module("../../lib/queries", () => ({ useRunPullRequest: () => ({ data: undefined }) }));
+
+const { RunDetailHeader, runHeaderStatusLabel } = await import("./header");
+const { buildRunDetailRun } = await import("./model");
+mock.restore();
+
+function render(summary: Run) {
+  act(() => {
+    renderer = TestRenderer.create(
+      <MemoryRouter>
+        <RunDetailHeader
+          runId={summary.id}
+          run={buildRunDetailRun(summary)}
+          summary={summary}
+          fullHeight={false}
+          now={Date.parse("2026-12-01T12:05:00Z")}
+          actions={{
+            approval: { visible: false, pending: false, onApprove: () => {} },
+            menu: {} as any,
+            askTrigger: null,
+          }}
+        />
+      </MemoryRouter>,
+    );
+  });
+}
+
+function breadcrumb() {
+  const nav = renderer.root.find((node) => node.type === "nav" && node.props["aria-label"] === "Breadcrumb");
+  return {
+    text: textContent(nav),
+    links: nav.findAll((node) => typeof node.props.to === "string").map((node) => node.props.to as string),
+  };
+}
+
+const deliverWorkflow = { slug: "deliver", name: "Deliver", graph_name: null, node_count: 0, edge_count: 0 };
+
+describe("RunDetailHeader", () => {
+  beforeEach(() => {
+    teardown = setupReactTestEnv();
+  });
+
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    teardown();
+  });
+
+  test("leads back through the run's project when it has one", () => {
+    render(
+      makeProjectRun("run-1", {
+        title: "Ship dark mode",
+        workflow: deliverWorkflow,
+        project: { id: "regcom", name: "RegCom" },
+      }),
+    );
+
+    const crumbs = breadcrumb();
+    expect(crumbs.text).toBe("ProjectsRegComDeliverShip dark mode");
+    expect(crumbs.links.slice(0, 2)).toEqual(["/projects", "/projects/regcom"]);
+    const chip = renderer.root.find(
+      (node) => node.props.to === "/projects/regcom" && node.props.title === "Open project RegCom",
+    );
+    expect(textContent(chip)).toBe("RegCom");
+  });
+
+  test("falls back to the runs list when the run is on no project", () => {
+    render(makeProjectRun("run-1", { title: "Ship dark mode", workflow: deliverWorkflow }));
+
+    const crumbs = breadcrumb();
+    expect(crumbs.text).toBe("RunsDeliverShip dark mode");
+    expect(crumbs.links[0]).toBe("/runs");
+    expect(renderer.root.findAll((node) => String(node.props.to ?? "").startsWith("/projects"))).toHaveLength(0);
+  });
+
+  test("a run blocked on a person reads Blocked · Awaiting input", () => {
+    const blocked = makeProjectRun("run-1", {
+      lifecycle: {
+        ...makeProjectRun("x").lifecycle,
+        status: { kind: "blocked", blocked_reason: "human_input_required" },
+      },
+    });
+    render(blocked);
+    expect(textContent(renderer.root)).toContain("Blocked · Awaiting input");
+    expect(runHeaderStatusLabel(makeProjectRun("run-2"), "Running")).toBe("Running");
+  });
+});

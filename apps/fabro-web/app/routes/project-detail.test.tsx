@@ -98,6 +98,21 @@ describe("Project overview", () => {
     expect(renderer.root.findAll((node) => node.props.to === "/runs/run-1").length).toBe(1);
   });
 
+  test("shows the project id beside its name only when they differ", () => {
+    const idBadges = () =>
+      renderer.root.findAll(
+        (node) => node.type === "span" && node.props.className === "font-mono text-xs text-fg-muted",
+      );
+    render();
+    expect(idBadges().map((node) => textContent(node))).toEqual(["web-app"]);
+    act(() => renderer.unmount());
+
+    project = makeProject({ id: "regcom", name: "regcom" });
+    render();
+    expect(idBadges()).toHaveLength(0);
+    expect(renderer.root.findAllByType("h2").some((node) => textContent(node) === "regcom")).toBe(true);
+  });
+
   test("says when nothing is running", () => {
     runs = runPage([]);
     expect(render()).toContain("Nothing is running on this project.");

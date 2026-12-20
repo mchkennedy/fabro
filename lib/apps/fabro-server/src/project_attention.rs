@@ -41,9 +41,8 @@ pub(crate) fn attention_items(
                 title: run.title.clone(),
                 workflow: run
                     .workflow
-                    .slug
-                    .clone()
-                    .or_else(|| run.workflow.display_name().map(str::to_string))
+                    .display_name()
+                    .map(str::to_string)
                     .unwrap_or_default(),
                 summary,
                 at,
@@ -252,6 +251,25 @@ mod tests {
         assert_eq!(items[1].summary, "Known enough to build?");
         assert_eq!(items[1].run_id, question.id.to_string());
         assert_eq!(items[1].workflow, "brief");
+    }
+
+    #[test]
+    fn the_workflow_is_named_by_its_display_name() {
+        let mut named = blocked_with_question();
+        named.workflow.name = Some("Deliver".to_string());
+        named.workflow.slug = Some("deliver".to_string());
+        let mut graph_only = blocked_with_question();
+        graph_only.workflow.slug = None;
+        graph_only.workflow.graph_name = Some("Brief".to_string());
+        graph_only.timestamps.last_event_at = Some("2026-12-14T10:04:00Z".parse().unwrap());
+
+        let items = attention_items(&[named, graph_only], &[project()], None, now());
+
+        let workflows = items
+            .iter()
+            .map(|item| item.workflow.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(workflows, ["Deliver", "Brief"]);
     }
 
     #[test]

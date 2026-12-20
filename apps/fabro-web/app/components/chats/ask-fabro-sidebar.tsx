@@ -98,6 +98,7 @@ export default function AskFabroSidebar({
     <aside
       aria-label="Ask Fabro"
       aria-hidden={!isOpen}
+      inert={!isOpen}
       style={{ width: isOpen ? width : 0 }}
       className={`h-full shrink-0 overflow-hidden ${
         isDragging

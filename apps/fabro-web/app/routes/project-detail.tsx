@@ -125,7 +125,9 @@ function ProjectHeader({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-3">
             <h2 className="text-xl font-semibold text-fg">{project.name}</h2>
-            <span className="font-mono text-xs text-fg-muted">{project.id}</span>
+            {project.id !== project.name ? (
+              <span className="font-mono text-xs text-fg-muted">{project.id}</span>
+            ) : null}
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-xs text-fg-muted">
             <a

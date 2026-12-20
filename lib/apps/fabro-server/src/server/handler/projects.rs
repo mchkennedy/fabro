@@ -306,8 +306,15 @@ pub(in crate::server) async fn load_catalog(
         }
     }
     let root = checkout.path().join("repo");
+    let defaults = project_catalog::CatalogRunDefaults {
+        run:               state.manifest_run_defaults().as_ref().clone(),
+        environments:      state.environment_store().catalog_layer().as_ref().clone(),
+        mcp_catalog:       state.mcp_server_store().catalog_settings(),
+        acp_agent_catalog: state.acp_agent_store().catalog_settings(),
+        environment_id:    project.environment_id.clone(),
+    };
     let (setup, workflows) = task::spawn_blocking(move || {
-        let read = project_catalog::read_catalog(&root);
+        let read = project_catalog::read_catalog(&root, &defaults);
         drop(checkout);
         read
     })
@@ -680,8 +687,8 @@ issue_number = ""
                 "slug": "brief",
                 "description": "Investigate a question",
                 "inputs": [
-                    {"name": "issue_number", "default": "", "required": false},
                     {"name": "request", "default": null, "required": true},
+                    {"name": "issue_number", "default": "", "required": false},
                 ],
             }])
         );
