@@ -147,6 +147,9 @@
 .graph-svg ellipse[stroke="#357f9e"],
 .graph-svg polygon[stroke="#357f9e"] { stroke: #67B2D7; }
 .graph-svg [fill="#1a1a1a"] { fill: #c6d4e0; }
+/* Collapsed subworkflow nodes expand on click; expanded clusters collapse from their chip. */
+.graph-svg .subworkflow-collapsed:hover > :is(ellipse, polygon, path) { filter: brightness(1.3); }
+.graph-svg .graph-collapse-chip:hover circle { filter: brightness(1.6); }
 
 /* ---------------------------------------------------------------------------
  * assistant-ui theme overrides (--aui-* variables) — mapped to Fabro tokens.

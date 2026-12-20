@@ -39,6 +39,7 @@ import type {
   PullRequestResponse,
   RunAgentDefault,
   RunArtifactListResponse,
+  RunGraphFilesResponse,
   RunProjection,
   Run,
   RunStreamItem,
@@ -351,10 +352,35 @@ export function useRunStages(id: string | undefined) {
   );
 }
 
-export function useRunGraph(id: string | undefined, direction?: RunGraphDirection) {
+/**
+ * The run's rendered graph SVG. `expand` is the comma-separated list of
+ * subworkflow prefixes to draw as clusters (or `all`); omitted draws every
+ * subworkflow collapsed. The previous SVG stays while an expand/collapse
+ * refetches, so the graph never blanks.
+ */
+export function useRunGraph(
+  id: string | undefined,
+  direction?: RunGraphDirection,
+  expand?: string,
+) {
+  // The collapsed render keeps the shared key, which run events invalidate.
+  const key = id
+    ? expand
+      ? ([...queryKeys.runs.graph(id, direction), expand] as const)
+      : queryKeys.runs.graph(id, direction)
+    : null;
   return useSWR<string | null>(
-    id ? queryKeys.runs.graph(id, direction) : null,
-    () => apiNullableData(() => runsApi.retrieveRunGraph(id!, direction)),
+    key,
+    () => apiNullableData(() => runsApi.retrieveRunGraph(id!, direction, expand)),
+    { keepPreviousData: true },
+  );
+}
+
+/** Every workflow file the run's graph was built from: the root first, then imports. */
+export function useRunGraphFiles(id: string | undefined) {
+  return useSWR<RunGraphFilesResponse | null>(
+    id ? ([...queryKeys.runs.graphSource(id), "files"] as const) : null,
+    () => apiNullableData(() => runsApi.listRunGraphFiles(id!)),
   );
 }
 
