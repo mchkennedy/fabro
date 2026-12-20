@@ -8,7 +8,10 @@
 # JSON string per line. ACP_MODELS, a JSON list of `[value, name]` pairs,
 # makes it offer those models (the first is current) and the reasoning
 # efforts `low` and `high` (`low` is current) as session config options, and
-# take `session/set_config_option`.
+# take `session/set_config_option`. ACP_TELEMETRY, when set, makes each turn
+# report what Claude Code reports around its answer: its slash commands, a
+# Read call created with an empty input and given its input and result as
+# updates, and a usage_update with the context window and the model.
 import json
 import os
 import sys
@@ -47,6 +50,44 @@ def respond(message, result):
     send({"jsonrpc": "2.0", "id": message["id"], "result": result})
 
 
+def update(body):
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {"sessionId": SESSION, "update": body},
+    })
+
+
+def telemetry(turn):
+    meta = {"claudeCode": {"toolName": "Read"}}
+    call = "toolu_read_%d" % turn
+    update({
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": [{"name": "review", "description": "Review the diff"}],
+    })
+    update({
+        "_meta": meta, "toolCallId": call, "sessionUpdate": "tool_call", "name": "Read",
+        "rawInput": {}, "status": "pending", "title": "Read File", "kind": "read",
+        "content": [], "locations": [],
+    })
+    update({
+        "_meta": meta, "toolCallId": call, "sessionUpdate": "tool_call_update",
+        "rawInput": {"file_path": "/workspace/README.md"}, "title": "Read README.md",
+        "locations": [{"path": "/workspace/README.md"}],
+    })
+    update({
+        "_meta": meta, "toolCallId": call, "sessionUpdate": "tool_call_update",
+        "status": "completed", "rawOutput": "1\t# Readme",
+    })
+    update({
+        "sessionUpdate": "usage_update", "used": 1200 * turn, "size": 200000,
+        "_meta": {"_claude/model": "claude-sonnet-5-5"},
+    })
+
+
+TURNS = {"count": 0}
+
+
 def prompt_turn(message):
     blocks = message.get("params", {}).get("prompt", [])
     text = "".join(block.get("text", "") for block in blocks if isinstance(block, dict))
@@ -63,6 +104,9 @@ def prompt_turn(message):
         if key in text:
             reply = value
             break
+    TURNS["count"] += 1
+    if os.environ.get("ACP_TELEMETRY"):
+        telemetry(TURNS["count"])
     send({
         "jsonrpc": "2.0",
         "method": "session/update",

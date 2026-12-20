@@ -1256,6 +1256,15 @@ async fn an_expired_question_is_pending_while_the_gate_waits_and_closes_on_the_e
         "{:?}",
         pending.status
     );
+    // The gate waits on the answer: awaiting input, not running.
+    let waiting = pending
+        .stage(&StageId::new("gate", 1))
+        .expect("the gate is a stage");
+    assert_eq!(waiting.state, StageState::AwaitingInput);
+    assert!(
+        waiting.live_wall_time_ms(chrono::Utc::now()).is_some(),
+        "the wait still counts as the stage's wall time"
+    );
 
     running.await.expect("the run task ends");
 

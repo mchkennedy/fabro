@@ -19,6 +19,7 @@ use serde_json::Value;
 use tracing::debug;
 
 use super::model::{model_ref, usage_of};
+use super::progress::acp_context_window;
 use super::sandbox::{provider_kind, sandbox_instance, sandbox_plan_of};
 use super::{FiringKey, RunView, StageRef, is_shown, node_meta_kind, stage_label, visit_of};
 
@@ -117,7 +118,7 @@ impl RunView {
                         }
                     }
                     stage.live_streaming = Some(false);
-                    apply_metrics(stage, &outcome.metrics);
+                    apply_metrics(stage, &outcome.metrics, at);
                     if is_final {
                         stage.completion = Some(completion(&outcome.status, at));
                         stage.termination = Some(match outcome.status {
@@ -227,7 +228,12 @@ impl RunView {
                                 stage.state = StageState::Pending;
                             }
                         }
-                        WaitState::Running | WaitState::AwaitingAnswer | WaitState::Cancelling => {
+                        // A question is out: a gate, or an agent that asked
+                        // mid-turn. Petri moves the firing back to `Running`
+                        // when the answer is delivered or the question
+                        // expires, and a finish ends the wait either way.
+                        WaitState::AwaitingAnswer => stage.state = StageState::AwaitingInput,
+                        WaitState::Running | WaitState::Cancelling => {
                             stage.state = StageState::Running;
                         }
                         WaitState::AwaitingRetry => stage.state = StageState::Retrying,
@@ -407,8 +413,15 @@ fn completion(status: &Status, at: DateTime<Utc>) -> StageCompletion {
 
 /// The finished attempt's metrics onto its stage: the timing and the usage
 /// the backend reported.
-fn apply_metrics(stage: &mut StageProjection, metrics: &Metrics) {
+///
+/// An agent on ACP keeps no stopwatch of its own (it reports `acp.usage`
+/// and no `pebble.*` timing), so its inference and tool time are the
+/// brackets its events opened and closed during the attempt, closed at the
+/// finish; and its last context window report (`acp.context`) stands when
+/// no `usage_update` was seen live.
+fn apply_metrics(stage: &mut StageProjection, metrics: &Metrics, at: DateTime<Utc>) {
     let custom = &metrics.custom;
+    let on_acp = custom.contains_key("acp.usage") && !custom.contains_key("pebble.usage");
     let inference = custom
         .get("pebble.inference_ms")
         .and_then(Value::as_u64)
@@ -421,8 +434,29 @@ fn apply_metrics(stage: &mut StageProjection, metrics: &Metrics) {
     let (inference, tool) = match stage.handler {
         Some(StageHandler::Prompt) => (wall, 0),
         Some(StageHandler::Command) => (0, wall),
+        _ if on_acp => {
+            stage.close_open_acp_inference(at);
+            stage.close_open_tool_batch(at);
+            (stage.live_inference_ms, stage.live_tool_ms)
+        }
         _ => (inference, tool),
     };
+    if on_acp {
+        if let Some((used, size)) = custom.get("acp.context").and_then(|context| {
+            Some((
+                context.get("used")?.as_u64()?,
+                context.get("size")?.as_u64()?,
+            ))
+        }) {
+            let observed = stage
+                .agent
+                .as_ref()
+                .is_some_and(|agent| agent.totals.context_window.is_some());
+            if !observed {
+                acp_context_window(stage, used, size, at, None);
+            }
+        }
+    }
     stage.set_authoritative_timing(StageTiming::new(wall, inference, tool).clamped_to_wall());
     if let Some(root) = usage_of(custom.get("pebble.usage")) {
         apply_agent_usage(stage, metrics, root);
@@ -519,6 +553,11 @@ mod tests {
         }
     }
 
+    /// When the attempt in a test finished.
+    fn finished_at() -> DateTime<Utc> {
+        DateTime::from_timestamp_millis(1_800_000_000_000).expect("a valid instant")
+    }
+
     fn model(provider: &str, model: &str) -> ModelRef {
         ModelRef::new(ProviderId::new(provider), ModelId::new(model))
     }
@@ -596,7 +635,7 @@ mod tests {
             ]),
         );
 
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(stage.usage, usage(120_000, 874_800));
         assert_eq!(stage.usage_by_model, vec![ModelUsage::new(
@@ -626,7 +665,7 @@ mod tests {
             ]),
         );
 
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(stage.usage, usage(120_000, 783_200));
         assert_eq!(stage.usage_by_model, vec![
@@ -654,7 +693,7 @@ mod tests {
             ]),
         );
 
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(stage.usage, usage(70_000, 380_000));
         assert_eq!(stage.usage_by_model, vec![
@@ -670,7 +709,7 @@ mod tests {
         let mut stage = agent_stage(sonnet.clone());
         let metrics = agent_metrics(usage(20_000, 145_800), subagents(&[]));
 
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(stage.usage, usage(20_000, 145_800));
         assert_eq!(stage.usage_by_model, vec![ModelUsage::new(
@@ -698,9 +737,9 @@ mod tests {
         );
         stage.usage = usage(60_000, 437_400);
 
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
         let once = (stage.usage, stage.usage_by_model.clone());
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(once.0, usage(60_000, 437_400));
         assert_eq!((stage.usage, stage.usage_by_model), once);
@@ -717,7 +756,7 @@ mod tests {
             .custom
             .insert("prompt.usage".into(), json!(usage(10_000, 72_900)));
 
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(stage.usage, usage(10_000, 72_900));
         assert!(stage.usage_by_model.is_empty());
@@ -735,7 +774,7 @@ mod tests {
             .insert("acp.usage".into(), json!(usage(12_000, 0)));
         metrics.custom.insert("acp.turns".into(), json!(2));
 
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(stage.usage, usage(12_000, 0));
         assert!(stage.usage_by_model.is_empty());
@@ -762,7 +801,7 @@ mod tests {
             metrics.custom.insert(key.into(), json!(usage(5_000, 0)));
         }
 
-        apply_metrics(&mut stage, &metrics);
+        apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(stage.usage, usage(5_000, 0));
         assert_eq!(
