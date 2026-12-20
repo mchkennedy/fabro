@@ -88,6 +88,8 @@ mock.module("../lib/queries", () => ({
     mutate:       mock(() => Promise.resolve(null)),
   }),
   useProviders: () => ({ data: null }),
+  useRunStages: () => ({ data: undefined }),
+  useRunStream: () => ({ data: undefined }),
 }));
 
 mock.module("../lib/run-events", () => ({

@@ -1,48 +1,41 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRightIcon,
-  CheckIcon,
+  ChatBubbleBottomCenterTextIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
 } from "@heroicons/react/20/solid";
-import { QuestionType } from "@qltysh/fabro-api-client";
-import type {
-  ApiQuestion,
-  InterviewOption,
-} from "@qltysh/fabro-api-client";
+import type { ApiQuestion, ReviewTarget } from "@qltysh/fabro-api-client";
 
 import {
-  useSubmitInterviewAnswer,
-  type SubmitInterviewAnswerArg,
-} from "../lib/mutations";
-import { ApiError } from "../lib/api-client";
-import { displayLabel } from "./interview-label";
+  ChoiceButtons,
+  QuestionBody,
+  useAnswerController,
+  useInterviewAnswer,
+  type AnswerController,
+} from "./interview-answer";
+import { prefersCompactDock } from "./interview-answer-model";
 import {
   ReviewTargetQuestion,
   safeReviewTarget,
 } from "./review-target-question";
+import { ReviewedFileChips } from "./reviewed-files";
 import {
-  DockComposer,
   RunDockShell,
-  DOCK_CHOICE_BUTTON,
-  DOCK_CHOICE_BUTTON_SELECTED,
+  StatusDot,
   DOCK_HEADER_BUTTON,
 } from "./run-dock";
-import { Spinner } from "./state";
-import {
-  ErrorMessage,
-  PRIMARY_BUTTON_CLASS,
-} from "./ui";
+import { ErrorMessage } from "./ui";
 
-/**
- * Options stack into a list once a label is long enough that a row of pills
- * would wrap mid-sentence.
- */
-const STACK_LABEL_LENGTH = 40;
+export {
+  prefersCompactDock,
+  shouldStackOptions,
+} from "./interview-answer-model";
 
 /** Shared by the plain question text and the review target rendering. */
 const QUESTION_TEXT = "max-w-[78ch] text-base/6 font-medium text-pretty text-fg";
 
-type SubmitInterviewAnswer = SubmitInterviewAnswerArg["answer"];
+const DOCK_LABEL = "Interview question";
 
 export interface InterviewDockProps {
   runId: string;
@@ -60,8 +53,9 @@ export function InterviewDock({ runId, questions }: InterviewDockProps) {
   const moreCount = questions.length - 1;
 
   return (
-    // Keyed by question id, so a new question always arrives expanded with an
-    // empty composer. A collapsed panel can never silently block a run.
+    // Keyed by question id, so a new question always arrives in its own
+    // layout — never collapsed — with an empty composer. A collapsed panel
+    // can never silently block a run.
     <InterviewQuestionDock
       key={question.id}
       runId={runId}
@@ -74,6 +68,11 @@ export function InterviewDock({ runId, questions }: InterviewDockProps) {
   );
 }
 
+/**
+ * One question in the dock. A single pick among a few short answers opens as
+ * a compact one-row bar; everything else, and any question whose answer
+ * failed to send, opens expanded with the context and the composer.
+ */
 function InterviewQuestionDock({
   runId,
   question,
@@ -85,73 +84,168 @@ function InterviewQuestionDock({
   moreCount: number;
   onCycle: () => void;
 }) {
-  const submitMutation = useSubmitInterviewAnswer(runId);
-  const [error, setError] = useState<string | null>(null);
+  // The shortcut scope: it stays mounted across compact and expanded, so the
+  // keydown listener is never left on a replaced element.
+  const scopeRef = useRef<HTMLDivElement | null>(null);
+  const [expanded, setExpanded] = useState(() => !prefersCompactDock(question));
   const [collapsed, setCollapsed] = useState(false);
-  const submitting = submitMutation.isMutating;
+  const [composerAutoFocus, setComposerAutoFocus] = useState(false);
+  const expandAfterFailure = useCallback(() => setExpanded(true), []);
+  const answer = useInterviewAnswer(runId, question.id, expandAfterFailure);
+  const controller = useAnswerController({
+    question,
+    submitting: answer.submitting,
+    onSubmit: answer.submit,
+    scopeRef,
+  });
   const reviewTarget = safeReviewTarget(question.review_target);
 
-  const submit = useCallback(
-    async (answer: SubmitInterviewAnswer) => {
-      setError(null);
-      try {
-        await submitMutation.trigger({ questionId: question.id, answer });
-        return true;
-      } catch (caught) {
-        setError(interviewSubmitErrorMessage(caught));
-        return false;
-      }
-    },
-    [question.id, submitMutation],
-  );
+  const moreButton =
+    moreCount > 0 ? (
+      <button type="button" onClick={onCycle} className={DOCK_HEADER_BUTTON}>
+        <span className="tabular-nums">{moreCount}</span> more pending
+        <ArrowRightIcon className="size-3" aria-hidden="true" />
+      </button>
+    ) : null;
 
   return (
-    <RunDockShell
-      label="Interview question"
-      tone="waiting"
-      status="Awaiting input"
-      stage={question.stage}
-      peek={question.text}
-      collapsed={collapsed}
-      onCollapsedChange={setCollapsed}
-      headerActions={
-        moreCount > 0 && (
-          <button
-            type="button"
-            onClick={onCycle}
-            className={DOCK_HEADER_BUTTON}
-          >
-            <span className="tabular-nums">{moreCount}</span> more pending
-            <ArrowRightIcon className="size-3" aria-hidden="true" />
+    <div ref={scopeRef} tabIndex={-1} data-answer-scope="" className="outline-none">
+      {expanded ? (
+        <RunDockShell
+          label={DOCK_LABEL}
+          tone="waiting"
+          status="Awaiting input"
+          stage={question.stage}
+          peek={question.text}
+          collapsed={collapsed}
+          onCollapsedChange={setCollapsed}
+          headerActions={moreButton}
+          body={
+            <>
+              {reviewTarget ? (
+                <ReviewTargetQuestion
+                  target={reviewTarget}
+                  className={QUESTION_TEXT}
+                />
+              ) : (
+                <p className={QUESTION_TEXT}>{question.text}</p>
+              )}
+              {question.context_display && (
+                <ContextPanel text={question.context_display} />
+              )}
+              <ReviewedFileChips
+                key={question.id}
+                runId={runId}
+                questionText={question.text}
+              />
+            </>
+          }
+          actions={
+            <>
+              <QuestionBody
+                question={question}
+                controller={controller}
+                submitting={answer.submitting}
+                onSubmit={answer.submit}
+                composerAutoFocus={composerAutoFocus}
+              />
+              {answer.error && <ErrorMessage message={answer.error} />}
+            </>
+          }
+        />
+      ) : (
+        <CompactInterviewBar
+          runId={runId}
+          question={question}
+          reviewTarget={reviewTarget}
+          controller={controller}
+          moreButton={moreButton}
+          onExpand={() => setExpanded(true)}
+          onFeedback={() => {
+            setComposerAutoFocus(true);
+            setExpanded(true);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * The single-row dock: state, stage, the question on one line, and the
+ * answers. It wraps rather than truncating the answers on a narrow screen.
+ */
+function CompactInterviewBar({
+  runId,
+  question,
+  reviewTarget,
+  controller,
+  moreButton,
+  onExpand,
+  onFeedback,
+}: {
+  runId: string;
+  question: ApiQuestion;
+  reviewTarget: ReviewTarget | null;
+  controller: AnswerController;
+  moreButton: ReactNode;
+  onExpand: () => void;
+  onFeedback: () => void;
+}) {
+  const compactText = "min-w-0 flex-1 truncate text-sm font-medium text-fg";
+  return (
+    <section
+      aria-label={DOCK_LABEL}
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5 sm:px-6"
+    >
+      <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-2.5">
+        <StatusDot tone="waiting" />
+        <span role="status" className="shrink-0 text-sm font-medium text-fg-2">
+          Awaiting input
+        </span>
+        {question.stage && (
+          <>
+            <span className="shrink-0 text-fg-muted" aria-hidden="true">
+              ·
+            </span>
+            <span className="max-w-48 shrink-0 truncate font-mono text-xs text-fg-3">
+              {question.stage}
+            </span>
+          </>
+        )}
+        {reviewTarget ? (
+          <ReviewTargetQuestion target={reviewTarget} className={compactText} />
+        ) : (
+          <p className={compactText} title={question.text}>
+            {question.text}
+          </p>
+        )}
+      </div>
+      <ReviewedFileChips
+        key={question.id}
+        runId={runId}
+        questionText={question.text}
+      />
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        <ChoiceButtons controller={controller} />
+        {question.allow_freeform && (
+          <button type="button" onClick={onFeedback} className={DOCK_HEADER_BUTTON}>
+            <ChatBubbleBottomCenterTextIcon className="size-3.5" aria-hidden="true" />
+            Feedback…
           </button>
-        )
-      }
-      body={
-        <>
-          {reviewTarget ? (
-            <ReviewTargetQuestion
-              target={reviewTarget}
-              className={QUESTION_TEXT}
-            />
-          ) : (
-            <p className={QUESTION_TEXT}>{question.text}</p>
-          )}
-          {question.context_display && (
-            <ContextPanel text={question.context_display} />
-          )}
-        </>
-      }
-      actions={
-        <>
-          <QuestionBody
-            question={question}
-            submitting={submitting}
-            onSubmit={submit}
-          />
-          {error && <ErrorMessage message={error} />}
-        </>
-      }
-    />
+        )}
+        {moreButton}
+        <button
+          type="button"
+          onClick={onExpand}
+          aria-expanded={false}
+          aria-label={`Expand ${DOCK_LABEL}`}
+          className="inline-flex size-6.5 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-overlay hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500"
+        >
+          <ChevronUpIcon className="size-4" aria-hidden="true" />
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -194,296 +288,4 @@ export function contextPreview(text: string): string {
     lineStart = newline + 1;
   }
   return "";
-}
-
-function QuestionBody({
-  question,
-  submitting,
-  onSubmit,
-}: {
-  question: ApiQuestion;
-  submitting: boolean;
-  onSubmit: (answer: SubmitInterviewAnswer) => Promise<boolean>;
-}) {
-  switch (question.question_type) {
-    case QuestionType.YES_NO:
-      return <YesNoBody submitting={submitting} onSubmit={onSubmit} />;
-    case QuestionType.CONFIRMATION:
-      return <ConfirmationBody submitting={submitting} onSubmit={onSubmit} />;
-    case QuestionType.MULTI_SELECT:
-      return (
-        <MultiSelectBody
-          options={question.options}
-          submitting={submitting}
-          onSubmit={onSubmit}
-        />
-      );
-    case QuestionType.MULTIPLE_CHOICE:
-      return (
-        <ChoiceBody
-          options={question.options}
-          allowFreeform={question.allow_freeform}
-          submitting={submitting}
-          onSubmit={onSubmit}
-        />
-      );
-    case QuestionType.FREEFORM:
-      return (
-        <FreeformAnswer
-          submitting={submitting}
-          onSubmit={onSubmit}
-          placeholder="Write your response…"
-        />
-      );
-    default:
-      return null;
-  }
-}
-
-function YesNoBody({
-  submitting,
-  onSubmit,
-}: {
-  submitting: boolean;
-  onSubmit: (answer: SubmitInterviewAnswer) => Promise<boolean>;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      {/* react-doctor-disable-next-line react-doctor/design-no-vague-button-label -- Yes/no interview answers conventionally use the literal answer as the visible button label. */}
-      <button
-        type="button"
-        aria-label="Answer no"
-        disabled={submitting}
-        onClick={() => void onSubmit({ kind: "no" })}
-        className={DOCK_CHOICE_BUTTON}
-      >
-        No
-      </button>
-      <button
-        type="button"
-        aria-label="Answer yes"
-        disabled={submitting}
-        onClick={() => void onSubmit({ kind: "yes" })}
-        className={PRIMARY_BUTTON_CLASS}
-      >
-        {submitting ? (
-          <Spinner className="size-4" />
-        ) : (
-          <CheckIcon className="size-4" aria-hidden="true" />
-        )}
-        Yes
-      </button>
-    </div>
-  );
-}
-
-function ConfirmationBody({
-  submitting,
-  onSubmit,
-}: {
-  submitting: boolean;
-  onSubmit: (answer: SubmitInterviewAnswer) => Promise<boolean>;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        disabled={submitting}
-        onClick={() => void onSubmit({ kind: "yes" })}
-        className={PRIMARY_BUTTON_CLASS}
-      >
-        {submitting ? (
-          <Spinner className="size-4" />
-        ) : (
-          <CheckIcon className="size-4" aria-hidden="true" />
-        )}
-        Confirm
-      </button>
-    </div>
-  );
-}
-
-/**
- * Long labels wrap badly as pills, so they become a stacked list instead.
- */
-export function shouldStackOptions(options: InterviewOption[]): boolean {
-  return options.some(
-    (option) =>
-      option.label.length > STACK_LABEL_LENGTH ||
-      Boolean(option.description) ||
-      Boolean(option.preview),
-  );
-}
-
-function optionListClass(stacked: boolean): string {
-  return stacked
-    ? "flex flex-col items-stretch gap-2"
-    : "flex flex-wrap items-center gap-2";
-}
-
-function ChoiceBody({
-  options,
-  allowFreeform,
-  submitting,
-  onSubmit,
-}: {
-  options: InterviewOption[];
-  allowFreeform: boolean;
-  submitting: boolean;
-  onSubmit: (answer: SubmitInterviewAnswer) => Promise<boolean>;
-}) {
-  const stacked = shouldStackOptions(options);
-
-  return (
-    <div className="space-y-2.5">
-      {options.length > 0 && (
-        <div className={optionListClass(stacked)}>
-          {options.map((option) => (
-            <button
-              key={option.key}
-              type="button"
-              disabled={submitting}
-              onClick={() => void onSubmit({ kind: "selected", option_key: option.key })}
-              className={
-                stacked ? `${DOCK_CHOICE_BUTTON} justify-start` : DOCK_CHOICE_BUTTON
-              }
-            >
-              <OptionLabel option={option} />
-            </button>
-          ))}
-        </div>
-      )}
-      {allowFreeform && (
-        <FreeformAnswer
-          submitting={submitting}
-          onSubmit={onSubmit}
-          placeholder={
-            options.length > 0
-              ? "Or write a custom response…"
-              : "Write your response…"
-          }
-        />
-      )}
-    </div>
-  );
-}
-
-function MultiSelectBody({
-  options,
-  submitting,
-  onSubmit,
-}: {
-  options: InterviewOption[];
-  submitting: boolean;
-  onSubmit: (answer: SubmitInterviewAnswer) => Promise<boolean>;
-}) {
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-
-  function toggle(key: string) {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }
-
-  const selectedKeys: string[] = [];
-  for (const option of options) {
-    if (selected.has(option.key)) selectedKeys.push(option.key);
-  }
-
-  const stacked = shouldStackOptions(options);
-
-  return (
-    <div className="space-y-2.5">
-      <div className={optionListClass(stacked)}>
-        {options.map((option) => {
-          const isSelected = selected.has(option.key);
-          const base = isSelected ? DOCK_CHOICE_BUTTON_SELECTED : DOCK_CHOICE_BUTTON;
-          return (
-            <button
-              key={option.key}
-              type="button"
-              disabled={submitting}
-              aria-pressed={isSelected}
-              onClick={() => toggle(option.key)}
-              className={stacked ? `${base} justify-start` : base}
-            >
-              {isSelected && <CheckIcon className="size-3.5" aria-hidden="true" />}
-              <OptionLabel option={option} />
-            </button>
-          );
-        })}
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-fg-muted tabular-nums">
-          {selectedKeys.length} selected
-        </p>
-        <button
-          type="button"
-          disabled={submitting || selectedKeys.length === 0}
-          onClick={() => void onSubmit({ kind: "multi_selected", option_keys: selectedKeys })}
-          className={PRIMARY_BUTTON_CLASS}
-        >
-          {submitting ? (
-            <Spinner className="size-4" />
-          ) : (
-            <CheckIcon className="size-4" aria-hidden="true" />
-          )}
-          Submit selection
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function FreeformAnswer({
-  submitting,
-  onSubmit,
-  placeholder,
-}: {
-  submitting: boolean;
-  onSubmit: (answer: SubmitInterviewAnswer) => Promise<boolean>;
-  placeholder: string;
-}) {
-  return (
-    <DockComposer
-      onSubmit={(text) => onSubmit({ kind: "text", text })}
-      placeholder={placeholder}
-      submitLabel="Send"
-      submitting={submitting}
-      ariaLabel="Interview answer"
-    />
-  );
-}
-
-function OptionLabel({ option }: { option: InterviewOption }) {
-  return (
-    <span className="text-left">
-      <span className="block">{displayLabel(option.label)}</span>
-      {option.description && (
-        <span className="mt-0.5 block text-xs/5 font-normal text-fg-muted">
-          {option.description}
-        </span>
-      )}
-      {option.preview && (
-        <span
-          data-testid="interview-option-preview"
-          className="mt-1 block whitespace-pre-wrap rounded bg-overlay-strong px-2 py-1 font-mono text-[11px]/4 font-normal text-fg-3"
-        >
-          {option.preview}
-        </span>
-      )}
-    </span>
-  );
-}
-
-function interviewSubmitErrorMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    return error.requestId
-      ? `${error.message} Request ID: ${error.requestId}`
-      : error.message;
-  }
-  return error instanceof Error ? error.message : "Couldn't submit your answer.";
 }

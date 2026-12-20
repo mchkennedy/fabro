@@ -9,6 +9,7 @@ import { SparklesIcon } from "@heroicons/react/20/solid";
 
 import { useResizeObserver } from "../../hooks/effects";
 
+import { questionBelongsToStage } from "../../components/interview-answer-model";
 import AskFabroSidebar, {
   SIDEBAR_WIDTH,
 } from "../../components/chats/ask-fabro-sidebar";
@@ -129,6 +130,51 @@ function AskFabroTriggerButton({
     return <Tooltip label={tooltip}>{button}</Tooltip>;
   }
   return button;
+}
+
+/** The stage open in the route, as the run's stage list describes it. */
+export interface OpenStage {
+  id: string;
+  nodeId?: string | null;
+  handler: string;
+}
+
+/**
+ * Whether the dock steps aside for the open gate stage: only when that stage
+ * is a human gate — whose Q&A answers its questions in place — and every
+ * pending question is its own. A question waiting anywhere else keeps the
+ * dock up, so the operator can still cycle to it.
+ */
+export function interviewDockSuppressed(
+  pendingQuestions: readonly Pick<ApiQuestion, "stage">[],
+  openStage: OpenStage | null,
+): boolean {
+  if (!openStage || openStage.handler !== "human") return false;
+  if (pendingQuestions.length === 0) return false;
+  return pendingQuestions.every((question) =>
+    questionBelongsToStage(question, openStage),
+  );
+}
+
+/**
+ * Which dock the run page shows, as the identity its height is measured
+ * under: the interview while questions wait (unless the open gate answers
+ * them all in place), else the steering bar where the route has one. `null`
+ * shows no dock and reserves no room for one.
+ */
+export function resolveDockIdentity({
+  runId,
+  hasPendingQuestions,
+  dockSuppressed,
+  hideSteerBar,
+}: {
+  runId: string;
+  hasPendingQuestions: boolean;
+  dockSuppressed: boolean;
+  hideSteerBar: boolean;
+}): string | null {
+  if (hasPendingQuestions) return dockSuppressed ? null : `${runId}:interview`;
+  return hideSteerBar ? null : `${runId}:steer`;
 }
 
 export function RunDetailDockedControls({
