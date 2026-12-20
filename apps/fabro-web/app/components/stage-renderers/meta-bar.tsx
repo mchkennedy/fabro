@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { ClockIcon } from "@heroicons/react/20/solid";
+import { ChatBubbleLeftEllipsisIcon, ClockIcon } from "@heroicons/react/20/solid";
+import { StageState } from "@qltysh/fabro-api-client";
 
 import type { Stage } from "../stage-sidebar";
 import { Tooltip } from "../ui";
@@ -21,8 +22,10 @@ export function StageMetaBar({
   stage: Stage;
   children?: ReactNode;
 }) {
-  const isActive = ACTIVE_STAGE_STATES.has(stage.status);
-  // Re-render every second while running so the elapsed clock keeps up.
+  const awaiting = stage.status === StageState.AWAITING_INPUT;
+  const isActive = ACTIVE_STAGE_STATES.has(stage.status) || awaiting;
+  // Re-render every second while running (or waiting on an answer) so the
+  // elapsed clock keeps up.
   const now = useTickingNow(isActive);
   const liveSecs = isActive ? elapsedSecsSince(stage.startedAt, now) : null;
   const duration = liveSecs !== null ? formatDurationSecs(liveSecs) : stage.duration;
@@ -37,8 +40,12 @@ export function StageMetaBar({
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
       <span
-        className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${stageStatusTone(stage.status)}`}
+        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${stageStatusTone(stage.status)}`}
       >
+        {/* Static: the dock's dot is the one animated awaiting-input cue. */}
+        {awaiting && (
+          <ChatBubbleLeftEllipsisIcon className="size-3" aria-hidden="true" />
+        )}
         {stageStatusLabel(stage.status)}
       </span>
       {stage.startedAt ? (

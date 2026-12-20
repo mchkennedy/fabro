@@ -18,7 +18,11 @@ mock.module("../../components/steer-bar", () => ({
   SteerBar: () => createElement("div", null, "Steer"),
 }));
 
-const { RunDetailDockedControls } = await import("./docked-controls");
+const {
+  interviewDockSuppressed,
+  resolveDockIdentity,
+  RunDetailDockedControls,
+} = await import("./docked-controls");
 mock.restore();
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
@@ -154,5 +158,60 @@ describe("RunDetailDockedControls", () => {
       ["run-1:interview", 220],
       ["run-1:interview", null],
     ]);
+  });
+});
+
+describe("interviewDockSuppressed", () => {
+  const gate = { id: "spec.gate@1", nodeId: "spec.gate", handler: "human" };
+
+  test("steps aside when every pending question is the open gate's own", () => {
+    expect(interviewDockSuppressed([{ stage: "spec.gate@1" }], gate)).toBe(true);
+    expect(
+      interviewDockSuppressed([{ stage: "spec.gate@1" }, { stage: "spec.gate" }], gate),
+    ).toBe(true);
+  });
+
+  test("stays up while another stage's question waits, so it can be cycled to", () => {
+    expect(
+      interviewDockSuppressed([{ stage: "spec.gate@1" }, { stage: "review.gate@1" }], gate),
+    ).toBe(false);
+  });
+
+  test("stays up away from a human gate, or with nothing pending", () => {
+    expect(interviewDockSuppressed([{ stage: "spec.gate@1" }], null)).toBe(false);
+    expect(
+      interviewDockSuppressed([{ stage: "draft@1" }], { id: "draft@1", handler: "agent" }),
+    ).toBe(false);
+    expect(interviewDockSuppressed([], gate)).toBe(false);
+  });
+});
+
+describe("resolveDockIdentity", () => {
+  const base = { runId: "run-1", hideSteerBar: false };
+
+  test("shows no dock, and so reserves no room, while the open gate answers in place", () => {
+    expect(
+      resolveDockIdentity({ ...base, hasPendingQuestions: true, dockSuppressed: true }),
+    ).toBeNull();
+  });
+
+  test("shows the interview dock while questions wait elsewhere", () => {
+    expect(
+      resolveDockIdentity({ ...base, hasPendingQuestions: true, dockSuppressed: false }),
+    ).toBe("run-1:interview");
+  });
+
+  test("falls back to the steering bar, where the route has one", () => {
+    expect(
+      resolveDockIdentity({ ...base, hasPendingQuestions: false, dockSuppressed: false }),
+    ).toBe("run-1:steer");
+    expect(
+      resolveDockIdentity({
+        runId: "run-1",
+        hideSteerBar: true,
+        hasPendingQuestions: false,
+        dockSuppressed: false,
+      }),
+    ).toBeNull();
   });
 });

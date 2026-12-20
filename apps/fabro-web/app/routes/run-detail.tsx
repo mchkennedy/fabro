@@ -35,7 +35,15 @@ import {
 } from "../lib/mutations";
 import { useRunEvents } from "../lib/run-events";
 import { useRunToasts } from "../hooks/use-run-toasts";
-import { useProviders, useRun, useRunQuestions, useRunState } from "../lib/queries";
+import {
+  useProviders,
+  useRun,
+  useRunQuestions,
+  useRunStages,
+  useRunState,
+  useRunStream,
+} from "../lib/queries";
+import { stageIdFromPathname } from "../lib/stage-routes";
 import { providerNamesById } from "../lib/model-offerings";
 import {
   canApprove,
@@ -49,6 +57,8 @@ import {
   focusSteerAfterMenuClose,
 } from "./run-detail/actions";
 import {
+  interviewDockSuppressed,
+  resolveDockIdentity,
   RunDetailAskFabroShell,
   RunDetailDockedControls,
 } from "./run-detail/docked-controls";
@@ -107,6 +117,20 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   const questionsQuery = useRunQuestions(params.id, isBlocked);
   const pendingQuestions = questionsQuery.data ?? [];
   const { pathname } = useLocation();
+  // A human gate open in the route answers its own questions in place; the
+  // stage list (shared with the stages route) says whether the open stage is
+  // one. Only read while the run is blocked on a stage route.
+  const openStageId = stageIdFromPathname(pathname) ?? null;
+  const stagesQuery = useRunStages(isBlocked && openStageId ? params.id : undefined);
+  const openStage = openStageId
+    ? stagesQuery.data?.data.find((stage) => stage.id === openStageId)
+    : undefined;
+  const dockSuppressed = interviewDockSuppressed(
+    isBlocked ? pendingQuestions : [],
+    openStage
+      ? { id: openStage.id, nodeId: openStage.node_id, handler: openStage.handler }
+      : null,
+  );
   const askFabro = summary?.ask_fabro ?? null;
   const matches = useMatches();
   const basePath = `/runs/${params.id}`;
@@ -158,9 +182,13 @@ export default function RunDetail({ params }: { params: { id: string } }) {
     () => providerNamesById(providersQuery.data?.data ?? []),
     [providersQuery.data],
   );
+  // The stream only matters to a failed run's banner: it carries the human
+  // answer and route behind a rejection.
+  const streamQuery = useRunStream(statusKind === "failed" ? params.id : undefined);
   const failure = buildRunFailureView(runStateQuery.data, {
     providerNames,
     lifecycleError: runQuery.data?.lifecycle.error?.message,
+    stream: streamQuery.data,
   });
 
   const handleLifecycleMutationResult = useCallback(
@@ -354,11 +382,12 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   // Reserve exactly the dock's rendered height. The constants are only the
   // first frame, before the dock has been measured; a fixed reservation lets
   // a tall question panel cover the content it is asking about.
-  const dockIdentity = hasPendingQuestions
-    ? `${params.id}:interview`
-    : hideSteerBar
-      ? null
-      : `${params.id}:steer`;
+  const dockIdentity = resolveDockIdentity({
+    runId: params.id,
+    hasPendingQuestions,
+    dockSuppressed,
+    hideSteerBar,
+  });
   const dockClearance = resolveDockClearance(
     dockIdentity,
     dockMeasurement,

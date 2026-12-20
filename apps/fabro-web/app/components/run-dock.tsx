@@ -167,21 +167,21 @@ export function RunDockShell({
       {/* Hidden rather than unmounted, so a half-written message survives a
           collapse. The display utility is swapped rather than layered, so two
           display classes cannot collide in the cascade. */}
+      {/* One scroll container for body and actions together. The actions
+          stick to its bottom edge, so they stay in reach however long the
+          body runs, without a second scrollbar nested inside the first. */}
       <div
         id={contentId}
-        className={collapsed ? "hidden" : "flex min-h-0 flex-1 flex-col"}
+        className={
+          collapsed
+            ? "hidden"
+            : "min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-line"
+        }
       >
         {body && (
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto border-t border-line px-5 pt-3.5 pb-1 sm:px-6">
-            {body}
-          </div>
+          <div className="space-y-3 px-5 pt-3.5 pb-1 sm:px-6">{body}</div>
         )}
-        <div
-          className={classNames(
-            "flex max-h-[50%] shrink-0 flex-col gap-2.5 overflow-y-auto px-5 pt-2.5 pb-3.5 sm:px-6",
-            !body && "border-t border-line",
-          )}
-        >
+        <div className="sticky bottom-0 flex flex-col gap-2.5 bg-page px-5 pt-2.5 pb-3.5 sm:px-6">
           {actions}
         </div>
       </div>
@@ -189,7 +189,11 @@ export function RunDockShell({
   );
 }
 
-function StatusDot({ tone }: { tone: DockTone }) {
+/**
+ * The dock's state dot. For `waiting` and `alert` it is the one animated
+ * awaiting-input indicator on the page; stage-level indicators stay static.
+ */
+export function StatusDot({ tone }: { tone: DockTone }) {
   if (tone === "idle") {
     return (
       <span
@@ -224,6 +228,8 @@ export interface DockComposerProps {
   className?: string;
   maxLength?: number;
   textareaRef?: Ref<HTMLTextAreaElement>;
+  /** Focus the field when it mounts, for a composer the operator just asked for. */
+  autoFocus?: boolean;
 }
 
 /**
@@ -243,6 +249,7 @@ export function DockComposer({
   className,
   maxLength,
   textareaRef,
+  autoFocus = false,
 }: DockComposerProps) {
   const [value, setValue] = useState("");
   const fieldId = useId();
@@ -287,6 +294,7 @@ export function DockComposer({
       <textarea
         id={fieldId}
         ref={textareaRef}
+        autoFocus={autoFocus}
         aria-label={ariaLabel}
         aria-describedby={instructionId}
         rows={1}
