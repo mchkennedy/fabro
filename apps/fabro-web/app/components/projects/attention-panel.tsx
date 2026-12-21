@@ -28,9 +28,10 @@ export const ATTENTION_KIND_CLASSES: Record<AttentionKind, string> = {
   release_approved: "text-amber",
 };
 
-/** What an item is. The question of a run that cuts a release is a release. */
+/** What an item is. The question of a run that cuts a release or rolls one back is that. */
 export function attentionLabel(item: AttentionItem): string {
-  return item.release_id && item.kind === "question" ? "Release" : ATTENTION_KIND_LABELS[item.kind];
+  if (item.kind !== "question" || !item.release_id) return ATTENTION_KIND_LABELS[item.kind];
+  return item.rollback ? "Rollback" : "Release";
 }
 
 /** Where an item is dealt with: the release's page, else the run's. */

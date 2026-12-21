@@ -186,6 +186,7 @@ function TrackForm({
   const [cut, setCut] = useState(track.cut);
   const [cadence, setCadence] = useState(track.cadence ?? "");
   const [promotesFrom, setPromotesFrom] = useState(track.promotes_from ?? "");
+  const [deployTarget, setDeployTarget] = useState(track.deploy_target ?? "");
   const [isDefault, setIsDefault] = useState(track.is_default);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -197,6 +198,7 @@ function TrackForm({
     || cut !== track.cut
     || cadence.trim() !== (track.cadence ?? "")
     || promotesFrom !== (track.promotes_from ?? "")
+    || deployTarget.trim() !== (track.deploy_target ?? "")
     || isDefault !== track.is_default;
   const valid = name.trim() !== "";
   const others = tracks.filter((other) => other.id !== track.id);
@@ -218,6 +220,7 @@ function TrackForm({
         cut,
         cadence: cadence.trim() || null,
         promotes_from: promotesFrom || null,
+        deploy_target: deployTarget.trim() || null,
         ...(isDefault !== track.is_default ? { is_default: isDefault } : {}),
       });
       toast.push({ message: "Release settings saved." });
@@ -328,19 +331,22 @@ function TrackForm({
       >
         <CadenceInput value={cadence} onChange={setCadence} />
       </Row>
+      <Row title="Deploy target" help={DEPLOY_TARGET_HELP}>
+        <DeployTargetInput value={deployTarget} onChange={setDeployTarget} />
+      </Row>
       {others.length > 0 ? (
         <>
           <Row
-            title="Tried first on"
-            help="For your team to read. Fabro does not enforce it, and can't promote a release from one track to another yet."
+            title="Promotes from"
+            help="Releases of this track are then cut from a published release of that one, at the same commit, with a full check and an approval of their own. Cutting from the branch instead has to be chosen on purpose."
           >
             <select
-              aria-label="Tried first on"
+              aria-label="Promotes from"
               value={promotesFrom}
               onChange={(event) => setPromotesFrom(event.target.value)}
               className={INPUT_CLASS}
             >
-              <option value="">No other track</option>
+              <option value="">None, cut from the branch</option>
               {others.map((other) => (
                 <option key={other.id} value={other.id}>
                   {other.name}
@@ -426,6 +432,33 @@ function CutSelect({
   );
 }
 
+const DEPLOY_TARGET_HELP =
+  "The name of the GitHub environment this track deploys to. The release that runs there is shown as Deployed. Fabro reads this from GitHub and does not deploy. Empty for none.";
+
+function DeployTargetInput({
+  id,
+  value,
+  onChange,
+}: {
+  id?: string;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  return (
+    <input
+      id={id}
+      type="text"
+      aria-label="Deploy target"
+      value={value}
+      placeholder="production"
+      spellCheck={false}
+      autoCapitalize="none"
+      onChange={(event) => onChange(event.target.value)}
+      className={`${INPUT_CLASS} font-mono`}
+    />
+  );
+}
+
 function CadenceInput({
   id,
   value,
@@ -489,6 +522,7 @@ function AddTrackDialog({
   const [suffix, setSuffix] = useState("");
   const [cut, setCut] = useState<TrackCut>("automatic");
   const [cadence, setCadence] = useState("");
+  const [deployTarget, setDeployTarget] = useState("");
   const identifier = suffix.trim();
   const invalid = identifier !== "" && !SUFFIX_PATTERN.test(identifier);
 
@@ -508,6 +542,7 @@ function AddTrackDialog({
           workflow: model.workflow,
           cut,
           cadence: cadence.trim() || null,
+          deploy_target: deployTarget.trim() || null,
         });
         toast.push({ message: `Track ${added.name} added.` });
         onAdded(added);
@@ -574,6 +609,21 @@ function AddTrackDialog({
         </div>
         <p className="mt-1 text-xs/5 text-fg-3">
           A cron expression in UTC. The next release is planned by it when one is published.
+        </p>
+      </div>
+      <div>
+        <label htmlFor="track-deploy-target" className="text-sm text-fg-2">
+          <Label optional>Deploy target</Label>
+        </label>
+        <div className="mt-1.5">
+          <DeployTargetInput
+            id="track-deploy-target"
+            value={deployTarget}
+            onChange={setDeployTarget}
+          />
+        </div>
+        <p className="mt-1 text-xs/5 text-fg-3">
+          The GitHub environment its releases are deployed to, such as staging.
         </p>
       </div>
     </FormDialog>

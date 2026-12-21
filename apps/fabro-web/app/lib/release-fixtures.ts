@@ -5,6 +5,9 @@ import type {
   PlanningCapabilities,
   Release,
   ReleaseChange,
+  ReleaseDeployment,
+  ReleaseReference,
+  ReleaseRollback,
   ReleasePlan,
   ReleaseRun,
   ReleaseSchedule,
@@ -202,6 +205,48 @@ export function makeSchedule(overrides: Partial<ReleaseSchedule> = {}): ReleaseS
     due: false,
     automatic: true,
     refusal: null,
+    ...overrides,
+  };
+}
+
+export function makeReference(version: string, track = "production"): ReleaseReference {
+  return { id: `rel-${version}`, track_id: track, version, tag: `v${version}` };
+}
+
+/** A deployment to `production` that runs there now. */
+export function makeDeployment(overrides: Partial<ReleaseDeployment> = {}): ReleaseDeployment {
+  return {
+    id: 1,
+    target: "production",
+    state: "current",
+    matched_by: "tag",
+    commit: "9".repeat(40),
+    created_at: "2026-12-03T11:00:00Z",
+    deployed_at: "2026-12-03T11:05:00Z",
+    ended_at: null,
+    replaced: null,
+    replaced_by: null,
+    url: null,
+    log_url: null,
+    ...overrides,
+  };
+}
+
+/** What a release has with `data` as its deployments. */
+export function deploymentsOf(...data: ReleaseDeployment[]): Release["deployments"] {
+  return { unavailable: null, truncated: false, data };
+}
+
+export function makeRollback(overrides: Partial<ReleaseRollback> = {}): ReleaseRollback {
+  return {
+    run_id: "run-back",
+    to: makeReference("1.4.0"),
+    deploy_target: "production",
+    status: "in_progress",
+    pull_request: null,
+    run: makeReleaseRun({ id: "run-back", title: "Roll back v1.5.0 to v1.4.0" }),
+    started_by: TEST_PRINCIPAL,
+    created_at: "2026-12-04T10:00:00Z",
     ...overrides,
   };
 }

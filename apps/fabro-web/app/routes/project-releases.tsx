@@ -11,9 +11,16 @@ import type {
 } from "@qltysh/fabro-api-client";
 
 import { ProjectHeader, ProjectPage } from "../components/projects/project-page";
+import { BranchChanges, CandidateSummary } from "../components/releases/candidate-panel";
 import { ChangesList, changesSummary } from "../components/releases/changes-list";
 import { CutDialog } from "../components/releases/cut-dialog";
+import {
+  DeploymentsUnavailableNote,
+  RunningNow,
+  unavailableForAll,
+} from "../components/releases/deployments-panel";
 import { AddItem, PlannedItems } from "../components/releases/planned-items";
+import { PromoteDialog } from "../components/releases/promote-dialog";
 import { ReleaseError } from "../components/releases/release-error";
 import { ReleaseFormDialog } from "../components/releases/release-form-dialog";
 import {
@@ -30,6 +37,7 @@ import {
   SECONDARY_BUTTON_CLASS,
 } from "../components/ui";
 import { apiData, releasesApi } from "../lib/api-client";
+import { runningRelease } from "../lib/deployments";
 import { plural } from "../lib/plural";
 import { activeItemRunIds, planProgress } from "../lib/planning";
 import { usePlannedItems, useReleases, useReleaseTracks, useUnreleased } from "../lib/queries";
@@ -41,6 +49,7 @@ import {
   describeReleaseError,
   formatReleaseDate,
   isReleaseOpen,
+  isRollbackActive,
   openReleases,
   releasePath,
   releasesPath,
@@ -77,6 +86,7 @@ function TrackedReleases({ project }: { project: Project }) {
           key={`${project.id}:${track?.id}`}
           project={project}
           track={all.length > 1 ? track : undefined}
+          tracks={all}
         />
       ) : (
         <LoadingState label="Loading releases…" />
@@ -115,7 +125,18 @@ function TrackSwitcher({
   );
 }
 
-function Releases({ project, track }: { project: Project; track?: ReleaseTrack }) {
+function Releases({
+  project,
+  track,
+  tracks,
+}: {
+  project: Project;
+  track?: ReleaseTrack;
+  tracks: ReleaseTrack[];
+}) {
+  // The track that is shown, also when it is the only one.
+  const shown = track ?? tracks.find((candidate) => candidate.is_default);
+  const from = tracks.find((candidate) => candidate.id === shown?.promotes_from);
   const unreleased = useUnreleased(project.id, track?.id);
   // The first page has the open releases, whatever page of history is shown.
   const first = useReleases(project.id, {
@@ -127,11 +148,12 @@ function Releases({ project, track }: { project: Project; track?: ReleaseTrack }
   const toast = useToast();
   const [page, setPage] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const [cutting, setCutting] = useState(false);
+  const [dialog, setDialog] = useState<"cut" | "promote" | null>(null);
   const [planning, setPlanning] = useState(false);
   const releases = first.data?.data ?? [];
   const open = openReleases(releases);
   const newTrack = track && !track.is_default ? track.id : undefined;
+  const candidate = unreleased.data?.candidate ?? null;
   const suggestedVersion = unreleased.data?.suggested_version;
   useReleaseEvents(project.id, [
     ...activeRunIds(releases),
@@ -161,8 +183,13 @@ function Releases({ project, track }: { project: Project; track?: ReleaseTrack }
         unreleased={unreleased}
         refreshing={refreshing}
         onRefresh={() => void refresh()}
-        onCut={() => setCutting(true)}
+        from={from}
+        onCut={() => setDialog("cut")}
+        onPromote={() => setDialog("promote")}
       />
+      {shown?.deploy_target && first.data ? (
+        <DeployTargetPanel project={project} track={shown} releases={releases} />
+      ) : null}
       {!first.data ? (
         <Panel title="Releases">
           {first.error ? (
@@ -200,13 +227,23 @@ function Releases({ project, track }: { project: Project; track?: ReleaseTrack }
           <UntrackedTagsNote project={project} tags={first.data.untracked_tags} />
         </>
       )}
-      {cutting && suggestedVersion !== undefined ? (
+      {dialog === "promote" && candidate && shown ? (
+        <PromoteDialog
+          project={project}
+          candidate={candidate}
+          targets={[shown.id]}
+          tracks={tracks}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog === "cut" && suggestedVersion !== undefined ? (
         <CutDialog
           project={project}
           releases={open.filter(canCutRelease)}
           suggestedVersion={suggestedVersion}
           track={newTrack}
-          onClose={() => setCutting(false)}
+          promotesFrom={from?.name}
+          onClose={() => setDialog(null)}
         />
       ) : null}
       {planning ? (
@@ -221,18 +258,46 @@ function Releases({ project, track }: { project: Project; track?: ReleaseTrack }
   );
 }
 
+/** What runs on the track's deploy target now. */
+function DeployTargetPanel({
+  project,
+  track,
+  releases,
+}: {
+  project: Project;
+  track: ReleaseTrack;
+  releases: Release[];
+}) {
+  const unavailable = unavailableForAll(releases);
+  return (
+    <Panel title="Deploy target">
+      {unavailable ? (
+        <DeploymentsUnavailableNote project={project} unavailable={unavailable} />
+      ) : null}
+      {unavailable && !runningRelease(releases, track) ? null : (
+        <RunningNow project={project} track={track} releases={releases} />
+      )}
+    </Panel>
+  );
+}
+
 function UnreleasedPanel({
   project,
   unreleased,
   refreshing,
+  from,
   onRefresh,
   onCut,
+  onPromote,
 }: {
   project: Project;
   unreleased: ReturnType<typeof useUnreleased>;
   refreshing: boolean;
+  /** The track whose releases are promoted to this one, if any. */
+  from: ReleaseTrack | undefined;
   onRefresh: () => void;
   onCut: () => void;
+  onPromote: () => void;
 }) {
   const data = unreleased.data;
   const empty = data !== undefined && data.changes.data.length === 0;
@@ -246,6 +311,32 @@ function UnreleasedPanel({
         ) : (
           <p className="px-4 py-3.5 text-sm text-fg-muted">Reading what has merged…</p>
         )
+      ) : from ? (
+        <>
+          <CandidateSummary
+            project={project}
+            candidate={data.candidate}
+            from={from}
+            action={
+              <button
+                type="button"
+                onClick={onPromote}
+                disabled={!data.candidate}
+                title={data.candidate ? undefined : `There is no ${from.name} release to promote.`}
+                className={PRIMARY_BUTTON_CLASS}
+              >
+                Cut release
+              </button>
+            }
+          />
+          <BranchChanges project={project} unreleased={data}>
+            {empty ? null : (
+              <button type="button" onClick={onCut} className={COMPACT_SECONDARY_BUTTON_CLASS}>
+                Cut from the branch…
+              </button>
+            )}
+          </BranchChanges>
+        </>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3.5">
@@ -469,7 +560,13 @@ function History({
 
 function HistoryRow({ project, release }: { project: Project; release: Release }) {
   const date = release.publication?.published_at ?? release.cancelled_at;
+  const rollback = release.rollbacks.find(isRollbackActive);
   const notes = [
+    rollback
+      ? rollback.status === "waiting_for_approval"
+        ? `Rollback to ${rollback.to.tag} waits for approval`
+        : `Being rolled back to ${rollback.to.tag}`
+      : null,
     release.recorded ? null : "Made outside Fabro",
     release.publication && !release.publication.url ? "Tag only, no GitHub Release" : null,
     release.change_count === null

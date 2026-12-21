@@ -1,9 +1,17 @@
 import { describe, expect, test } from "bun:test";
 
 import { ApiError } from "./api-client";
-import { makeRelease, makeReleaseRun, makeSchedule } from "./release-fixtures";
+import {
+  deploymentsOf,
+  makeDeployment,
+  makeRelease,
+  makeReleaseRun,
+  makeRollback,
+  makeSchedule,
+} from "./release-fixtures";
 import {
   activeRunIds,
+  changesUnfollowed,
   describeReleaseError,
   formatReleaseDate,
   headlineRelease,
@@ -146,5 +154,39 @@ describe("releases", () => {
     expect(matches(["projects", "planned-items", "web-app"])).toBe(true);
     expect(matches(["projects", "releases", "other", {}])).toBe(false);
     expect(matches(["projects", "runs", "web-app", {}])).toBe(false);
+  });
+});
+
+describe("What a page follows", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  const deployed = (deployment: Parameters<typeof makeDeployment>[0]) =>
+    makeRelease({ status: "deployed", deployments: deploymentsOf(makeDeployment(deployment)) });
+
+  test("the runs that roll a release back, while they are going", () => {
+    const rolling = (status: "waiting_for_approval" | "rolled_back") =>
+      makeRelease({ status: "deployed", rollbacks: [makeRollback({ status })] });
+    expect(activeRunIds([rolling("waiting_for_approval")])).toEqual(["run-back"]);
+    expect(activeRunIds([rolling("rolled_back")])).toEqual([]);
+  });
+
+  test("a deployment that is going, unless it has said nothing for a day", () => {
+    const going = (created_at: string) =>
+      changesUnfollowed(deployed({ state: "in_progress", deployed_at: null, created_at }), now);
+    expect(going("2026-12-05T11:00:00Z")).toBe(true);
+    expect(going("2026-12-03T11:00:00Z")).toBe(false);
+    expect(changesUnfollowed(deployed({}), now)).toBe(false);
+  });
+
+  test("a rollback that is done, until GitHub reports what runs", () => {
+    const rollbacks = [
+      makeRollback({
+        status: "rolled_back",
+        run: makeReleaseRun({ completed_at: "2026-12-05T11:50:00Z" }),
+      }),
+    ];
+    const running = { ...deployed({}), rollbacks };
+    expect(changesUnfollowed(running, now)).toBe(true);
+    expect(changesUnfollowed({ ...running, status: "published" }, now)).toBe(false);
+    expect(changesUnfollowed({ ...deployed({ deployed_at: "2026-12-05T11:55:00Z" }), rollbacks }, now)).toBe(false);
   });
 });

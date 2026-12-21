@@ -28,6 +28,10 @@ import { useSlackChannels } from "../../lib/queries";
 import { IntegrationGuide } from "./integration-guide";
 import { useSaveProject } from "./use-save-project";
 
+function isReleaseEvent(event: string): boolean {
+  return event.startsWith("release.");
+}
+
 /** Whether the Slack workspace is set up enough to list channels. */
 export function slackWorkspaceReady(slack: ProjectSlackIntegration | undefined): boolean {
   return (
@@ -145,26 +149,38 @@ export function SlackPanel({
           </Row>
           <Row
             title="Notifications"
-            help="Run and release events posted to the channel. A run started from Slack always updates its own thread."
+            help="Run and release events posted to the channel. Release messages are off until you turn them on. A run started from Slack always updates its own thread."
           >
-            <ul className="space-y-2">
-              {NOTIFY_EVENTS.map(({ event, label }) => (
-                <li key={event} className="flex items-center gap-3">
-                  <Switch
-                    checked={settings.notify.includes(event)}
-                    disabled={saving}
-                    label={label}
-                    onChange={(on) =>
-                      void save(
-                        withSlack(project, { notify: toggleNotify(settings.notify, event, on) }),
-                        "Notifications saved.",
-                      )
-                    }
-                  />
-                  <span className="text-sm text-fg-2">{label}</span>
-                </li>
+            <div className="space-y-4">
+              {[
+                { title: "Runs", events: NOTIFY_EVENTS.filter(({ event }) => !isReleaseEvent(event)) },
+                { title: "Releases", events: NOTIFY_EVENTS.filter(({ event }) => isReleaseEvent(event)) },
+              ].map(({ title, events }) => (
+                <div key={title}>
+                  <h3 className="mb-2 text-xs text-fg-muted">{title}</h3>
+                  <ul className="space-y-2">
+                    {events.map(({ event, label }) => (
+                      <li key={event} className="flex items-center gap-3">
+                        <Switch
+                          checked={settings.notify.includes(event)}
+                          disabled={saving}
+                          label={label}
+                          onChange={(on) =>
+                            void save(
+                              withSlack(project, {
+                                notify: toggleNotify(settings.notify, event, on),
+                              }),
+                              "Notifications saved.",
+                            )
+                          }
+                        />
+                        <span className="text-sm text-fg-2">{label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))}
-            </ul>
+            </div>
           </Row>
         </>
       ) : null}

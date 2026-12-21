@@ -107,15 +107,17 @@ describe("AttentionBadge", () => {
       makeAttentionItem({ kind: "question", run_id: "run-rel", release_id: "rel-1", title: "Release v1.5.0" }),
       makeAttentionItem({ kind: "release_due", run_id: null, release_id: "rel-2", title: "Release v1.6.0" }),
       makeAttentionItem({ kind: "release_approved", run_id: null, release_id: "rel-3", title: "Release v1.4.2" }),
+      makeAttentionItem({ kind: "question", run_id: "run-back", release_id: "rel-4", rollback: true, title: "Roll back v1.4.0" }),
       makeAttentionItem({ kind: "question", run_id: "run-q", title: "Ship dark mode" }),
     ];
     render();
-    expect(badge()!.props["aria-label"]).toBe("4 runs and releases are waiting for a person");
+    expect(badge()!.props["aria-label"]).toBe("5 runs and releases are waiting for a person");
     const rows = renderer.root.findAllByType("li").map((row) => textContent(row));
-    expect(rows.map((row) => /(Release due|Release|Merge|Question)(?=brief)/.exec(row)?.[1])).toEqual([
+    expect(rows.map((row) => /(Release due|Release|Rollback|Merge|Question)(?=brief)/.exec(row)?.[1])).toEqual([
       "Release",
       "Release due",
       "Merge",
+      "Rollback",
       "Question",
     ]);
     const links = renderer.root.findAllByType("a").map((link) => link.props.href);
@@ -123,6 +125,7 @@ describe("AttentionBadge", () => {
       "/projects/web-app/releases/rel-1",
       "/projects/web-app/releases/rel-2",
       "/projects/web-app/releases/rel-3",
+      "/projects/web-app/releases/rel-4",
       "/runs/run-q",
       "/projects",
     ]);

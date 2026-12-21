@@ -37,6 +37,12 @@ export function useReleaseWrites(project: Project) {
     return release;
   }
 
+  /** `settle`, after a write that started a run. */
+  function started(release: Release): Release {
+    mutateRunListCaches(mutate);
+    return settle(release);
+  }
+
   return {
     plan: async (request: CreateReleaseRequest): Promise<Release> =>
       settle(await apiData(() => releasesApi.createRelease(project.id, request))),
@@ -58,18 +64,50 @@ export function useReleaseWrites(project: Project) {
       mutateReleaseCaches(mutate, project.id);
     },
 
-    /** Cut `release`, with the changes since `baseTag` when its track has no earlier one. */
-    cut: async (release: Release, baseTag?: string): Promise<Release> => {
-      const cut = settle(
+    /**
+     * Cut `release`, with the changes since `baseTag` when its track has no
+     * earlier one. `fromBranch` is needed on a track that promotes another
+     * one's releases, and skips them.
+     */
+    cut: async (
+      release: Release,
+      { baseTag, fromBranch }: { baseTag?: string; fromBranch?: boolean } = {},
+    ): Promise<Release> =>
+      started(
         await apiData(() =>
           releasesApi.cutRelease(project.id, release.id, {
             trigger: "web",
             ...(baseTag ? { base_tag: baseTag } : {}),
+            ...(fromBranch ? { from_branch: true } : {}),
           }),
         ),
-      );
-      mutateRunListCaches(mutate);
-      return cut;
-    },
+      ),
+
+    /** Cut a release of `track` from the published release `candidate`. */
+    promote: async (
+      candidate: Pick<Release, "id">,
+      track: string,
+      baseTag?: string,
+    ): Promise<Release> =>
+      started(
+        await apiData(() =>
+          releasesApi.promoteRelease(project.id, candidate.id, {
+            trigger: "web",
+            track,
+            ...(baseTag ? { base_tag: baseTag } : {}),
+          }),
+        ),
+      ),
+
+    /** Go back from `release` to the release `to`, or to the one the server finds. */
+    rollBack: async (release: Pick<Release, "id">, to?: string): Promise<Release> =>
+      started(
+        await apiData(() =>
+          releasesApi.rollbackRelease(project.id, release.id, {
+            trigger: "web",
+            ...(to ? { to } : {}),
+          }),
+        ),
+      ),
   };
 }

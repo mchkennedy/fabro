@@ -37,6 +37,7 @@ export function ReleaseFormDialog({
     const id = release?.track_id ?? trackId;
     return id ? candidate.id === id : candidate.is_default;
   });
+  const from = tracks.data?.data.find((candidate) => candidate.id === track?.promotes_from);
   const inFlight = useRef(false);
   const [version, setVersion] = useState(release?.version ?? suggestedVersion);
   const [name, setName] = useState(release?.name ?? "");
@@ -142,7 +143,9 @@ export function ReleaseFormDialog({
                 <p className="mt-1 text-xs/5 text-fg-3">
                   {track?.cut === "ask"
                     ? "On this day Fabro asks for someone to cut the release."
-                    : "Fabro cuts the release on this day, in UTC. It then waits for approval, so nothing is published without a person."}
+                    : from
+                      ? `Fabro promotes the newest published ${from.name} release of this version on this day, in UTC. It then waits for approval, so nothing is published without a person.`
+                      : "Fabro cuts the release on this day, in UTC. It then waits for approval, so nothing is published without a person."}
                 </p>
               </div>
               {error ? <ReleaseError error={error} /> : null}

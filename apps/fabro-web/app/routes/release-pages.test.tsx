@@ -15,6 +15,7 @@ import {
   type PlannedItem,
   type PlanningCapabilities,
   type Release,
+  type ReleaseDeployments,
   type ReleaseTrack,
   type UnreleasedChanges,
 } from "@qltysh/fabro-api-client";
@@ -26,8 +27,12 @@ import {
   makeItem,
   makeItemRun,
   makePlan,
+  deploymentsOf,
+  makeDeployment,
+  makeReference,
   makeRelease,
   makeReleaseRun,
+  makeRollback,
   makeSchedule,
   makeTrack,
   makeUnreleased,
@@ -85,6 +90,8 @@ let list: PaginatedReleaseList;
 let releases: Map<string, Release>;
 let unreleased: UnreleasedChanges;
 let questions: ApiQuestion[];
+/** Every deployment of a release, which is more than the release itself has. */
+let history: ReleaseDeployments;
 let tracks: ReleaseTrack[];
 let items: PlannedItem[];
 let capabilities: PlanningCapabilities;
@@ -173,12 +180,32 @@ function answer({ method, path, body }: Sent): [number, unknown] {
     const meta = { truncated: false, files_omitted_by_budget: 0, total_changed: 0 };
     return [200, { data: [], meta }];
   }
-  const [, id, action] = /^\/projects\/web-app\/releases\/([^/]+)(\/cut)?$/.exec(path) ?? [];
+  const [, id, action] =
+    /^\/projects\/web-app\/releases\/([^/]+)(?:\/(cut|promote|rollback|deployments))?$/.exec(path) ?? [];
   const release = releases.get(decodeURIComponent(id ?? ""));
   if (!release) return [404, { errors: [{ status: "404", detail: "not found" }] }];
   if (method === "delete") {
     releases.delete(release.id);
     return [204, undefined];
+  }
+  if (action === "deployments") return [200, history];
+  if (action === "rollback") {
+    const to = makeReference((body.to ?? "v1.4.0").slice(1), release.track_id);
+    const updated = { ...release, rollbacks: [makeRollback({ to }), ...release.rollbacks] };
+    releases.set(updated.id, updated);
+    return [201, updated];
+  }
+  if (action === "promote") {
+    const promoted = makeRelease({
+      id: "rel-promoted",
+      version: release.version.split("-")[0],
+      track_id: body.track,
+      status: "in_progress",
+      run: makeReleaseRun({ stage: { id: "verify", label: "Verify" } }),
+      promoted_from: makeReference(release.version, release.track_id),
+    });
+    releases.set(promoted.id, promoted);
+    return [201, promoted];
   }
   if (action) {
     const cut: Release = {
@@ -294,6 +321,7 @@ beforeEach(() => {
   serve();
   unreleased = makeUnreleased();
   questions = [];
+  history = deploymentsOf();
   tracks = [makeTrack()];
   items = [];
   capabilities = ALL_CAPABILITIES;
@@ -961,5 +989,447 @@ describe("A release", () => {
 
   test("an unknown release says so", async () => {
     expect(await open("/projects/web-app/releases/v9.9.9")).toContain("Release not found");
+  });
+});
+
+const published = (version: string, overrides: Partial<Release> = {}) =>
+  makeRelease({
+    version,
+    status: "published",
+    head_sha: "9".repeat(40),
+    publication: {
+      commit: "9".repeat(40),
+      url: `https://github.com/acme/web-app/releases/tag/v${version}`,
+      notes: null,
+      published_at: "2026-12-03T10:00:00Z",
+    },
+    ...overrides,
+  });
+
+const revision = (version: string, at: string) => ({
+  commit: "8".repeat(40),
+  release: makeReference(version),
+  deployed_at: at,
+});
+
+const MISSING = {
+  code: "missing_permission" as const,
+  detail: "The server's GitHub credentials may not read deployments.",
+};
+
+describe("Where a release runs", () => {
+  beforeEach(() => {
+    tracks = [makeTrack({ deploy_target: "production" })];
+  });
+
+  test("the one that runs: since when, what it replaced, and its links", async () => {
+    const text = await openRelease(
+      published("1.5.0", {
+        status: "deployed",
+        deployments: deploymentsOf(
+          makeDeployment({
+            replaced: revision("1.4.0", "2026-11-20T10:00:00Z"),
+            url: "https://app.example.com",
+            log_url: "https://github.com/acme/web-app/actions/runs/7",
+          }),
+        ),
+      }),
+    );
+    expect(text).toContain("Deployed");
+    expect(text).toContain("Runs here");
+    expect(text).toContain("Since Dec 3, 2026, 11:05 UTC");
+    expect(text).toContain("Replaced v1.4.0");
+    expect(linksTo("/projects/web-app/releases/rel-1.4.0")).toBe(1);
+    expect(linksTo("https://app.example.com")).toBe(1);
+    expect(linksTo("https://github.com/acme/web-app/actions/runs/7")).toBe(1);
+  });
+
+  test("a replaced one: from when to when, and what replaced it", async () => {
+    const text = await openRelease(
+      published("1.4.0", {
+        deployments: deploymentsOf(
+          makeDeployment({
+            state: "replaced",
+            ended_at: "2026-12-05T09:00:00Z",
+            replaced: { commit: "7".repeat(40), release: null, deployed_at: "2026-11-01T10:00:00Z" },
+            replaced_by: revision("1.5.0", "2026-12-05T09:00:00Z"),
+          }),
+        ),
+      }),
+    );
+    expect(text).toContain("Published");
+    expect(text).toContain("From Dec 3, 2026, 11:05 UTC to Dec 5, 2026, 09:00 UTC");
+    expect(text).toContain("Replaced commit 7777777, and was replaced by v1.5.0");
+    expect(linksTo("/projects/web-app/releases/rel-1.5.0")).toBe(1);
+  });
+
+  test("the other states, each on its own deploy target", async () => {
+    const text = await openRelease(
+      published("1.5.0", {
+        deployments: deploymentsOf(
+          makeDeployment({ id: 1, target: "production", state: "in_progress", deployed_at: null }),
+          makeDeployment({ id: 2, target: "staging", state: "failed", deployed_at: null }),
+          makeDeployment({ id: 3, target: "preview", state: "inactive", ended_at: "2026-12-06T09:00:00Z" }),
+        ),
+      }),
+    );
+    expect(text).toContain("Deploying");
+    expect(text).toContain("Started Dec 3, 2026, 11:00 UTC");
+    expect(text).toContain("Tried Dec 3, 2026, 11:00 UTC, and never ran here");
+    expect(text).toContain("Taken down");
+    expect(text).not.toMatch(/environment/i);
+  });
+
+  test("all deployments are read only when they are asked for", async () => {
+    const last = makeDeployment();
+    history = {
+      ...deploymentsOf(
+        last,
+        makeDeployment({ id: 2, state: "failed", deployed_at: null, matched_by: "commit", created_at: "2026-12-02T08:00:00Z" }),
+      ),
+      truncated: true,
+    };
+    await openRelease(published("1.5.0", { status: "deployed", deployments: deploymentsOf(last) }));
+    const asked = () => sent.filter(({ path }) => path.endsWith("/deployments")).length;
+    expect(asked()).toBe(0);
+    await click("Show all deployments");
+    await settle();
+    expect(asked()).toBe(1);
+    expect(pageText()).toContain("Tried Dec 2, 2026, 08:00 UTC");
+    expect(pageText()).toContain("known by its commit");
+    expect(pageText()).toContain("older ones are missing");
+    await click("Hide all deployments");
+    expect(pageText()).not.toContain("Tried Dec 2");
+  });
+
+  test("a list that can't be read says so", async () => {
+    refuse("get /projects/web-app/releases/rel-1.5.0/deployments", 502, "github_error", "GitHub answered 500");
+    await openRelease(published("1.5.0", { deployments: deploymentsOf(makeDeployment()) }));
+    await click("Show all deployments");
+    await settle();
+    expect(pageText()).toContain("GitHub did not answer as expected");
+  });
+
+  test("without the permission it says who has to do what, and the rest works", async () => {
+    const text = await openRelease(
+      published("1.5.0", { deployments: { ...deploymentsOf(), unavailable: MISSING } }),
+    );
+    expect(text).toContain("The owner of the GitHub App has to give it the Deployments permission");
+    expect(text).toContain("accept it on the installation");
+    expect(text).toContain("The GitHub panel in the project's settings");
+    expect(linksTo("/projects/web-app/settings")).toBeGreaterThan(0);
+    expect(text).not.toContain("GitHub reports no deployment");
+    expect(text).toContain("Release notes");
+    expect(buttonsByText(tree)["Roll back"]).toBeDefined();
+  });
+
+  test("when GitHub fails, what was known before is still shown", async () => {
+    const text = await openRelease(
+      published("1.5.0", {
+        status: "deployed",
+        deployments: {
+          ...deploymentsOf(makeDeployment()),
+          unavailable: { code: "github_error", detail: "GitHub answered 500" },
+        },
+      }),
+    );
+    expect(text).toContain("may be out of date");
+    expect(text).toContain("(GitHub answered 500.)");
+    expect(text).toContain("Runs here");
+  });
+
+  test("a planned release says nothing about it, and a track without a target how to set one", async () => {
+    tracks = [makeTrack()];
+    expect(await openRelease(makeRelease())).not.toContain("Deploy targets");
+    act(() => tree.unmount());
+    expect(await openRelease(published("1.5.0"))).toContain("This track has no deploy target");
+  });
+
+  test("the list says what runs on the deploy target, and what is on its way there", async () => {
+    serve(
+      published("1.5.0", {
+        deployments: deploymentsOf(makeDeployment({ state: "in_progress", deployed_at: null })),
+      }),
+      published("1.4.0", { status: "deployed", deployments: deploymentsOf(makeDeployment({ target: "Production" })) }),
+    );
+    let text = await open("/projects/web-app/releases");
+    expect(text).toMatch(/On production\s*v1\.4\.0\s*since Dec 3, 2026, 11:05 UTC/);
+    expect(text).toContain("v1.5.0 is being deployed");
+    act(() => tree.unmount());
+    serve(published("1.4.0", { deployments: { ...deploymentsOf(), unavailable: MISSING } }));
+    text = await open("/projects/web-app/releases");
+    expect(text).toContain("Deployments unavailable.");
+    expect(text).not.toContain("No release is known to run here");
+    expect(text).toContain("History");
+  });
+});
+
+describe("Promotion", () => {
+  const beta = makeTrack({ id: "beta", name: "Beta", suffix: "beta", is_default: false });
+  const production = makeTrack({ promotes_from: "beta" });
+  const candidate = published("1.6.0-beta.2", {
+    track_id: "beta",
+    prerelease: true,
+    can_promote_to: ["production"],
+  });
+
+  beforeEach(() => {
+    tracks = [production, beta];
+  });
+
+  test("to one track: says that everything is asked again, and opens the new release", async () => {
+    await openRelease(candidate);
+    await click("Promote");
+    expect(pageText()).toContain("Promote v1.6.0-beta.2 to Production");
+    expect(pageText()).toContain("verifies that commit in full");
+    expect(pageText()).toContain("asks for approval again");
+    await submitForm();
+    expect(writes()).toMatchObject([
+      {
+        path: "/projects/web-app/releases/rel-1.6.0-beta.2/promote",
+        body: { track: "production", trigger: "web" },
+      },
+    ]);
+    expect(pageText()).toContain("Now at Verify.");
+    expect(pageText()).toContain("Promoted from");
+    expect(linksTo("/projects/web-app/releases/rel-1.6.0-beta.2")).toBeGreaterThan(0);
+  });
+
+  test("to one of several tracks, which has to be chosen", async () => {
+    tracks = [production, beta, makeTrack({ id: "lts", name: "LTS", is_default: false, promotes_from: "beta" })];
+    await openRelease({ ...candidate, can_promote_to: ["production", "lts"] });
+    await click("Promote");
+    expect(optionsOf("promote-track")).toEqual(["Choose a track", "Production", "LTS"]);
+    await submitForm();
+    expect(writes()).toHaveLength(0);
+    choose("promote-track", "lts");
+    await submitForm();
+    expect(writes()[0].body.track).toBe("lts");
+  });
+
+  test("is not offered when no track takes the release", async () => {
+    await openRelease({ ...candidate, can_promote_to: [], promoted_to: [makeReference("1.6.0")] });
+    expect(buttonsByText(tree)["Promote"]).toBeUndefined();
+    expect(pageText()).toContain("Promoted to");
+    expect(linksTo("/projects/web-app/releases/rel-1.6.0")).toBe(1);
+  });
+
+  test("each refusal says what to do", async () => {
+    await openRelease(candidate);
+    await click("Promote");
+    for (const [status, code, says] of [
+      [409, "tag_exists", "already released on that track"],
+      [409, "release_not_published", "This release is not published"],
+      [409, "release_cancelled", "Restore it first, then promote"],
+      [409, "release_run_active", "already has a run in progress"],
+      [422, "release_not_promotable", "under “Promotes from”"],
+      [422, "release_track_required", "Choose which it goes to"],
+      [422, "base_tag_not_found", "It may have been deleted"],
+      [404, "workflow_not_found", "choose another release workflow"],
+    ] as const) {
+      refusals = [];
+      refuse("post /projects/web-app/releases/rel-1.6.0-beta.2/promote", status, code, "the reason");
+      await submitForm();
+      expect(pageText()).toContain(says);
+    }
+  });
+
+  test("the unreleased section shows the candidate, and cuts from it", async () => {
+    unreleased = makeUnreleased({ track: production, candidate: makeReference("1.6.0-beta.2", "beta") });
+    serve(candidate);
+    const text = await open("/projects/web-app/releases");
+    expect(text).toContain("v1.6.0-beta.2 is ready to be promoted");
+    expect(linksTo("/projects/web-app/releases?track=beta")).toBeGreaterThan(1);
+    await click("Cut release");
+    await submitForm();
+    expect(writes().map(({ path }) => path)).toEqual([
+      "/projects/web-app/releases/rel-1.6.0-beta.2/promote",
+    ]);
+  });
+
+  test("cutting from the branch is another action, with a warning", async () => {
+    unreleased = makeUnreleased({ track: production });
+    await open("/projects/web-app/releases");
+    expect(pageText()).toContain("Nothing to promote yet");
+    expect(buttonsByText(tree)["Cut release"].props.disabled).toBe(true);
+    await click("Cut from the branch…");
+    expect(pageText()).toContain("This skips Beta.");
+    await submitForm();
+    expect(writes().at(-1)).toMatchObject({
+      path: "/projects/web-app/releases/rel-new/cut",
+      body: { from_branch: true },
+    });
+  });
+
+  test("a planned release takes its candidate, or the branch on purpose", async () => {
+    const planned = makeRelease({ version: "1.6.0", candidate: makeReference("1.6.0-beta.2", "beta") });
+    const text = await openRelease(planned, candidate);
+    expect(text).toContain("Cutting it checks the newest published Beta release of 1.6.0");
+    await click("Cut from the branch…");
+    await submitForm();
+    expect(writes()[0]).toMatchObject({
+      path: "/projects/web-app/releases/rel-1.6.0/cut",
+      body: { from_branch: true },
+    });
+    act(() => tree.unmount());
+    sent = [];
+    await openRelease(planned, candidate);
+    await click("Cut release");
+    await submitForm();
+    expect(writes()[0].path).toBe("/projects/web-app/releases/rel-1.6.0-beta.2/promote");
+  });
+
+  test("a failed promotion is cut again from the same candidate, or a newer one", async () => {
+    await openRelease(
+      makeRelease({
+        version: "1.6.0",
+        status: "failed",
+        run: makeReleaseRun({ failure: "2 tests failed" }),
+        promoted_from: makeReference("1.6.0-beta.1", "beta"),
+        candidate: makeReference("1.6.0-beta.2", "beta"),
+      }),
+      candidate,
+    );
+    expect(buttonsByText(tree)["Promote v1.6.0-beta.2"]).toBeDefined();
+    await click("Cut again");
+    expect(pageText()).toContain("the commit of v1.6.0-beta.1 again");
+    await submitForm();
+    expect(writes()[0].path).toBe("/projects/web-app/releases/rel-1.6.0/cut");
+    expect(writes()[0].body.from_branch).toBeUndefined();
+  });
+
+  test("a due release without a candidate says what is missing", async () => {
+    const text = await openRelease(
+      makeRelease({
+        version: "1.6.0",
+        target_date: "2026-12-17",
+        schedule: makeSchedule({
+          due: true,
+          refusal: {
+            code: "candidate_not_found",
+            detail: "the beta track has no published release of 1.6.0 to promote",
+            at: "2026-12-17T09:00:10Z",
+            retry_at: "2026-12-17T10:00:10Z",
+          },
+        }),
+      }),
+    );
+    expect(text).toContain("it is promoted from Beta, which has no published release of 1.6.0");
+    expect(text).toContain("Publish one there, and Fabro promotes it at its next try.");
+    expect(linksTo("/projects/web-app/releases?track=beta")).toBeGreaterThan(0);
+    expect(buttonsByText(tree)["Cut release"].props.disabled).toBe(true);
+  });
+
+  test("a cut the server refuses names the way to promote", async () => {
+    tracks = [makeTrack()];
+    refuse("post /projects/web-app/releases/rel-1.5.0/cut", 409, "promotion_required", "promote it");
+    await openRelease(makeRelease());
+    await click("Cut release");
+    await submitForm();
+    expect(pageText()).toContain("Promote a published release, or choose “Cut from the branch”.");
+  });
+});
+
+describe("Rollback", () => {
+  const running = published("1.5.0", {
+    status: "deployed",
+    deployments: deploymentsOf(makeDeployment({ replaced: revision("1.3.0", "2026-11-20T10:00:00Z") })),
+  });
+  const path = "/projects/web-app/releases/rel-1.5.0/rollback";
+
+  beforeEach(() => {
+    tracks = [makeTrack({ deploy_target: "production" })];
+  });
+
+  test("goes back to what ran before, and shows the rollback", async () => {
+    await openRelease(running, published("1.4.0"), published("1.3.0"), makeRelease({ version: "1.2.1", status: "cancelled" }));
+    await click("Roll back");
+    expect(optionsOf("rollback-to")).toEqual(["v1.3.0 (ran on production before)", "v1.4.0"]);
+    for (const step of ["warns about migrations", "asks for approval", "rollback command", "pull request"]) {
+      expect(pageText()).toContain(step);
+    }
+    await submitForm();
+    expect(writes()).toMatchObject([{ path, body: { to: "v1.3.0", trigger: "web" } }]);
+    expect(pageText()).toContain("Back to v1.3.0 on production");
+    expect(buttonsByText(tree)["Roll back"].props.disabled).toBe(true);
+  });
+
+  test("without a deployment it goes to the release before, or to a chosen one", async () => {
+    await openRelease(published("1.5.0"), published("1.4.0"), published("1.3.0"));
+    await click("Roll back");
+    expect(optionsOf("rollback-to")).toEqual(["v1.4.0", "v1.3.0"]);
+    choose("rollback-to", "v1.3.0");
+    await submitForm();
+    expect(writes()[0].body.to).toBe("v1.3.0");
+  });
+
+  test("there is nothing to go back to from the first release", async () => {
+    await openRelease(published("1.5.0"));
+    await click("Roll back");
+    expect(pageText()).toContain("There is no earlier published release on this track");
+    await submitForm();
+    expect(writes()).toHaveLength(0);
+  });
+
+  test("each refusal says what to do", async () => {
+    await openRelease(running, published("1.4.0"));
+    await click("Roll back");
+    for (const [status, code, says] of [
+      [409, "rollback_active", "v1.4.0 is being rolled back. A track has one rollback at a time."],
+      [409, "release_not_published", "This release is not published"],
+      [404, "workflow_not_found", "Nothing was rolled back."],
+      [422, "rollback_target_not_found", "no earlier published release"],
+      [422, "invalid_rollback_target", "Choose an earlier published release"],
+    ] as const) {
+      refusals = [];
+      refuse(`post ${path}`, status, code, "v1.4.0 is being rolled back");
+      await submitForm();
+      expect(pageText()).toContain(says);
+      expect(pageText()).not.toContain("release workflow in the project");
+    }
+  });
+
+  test("every status says where it is and what is left to do", async () => {
+    const url = "https://github.com/acme/web-app/pull/12";
+    const stage = { id: "command@1", label: "Run the rollback command" };
+    for (const [rollback, label, says] of [
+      [{ run: makeReleaseRun({ id: "run-back", stage }) }, "In progress", "Now at Run the rollback command."],
+      [{ status: "revert_proposed", pull_request: { number: 12, url } }, "Revert proposed", "It must be merged"],
+      [{ status: "rolled_back" }, "Rolled back", "rollback command succeeded"],
+      [{ status: "failed", run: makeReleaseRun({ failure: "exit code 1" }) }, "Failed", "Exit code 1."],
+      [{ status: "failed", run: null }, "Failed", "Its run was deleted"],
+    ] as const) {
+      const text = await openRelease({ ...running, rollbacks: [makeRollback(rollback)] });
+      expect(text).toContain("Rollbacks");
+      expect(text).toContain(label);
+      expect(text).toContain(says);
+      if ("pull_request" in rollback) expect(linksTo(url)).toBe(1);
+      expect(sent.some(({ path }) => path.includes("/questions"))).toBe(false);
+      act(() => tree.unmount());
+    }
+  });
+
+  test("one that waits is read and answered on the page", async () => {
+    questions = [
+      { ...GATE, id: "gate#back", text: "Roll v1.5.0 back to v1.4.0?", context_display: "### Undone: 2 changes\n\n- Retries" },
+    ];
+    const run = makeReleaseRun({ id: "run-back", question: { id: "gate#back", text: "Roll back?" } });
+    const text = await openRelease({
+      ...running,
+      rollbacks: [makeRollback({ status: "waiting_for_approval", run })],
+    });
+    expect(text).toContain("Waiting for approval");
+    expect(text).toContain("What the rollback undoes");
+    expect(text).toContain("<li>Retries</li>");
+    expect(text).not.toContain("Draft release notes");
+    await click("Approve");
+    expect(writes()[0].path).toStartWith("/runs/run-back/questions/");
+    expect(pageText()).toContain("The answer was sent");
+    expect(buttonsByText(tree)["Approve"]).toBeUndefined();
+  });
+
+  test("the list names a rollback that is going", async () => {
+    serve({ ...running, rollbacks: [makeRollback({ status: "waiting_for_approval" })] });
+    expect(await open("/projects/web-app/releases")).toContain("Rollback to v1.4.0 waits for approval");
   });
 });

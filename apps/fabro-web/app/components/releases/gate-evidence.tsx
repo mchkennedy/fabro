@@ -8,15 +8,25 @@ import { Panel } from "../settings-panel";
 /**
  * What the release workflow shows at its gate, to be read before answering:
  * the notes as they will be published, and the risk brief. A workflow that
- * was changed to show something else has it shown whole.
+ * was changed to show something else has it shown whole, and so has the
+ * rollback workflow, which shows what it would undo.
  */
-export function GateEvidence({ runId, question }: { runId: string; question: ApiQuestion }) {
+export function GateEvidence({
+  runId,
+  question,
+  rollback = false,
+}: {
+  runId: string;
+  question: ApiQuestion;
+  /** Whether it is the gate of a rollback. */
+  rollback?: boolean;
+}) {
   const text = question.context_display?.trim();
   if (!text) {
     return (
-      <Panel title="Draft release notes">
+      <Panel title={rollback ? "What the rollback undoes" : "Draft release notes"}>
         <p className="px-4 py-3.5 text-sm text-fg-3">
-          The workflow showed no draft with its question.{" "}
+          The workflow showed no {rollback ? "summary" : "draft"} with its question.{" "}
           <Link
             to={`/runs/${encodeURIComponent(runId)}/stages`}
             className="text-mint hover:text-fg"
@@ -28,10 +38,10 @@ export function GateEvidence({ runId, question }: { runId: string; question: Api
       </Panel>
     );
   }
-  const draft = splitReleaseDraft(text);
+  const draft = rollback ? null : splitReleaseDraft(text);
   if (!draft) {
     return (
-      <Panel title="From the release workflow">
+      <Panel title={rollback ? "What the rollback undoes" : "From the release workflow"}>
         <div className="px-4 py-3.5">
           <Markdown content={text} />
         </div>

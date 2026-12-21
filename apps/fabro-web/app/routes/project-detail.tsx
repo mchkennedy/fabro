@@ -22,7 +22,7 @@ import { COMPACT_SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { ApiError, apiNullableData, projectsApi } from "../lib/api-client";
 import { formatRelativeTime } from "../lib/format";
 import { ACTIVE_RUN_COLUMNS } from "../lib/projects";
-import { useProjectRuns, useProjectWorkflows, useReleases } from "../lib/queries";
+import { useProjectRuns, useProjectWorkflows, useReleases, useReleaseTracks } from "../lib/queries";
 import { useReleaseEvents } from "../lib/release-events";
 import { activeRunIds, RELEASES_PAGE_SIZE } from "../lib/releases";
 import { useTickingNow } from "../lib/time";
@@ -42,13 +42,19 @@ export default function ProjectDetail() {
 function ProjectOverview({ project }: { project: Project }) {
   const catalog = useProjectWorkflows(project.id);
   const releases = useReleases(project.id, { limit: RELEASES_PAGE_SIZE, offset: 0 });
+  const tracks = useReleaseTracks(project.id);
   const [launching, setLaunching] = useState<ProjectWorkflow | null>(null);
   useReleaseEvents(project.id, activeRunIds(releases.data?.data ?? []));
   return (
     <div className="space-y-6">
       <ProjectHeader project={project} tab="overview" />
       <AttentionPanel project={project} />
-      <HeadlineReleasePanel project={project} releases={releases.data} error={releases.error} />
+      <HeadlineReleasePanel
+        project={project}
+        releases={releases.data}
+        tracks={tracks.data?.data ?? []}
+        error={releases.error}
+      />
       <ActiveRunsPanel project={project} />
       <WorkflowsPanel project={project} catalog={catalog} onLaunch={setLaunching} />
       <RecentRuns project={project} />

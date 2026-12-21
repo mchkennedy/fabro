@@ -2,6 +2,8 @@ import type {
   Project,
   Release,
   ReleaseChange,
+  ReleaseDeployment,
+  ReleaseRollback,
   ReleaseStatus,
 } from "@qltysh/fabro-api-client";
 
@@ -42,9 +44,18 @@ export function releasesPath(project: Pick<Project, "id">): string {
   return `/projects/${encodeURIComponent(project.id)}/releases`;
 }
 
+export function projectSettingsPath(project: Pick<Project, "id">): string {
+  return `/projects/${encodeURIComponent(project.id)}/settings`;
+}
+
 /** The page of a release. The id of one made outside Fabro is its tag. */
 export function releasePath(project: Pick<Project, "id">, release: Pick<Release, "id">): string {
   return `${releasesPath(project)}/${encodeURIComponent(release.id)}`;
+}
+
+/** The releases of one track. */
+export function trackReleasesPath(project: Pick<Project, "id">, track: string): string {
+  return `${releasesPath(project)}?track=${encodeURIComponent(track)}`;
 }
 
 /** Whether the release's run is going, so that its page has to follow it. */
@@ -93,12 +104,36 @@ export function needsPerson(release: Release): boolean {
   }
 }
 
+/** A deployment that says nothing for longer than this is not waited for. */
+const DEPLOYMENT_WAIT_MS = 24 * 60 * 60 * 1000;
+
+/** Whether `deployment` is going, and still likely to say how it ended. */
+export function isDeploying(deployment: ReleaseDeployment, now: number = Date.now()): boolean {
+  return deployment.state === "in_progress"
+    && now - Date.parse(deployment.created_at) < DEPLOYMENT_WAIT_MS;
+}
+
+/**
+ * Whether a rollback has deployed the earlier release and GitHub has not said
+ * so yet: `release` still runs where it was rolled back.
+ */
+function isRollbackSettling(release: Release, now: number): boolean {
+  const last = release.rollbacks[0];
+  const done = Date.parse(last?.run?.completed_at ?? "");
+  return last?.status === "rolled_back" && release.status === "deployed"
+    && now - done < DEPLOYMENT_WAIT_MS
+    && !release.deployments.data.some(({ deployed_at }) => Date.parse(deployed_at ?? "") > done);
+}
+
 /**
  * Whether a release is about to change with no run that says so: its pull
- * request merges on GitHub, or the server cuts it because it is due.
+ * request merges on GitHub, the server cuts it because it is due, or GitHub
+ * says how a deployment ended.
  */
-export function changesUnfollowed(release: Release): boolean {
+export function changesUnfollowed(release: Release, now: number = Date.now()): boolean {
   if (release.status === "approved") return true;
+  if (release.deployments.data.some((deployment) => isDeploying(deployment, now))) return true;
+  if (isRollbackSettling(release, now)) return true;
   return release.status === "planned" && release.schedule !== null
     && release.schedule.due && release.schedule.automatic;
 }
@@ -114,11 +149,19 @@ export function acceptsItems(release: Release): boolean {
   return release.recorded && isReleaseOpen(release);
 }
 
-/** The runs behind `releases` that are going. */
+/** Whether the run of a rollback is going. */
+export function isRollbackActive(rollback: ReleaseRollback): boolean {
+  return rollback.status === "in_progress" || rollback.status === "waiting_for_approval";
+}
+
+/** The runs that cut `releases` or roll them back, and are going. */
 export function activeRunIds(releases: readonly Release[]): string[] {
-  return releases.flatMap((release) =>
-    isReleaseActive(release) && release.run ? [release.run.id] : [],
-  );
+  return releases.flatMap((release) => [
+    ...(isReleaseActive(release) && release.run ? [release.run.id] : []),
+    ...release.rollbacks.flatMap((rollback) =>
+      isRollbackActive(rollback) && rollback.run ? [rollback.run.id] : [],
+    ),
+  ]);
 }
 
 /**
@@ -217,11 +260,16 @@ export interface ReleaseErrorView {
   link?: { label: string; to: string };
 }
 
-/** `the release is …` as a sentence: a capital first and a full stop last. */
-function sentence(text: string): string {
+/**
+ * `the release is …` as a sentence: a capital first and a full stop last. A
+ * tag that comes first, such as `v1.4.0`, is left as it is.
+ */
+export function sentence(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return trimmed;
-  const capital = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  const capital = /^\S*\d/.test(trimmed)
+    ? trimmed
+    : trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
   return /[.!?]$/.test(capital) ? capital : `${capital}.`;
 }
 
@@ -236,7 +284,7 @@ export function describeReleaseError(
 ): ReleaseErrorView {
   const settings = {
     label: "Open project settings",
-    to: `/projects/${encodeURIComponent(project.id)}/settings`,
+    to: projectSettingsPath(project),
   };
   const reason = error instanceof ApiError ? sentence(error.message) : "";
   switch (apiErrorCode(error)) {
@@ -267,6 +315,16 @@ export function describeReleaseError(
       return {
         message: `${reason} Or choose another release workflow in the project's settings.`,
         link: settings,
+      };
+    case "promotion_required":
+      return {
+        message:
+          "Releases of this track are promoted from a release of another track, so this one can't be cut from the branch by accident. Promote a published release, or choose “Cut from the branch”.",
+      };
+    case "release_not_published":
+      return {
+        message:
+          "This release is not published, or its tag is gone from GitHub. Reload the page to see where it is.",
       };
     case "invalid_version":
       return { message: reason };
@@ -347,6 +405,70 @@ export function describeReleaseError(
   }
 }
 
+/**
+ * What to tell a person when a release can't be promoted. `candidate` is the
+ * one that was to be promoted; the refusal is often about the other one.
+ */
+export function describePromotionError(
+  error: unknown,
+  project: Pick<Project, "id" | "default_branch">,
+  candidate: Pick<Release, "tag">,
+): ReleaseErrorView {
+  const reason = error instanceof ApiError ? sentence(error.message) : "";
+  const releases = { label: "Open the releases", to: releasesPath(project) };
+  switch (apiErrorCode(error)) {
+    case "tag_exists":
+      return {
+        message: `The version of ${candidate.tag} is already released on that track, so there is nothing to promote. (${reason})`,
+      };
+    case "release_cancelled":
+      return {
+        message: `The release that ${candidate.tag} would become is planned and was cancelled. Restore it first, then promote.`,
+        link: releases,
+      };
+    case "release_run_active":
+      return {
+        message: `The release that ${candidate.tag} would become already has a run in progress. Follow that run, or cancel it and try again.`,
+        link: releases,
+      };
+    case "release_not_promotable":
+      return {
+        message: `${reason} Which track promotes from which is in the project's settings, under “Promotes from”.`,
+        link: { label: "Open project settings", to: projectSettingsPath(project) },
+      };
+    case "release_track_required":
+      return { message: "Several tracks promote releases of this one. Choose which it goes to." };
+    default:
+      return describeReleaseError(error, project);
+  }
+}
+
+/** What to tell a person when a release can't be rolled back. */
+export function describeRollbackError(
+  error: unknown,
+  project: Pick<Project, "id" | "default_branch">,
+): ReleaseErrorView {
+  const reason = error instanceof ApiError ? sentence(error.message) : "";
+  switch (apiErrorCode(error)) {
+    case "rollback_active":
+      return { message: `${reason} A track has one rollback at a time.` };
+    case "workflow_not_found":
+      // Which workflow rolls back is not a setting, unlike the one that releases.
+      return { message: `${reason} Nothing was rolled back.` };
+    case "rollback_target_not_found":
+      return {
+        message:
+          "There is no earlier published release on this track to go back to. Fix what is wrong in a new release instead.",
+      };
+    case "invalid_rollback_target":
+      return {
+        message: `${reason} Choose an earlier published release of the same track.`,
+      };
+    default:
+      return describeReleaseError(error, project);
+  }
+}
+
 /** A write against a revision that is no longer the current one. */
 function isStale(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
@@ -358,6 +480,7 @@ export function releaseCacheMatcher(projectId: string): KeyMatcher {
   const kinds: unknown[] = [
     queryKeys.projects.releases("")[1],
     queryKeys.projects.release("", "")[1],
+    queryKeys.projects.releaseDeployments("", "")[1],
     queryKeys.projects.unreleased("")[1],
     queryKeys.projects.plannedItems("")[1],
   ];

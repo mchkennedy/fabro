@@ -36,6 +36,7 @@ import type {
   SlackAppManifest,
   AttentionListResponse,
   Release,
+  ReleaseDeployments,
   ReleaseTrackListResponse,
   RepoHostList,
   PlannedItemListResponse,
@@ -99,7 +100,7 @@ import {
   type RunFileSelection,
   type RunGraphDirection,
 } from "./query-keys";
-import { changesUnfollowed } from "./releases";
+import { changesUnfollowed, isDeploying } from "./releases";
 import { isTerminalRunStatus } from "./run-actions";
 import { readRunStream } from "./run-stream";
 
@@ -665,12 +666,13 @@ const RELEASE_READ_OPTIONS = { shouldRetryOnError: false } as const;
 
 /**
  * How often releases are read while one of them changes without a run to
- * follow: its pull request is merged on GitHub, or the server cuts it.
+ * follow: its pull request is merged on GitHub, the server cuts it, or a
+ * deployment of it is going.
  */
 const UNFOLLOWED_REFRESH_MS = 30_000;
 
 function unfollowedRefresh(releases: readonly Release[]): number {
-  return releases.some(changesUnfollowed) ? UNFOLLOWED_REFRESH_MS : 0;
+  return releases.some((release) => changesUnfollowed(release)) ? UNFOLLOWED_REFRESH_MS : 0;
 }
 
 /**
@@ -698,6 +700,19 @@ export function useRelease(id: string | undefined, release: string | undefined) 
     {
       ...RELEASE_READ_OPTIONS,
       refreshInterval: (data) => unfollowedRefresh(data ? [data] : []),
+    },
+  );
+}
+
+/** Every deployment of a release. Read only once `wanted`. */
+export function useReleaseDeployments(id: string, release: string, wanted: boolean) {
+  return useSWR<ReleaseDeployments>(
+    wanted ? queryKeys.projects.releaseDeployments(id, release) : null,
+    () => apiData(() => releasesApi.listReleaseDeployments(id, release)),
+    {
+      ...RELEASE_READ_OPTIONS,
+      refreshInterval: (list) =>
+        list?.data.some((deployment) => isDeploying(deployment)) ? UNFOLLOWED_REFRESH_MS : 0,
     },
   );
 }

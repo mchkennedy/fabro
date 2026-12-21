@@ -77,6 +77,7 @@ describe("AttentionPanel", () => {
       makeAttentionItem({ kind: "question", run_id: "run-1", release_id: "rel-1", project_id: "api" }),
       makeAttentionItem({ kind: "release_approved", run_id: null, release_id: "rel-2" }),
       makeAttentionItem({ kind: "failed", run_id: "run-3", release_id: "rel-3" }),
+      makeAttentionItem({ kind: "question", run_id: "run-4", release_id: "v1.4.0", rollback: true }),
     ];
     act(() => {
       renderer = TestRenderer.create(
@@ -87,12 +88,14 @@ describe("AttentionPanel", () => {
     });
 
     expect(kindLabel("Release").props.className).toContain("text-amber");
+    expect(kindLabel("Rollback").props.className).toContain("text-amber");
     expect(kindLabel("Merge").props.className).toContain("text-amber");
     expect(kindLabel("Failed").props.className).toContain("text-coral");
     expect(renderer.root.findAllByType("a").map((link) => link.props.href)).toEqual([
       "/projects/api/releases/rel-1",
       "/projects/web-app/releases/rel-2",
       "/projects/web-app/releases/rel-3",
+      "/projects/web-app/releases/v1.4.0",
     ]);
   });
 });

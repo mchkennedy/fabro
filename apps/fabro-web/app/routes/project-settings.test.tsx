@@ -167,6 +167,7 @@ describe("Project settings", () => {
           cut: "automatic",
           cadence: null,
           promotes_from: null,
+          deploy_target: null,
         },
       },
     ]);
@@ -214,6 +215,38 @@ describe("Project settings", () => {
     expect(savedTracks[0].body).toMatchObject({ name: "Beta", cadence: "0 9 * * 4#2", cut: "ask", is_default: true });
   });
 
+  test("where a track deploys and what it promotes from are saved, and cleared", async () => {
+    tracks = [makeTrack({ deploy_target: "prod" }), beta];
+    const text = render();
+    expect(text).toContain("Promotes from");
+    expect(text).toContain("GitHub environment");
+    expect(text).not.toContain("Tried first on");
+    expect(field("Deploy target").props.value).toBe("prod");
+    act(() => field("Deploy target").props.onChange({ target: { value: " production " } }));
+    act(() => field("Promotes from").props.onChange({ target: { value: "beta" } }));
+    await submitFormWith(field("Deploy target"));
+    expect(savedTracks[0].body).toMatchObject({ deploy_target: "production", promotes_from: "beta" });
+    act(() => field("Deploy target").props.onChange({ target: { value: "" } }));
+    await submitFormWith(field("Deploy target"));
+    expect(savedTracks[1].body.deploy_target).toBeNull();
+  });
+
+  test("the release messages are switches of their own, off until turned on", async () => {
+    const text = render();
+    expect(text).toContain("Release messages are off until you turn them on.");
+    for (const label of [
+      "Release waiting for approval",
+      "Release published",
+      "Release deployed",
+      "Release failed",
+      "Release rolled back",
+    ]) {
+      expect(switchNamed(label).props.checked).toBe(false);
+    }
+    await act(async () => switchNamed("Release deployed").props.onChange(true));
+    expect(replaced[0].body.settings.slack?.notify).toEqual(["run.completed", "run.failed", "release.deployed"]);
+  });
+
   test("what the server says about a cadence is shown", async () => {
     refusal = { status: 422, code: "invalid_cadence", detail: "`every day` is not a cron expression" };
     render();
@@ -234,6 +267,7 @@ describe("Project settings", () => {
     act(() => input("track-suffix").props.onChange({ target: { value: "beta" } }));
     expect(textContent(renderer.root)).toContain("v1.4.0-beta.1");
 
+    act(() => input("track-deploy-target").props.onChange({ target: { value: " staging " } }));
     refusal = { status: 409, code: "release_suffix_taken", detail: "taken" };
     await submitFormWith(input("track-suffix"));
     expect(textContent(renderer.root)).toContain("Another track already has this suffix");
@@ -248,6 +282,7 @@ describe("Project settings", () => {
       workflow: "release",
       cut: "automatic",
       cadence: null,
+      deploy_target: "staging",
     });
     expect(textContent(renderer.root)).not.toContain("Add a release track");
   });

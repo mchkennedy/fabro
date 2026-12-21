@@ -1,16 +1,25 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ArrowTopRightOnSquareIcon, TagIcon } from "@heroicons/react/24/outline";
-import type { ApiQuestion, Project, Release } from "@qltysh/fabro-api-client";
+import type {
+  ApiQuestion,
+  Project,
+  Release,
+  ReleaseReference,
+  ReleaseTrack,
+} from "@qltysh/fabro-api-client";
 
 import { InterviewDock } from "../components/interview-dock";
 import { Markdown } from "../components/markdown";
 import { ProjectBreadcrumb } from "../components/projects/breadcrumb";
 import { ProjectPage } from "../components/projects/project-page";
+import { BranchChanges, CandidateSummary } from "../components/releases/candidate-panel";
 import { ChangesList, changesSummary } from "../components/releases/changes-list";
 import { CutDialog } from "../components/releases/cut-dialog";
+import { DeploymentsPanel } from "../components/releases/deployments-panel";
 import { GateEvidence } from "../components/releases/gate-evidence";
 import { PlanPanel } from "../components/releases/plan-panel";
+import { PromoteDialog } from "../components/releases/promote-dialog";
 import { ReleaseError } from "../components/releases/release-error";
 import { ReleaseFormDialog } from "../components/releases/release-form-dialog";
 import {
@@ -18,6 +27,8 @@ import {
   ReleaseStatusLabel,
   TargetDate,
 } from "../components/releases/release-status";
+import { RollbackDialog } from "../components/releases/rollback-dialog";
+import { RollbacksPanel } from "../components/releases/rollbacks-panel";
 import { useReleaseWrites } from "../components/releases/use-release-writes";
 import { Muted, Panel, Row } from "../components/settings-panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
@@ -37,7 +48,10 @@ import {
   formatUtcMoment,
   isReleaseActive,
   isReleasePublished,
+  isRollbackActive,
+  releasePath,
   releasesPath,
+  trackReleasesPath,
 } from "../lib/releases";
 
 export const handle = { hideHeader: true };
@@ -86,29 +100,52 @@ function LoadRelease({ project, reference }: { project: Project; reference: stri
   );
 }
 
+const NO_TRACKS: ReleaseTrack[] = [];
+
+/** The track whose releases `release` is promoted from, if its own track has one. */
+function promotingFrom(release: Release, tracks: readonly ReleaseTrack[]) {
+  const track = tracks.find((candidate) => candidate.id === release.track_id);
+  return tracks.find((candidate) => candidate.id === track?.promotes_from);
+}
+
+/** `1.6.0-beta.2` is on the way to `1.6.0`, which its candidate has to be of. */
+function baseVersion(release: Release): string {
+  return release.version.split("-")[0];
+}
+
 function ReleasePage({ project, release }: { project: Project; release: Release }) {
   useReleaseEvents(project.id, [
     ...activeRunIds([release]),
     ...activeItemRunIds(release.plan?.items ?? []),
   ]);
-  const waiting = release.status === "waiting_for_approval" && release.run !== null;
-  const questions = useRunQuestions(release.run?.id, waiting);
-  const pending = waiting ? (questions.data ?? []) : [];
-  // The question with the draft is the one the release itself names.
-  const gate = pending.find((question) => question.id === release.run?.question?.id) ?? pending[0];
+  const tracks = useReleaseTracks(project.id).data?.data ?? NO_TRACKS;
+  const track = tracks.find((candidate) => candidate.id === release.track_id);
+  // The run that waits: the one that cuts the release, or one that rolls it
+  // back once it is out.
+  const rollback = release.rollbacks.find(({ status }) => status === "waiting_for_approval");
+  const asking =
+    release.status === "waiting_for_approval" ? release.run : (rollback?.run ?? null);
+  const questions = useRunQuestions(asking?.id, asking !== null);
+  const pending = asking ? (questions.data ?? []) : [];
+  const answered = asking !== null && questions.data?.length === 0;
+  // The question with the draft is the one the run itself names.
+  const gate = pending.find((question) => question.id === asking?.question?.id) ?? pending[0];
 
   return (
     <div className="space-y-6">
-      <ReleaseHeader project={project} release={release} />
-      <StatusNotice release={release} answered={waiting && questions.data?.length === 0} />
-      <PlanPanel project={project} release={release} />
-      {release.run && gate ? <GateEvidence runId={release.run.id} question={gate} /> : null}
-      <NotesPanel release={release} />
-      <DetailsPanel project={project} release={release} />
-      <ChangesPanel project={project} release={release} />
-      {release.run && pending.length > 0 ? (
-        <GateDock runId={release.run.id} questions={pending} />
+      <ReleaseHeader project={project} release={release} tracks={tracks} />
+      <StatusNotice project={project} release={release} tracks={tracks} answered={answered} />
+      <RollbacksPanel project={project} release={release} answered={answered} />
+      {asking && rollback && gate ? (
+        <GateEvidence runId={asking.id} question={gate} rollback />
       ) : null}
+      <DeploymentsPanel project={project} release={release} track={track} />
+      <PlanPanel project={project} release={release} />
+      {asking && !rollback && gate ? <GateEvidence runId={asking.id} question={gate} /> : null}
+      <NotesPanel release={release} />
+      <DetailsPanel project={project} release={release} tracks={tracks} />
+      <ChangesPanel project={project} release={release} tracks={tracks} />
+      {asking && pending.length > 0 ? <GateDock runId={asking.id} questions={pending} /> : null}
     </div>
   );
 }
@@ -122,9 +159,17 @@ function GateDock({ runId, questions }: { runId: string; questions: ApiQuestion[
   );
 }
 
-type OpenDialog = "cut" | "edit" | "cancel" | "delete";
+type OpenDialog = "cut" | "branch" | "candidate" | "promote" | "rollback" | "edit" | "cancel" | "delete";
 
-function ReleaseHeader({ project, release }: { project: Project; release: Release }) {
+function ReleaseHeader({
+  project,
+  release,
+  tracks,
+}: {
+  project: Project;
+  release: Release;
+  tracks: ReleaseTrack[];
+}) {
   const navigate = useNavigate();
   const toast = useToast();
   const writes = useReleaseWrites(project);
@@ -132,6 +177,13 @@ function ReleaseHeader({ project, release }: { project: Project; release: Releas
   const [pending, setPending] = useState(false);
   const active = isReleaseActive(release);
   const close = () => setDialog(null);
+  const track = tracks.find((candidate) => candidate.id === release.track_id);
+  const from = promotingFrom(release, tracks);
+  const { candidate, promoted_from: promotedFrom } = release;
+  // After a failed run, a cut takes the same candidate again by itself.
+  const cutsAgain = !from || promotedFrom !== null;
+  const newer = candidate && candidate.tag !== promotedFrom?.tag ? candidate : null;
+  const rollingBack = release.rollbacks.some(isRollbackActive);
 
   async function run(action: () => Promise<unknown>, message: string) {
     setPending(true);
@@ -162,7 +214,7 @@ function ReleaseHeader({ project, release }: { project: Project; release: Releas
         current={release.tag}
       />
       <div className="flex flex-wrap items-start gap-4">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-[1_1_12rem]">
           <h2 className="text-xl font-semibold text-fg">
             <span className="font-mono">{release.tag}</span>{" "}
             {release.name}
@@ -231,15 +283,94 @@ function ReleaseHeader({ project, release }: { project: Project; release: Releas
               Restore
             </button>
           ) : null}
-          {canCutRelease(release) ? (
-            <button type="button" onClick={() => setDialog("cut")} className={PRIMARY_BUTTON_CLASS}>
-              {release.status === "failed" ? "Cut again" : "Cut release"}
+          {isReleasePublished(release) ? (
+            <button
+              type="button"
+              disabled={rollingBack}
+              title={rollingBack ? "A rollback of this release is under way." : undefined}
+              onClick={() => setDialog("rollback")}
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              Roll back
             </button>
+          ) : null}
+          {release.can_promote_to.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setDialog("promote")}
+              className={PRIMARY_BUTTON_CLASS}
+            >
+              Promote
+            </button>
+          ) : null}
+          {canCutRelease(release) ? (
+            <>
+              {from ? (
+                <button
+                  type="button"
+                  onClick={() => setDialog("branch")}
+                  className={SECONDARY_BUTTON_CLASS}
+                >
+                  Cut from the branch…
+                </button>
+              ) : null}
+              {from && promotedFrom && newer ? (
+                <button
+                  type="button"
+                  onClick={() => setDialog("candidate")}
+                  className={SECONDARY_BUTTON_CLASS}
+                >
+                  Promote {newer.tag}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={!cutsAgain && !candidate}
+                title={
+                  !cutsAgain && !candidate
+                    ? `There is no ${from?.name} release of ${baseVersion(release)} to promote.`
+                    : undefined
+                }
+                onClick={() => setDialog(cutsAgain ? "cut" : "candidate")}
+                className={PRIMARY_BUTTON_CLASS}
+              >
+                {release.status === "failed" ? "Cut again" : "Cut release"}
+              </button>
+            </>
           ) : null}
         </div>
       </div>
       {dialog === "cut" ? (
         <CutDialog project={project} releases={[release]} onClose={close} />
+      ) : null}
+      {dialog === "branch" ? (
+        <CutDialog
+          project={project}
+          releases={[release]}
+          promotesFrom={from?.name}
+          onClose={close}
+        />
+      ) : null}
+      {dialog === "candidate" && candidate ? (
+        <PromoteDialog
+          project={project}
+          candidate={candidate}
+          targets={[release.track_id]}
+          tracks={tracks}
+          onClose={close}
+        />
+      ) : null}
+      {dialog === "promote" ? (
+        <PromoteDialog
+          project={project}
+          candidate={release}
+          targets={release.can_promote_to}
+          tracks={tracks}
+          onClose={close}
+        />
+      ) : null}
+      {dialog === "rollback" ? (
+        <RollbackDialog project={project} release={release} track={track} onClose={close} />
       ) : null}
       {dialog === "edit" ? (
         <ReleaseFormDialog project={project} release={release} onClose={close} />
@@ -282,10 +413,22 @@ function ReleaseHeader({ project, release }: { project: Project; release: Releas
 const NOTICE_CLASS = "rounded-md border border-line bg-panel/40 px-4 py-3 text-sm/6 text-fg-2";
 
 /** What is going on with the release, and what a person can do about it. */
-function StatusNotice({ release, answered }: { release: Release; answered: boolean }) {
+function StatusNotice({
+  project,
+  release,
+  tracks,
+  answered,
+}: {
+  project: Project;
+  release: Release;
+  tracks: ReleaseTrack[];
+  answered: boolean;
+}) {
   switch (release.status) {
     case "planned":
-      return <PlannedNotice release={release} />;
+      return (
+        <PlannedNotice project={project} release={release} from={promotingFrom(release, tracks)} />
+      );
     case "in_progress":
       return (
         <p role="status" className={NOTICE_CLASS}>
@@ -321,8 +464,13 @@ function StatusNotice({ release, answered }: { release: Release; answered: boole
             }}
           />
           <p className="text-sm/6 text-fg-3">
-            {release.tag} was not tagged. “Cut again” starts a new run on the newest commit, with
-            this version. A run that was waiting for approval also ends here when the Fabro server
+            {release.tag} was not tagged. “Cut again” starts a new run on{" "}
+            {release.promoted_from
+              ? `the commit of ${release.promoted_from.tag} again`
+              : release.candidate
+                ? `the commit of ${release.candidate.tag}`
+                : "the newest commit"}
+            , with this version. A run that was waiting for approval also ends here when the Fabro server
             is stopped or upgraded; cutting again is all it needs.
             {release.pull_request ? (
               <>
@@ -361,27 +509,51 @@ function StatusNotice({ release, answered }: { release: Release; answered: boole
   }
 }
 
-const CUT_ASKS =
-  "Cutting it checks the newest commit, drafts the release notes and asks for approval before anything is published.";
-
 /** When a planned release is cut and by whom, and what came of trying. */
-function PlannedNotice({ release }: { release: Release }) {
+function PlannedNotice({
+  project,
+  release,
+  from,
+}: {
+  project: Project;
+  release: Release;
+  /** The track it is promoted from, if any. */
+  from: ReleaseTrack | undefined;
+}) {
   const { schedule } = release;
-  if (!schedule) return <p className={NOTICE_CLASS}>Not cut yet. {CUT_ASKS}</p>;
+  const commit = from
+    ? `the newest published ${from.name} release of ${baseVersion(release)}`
+    : "the newest commit";
+  const asks = `Cutting it checks ${commit}, drafts the release notes and asks for approval before anything is published.`;
+  if (!schedule) return <p className={NOTICE_CLASS}>Not cut yet. {asks}</p>;
   const { refusal } = schedule;
   if (refusal) {
+    // The one refusal that is put right on another track.
+    const missing = refusal.code === "candidate_not_found" && from;
     return (
       <div className="space-y-2">
         <ReleaseError
-          error={{
-            message: `Fabro could not cut this release: ${refusal.detail.replace(/\.$/, "")}.`,
-          }}
+          error={
+            missing
+              ? {
+                  message: `Fabro could not cut this release: it is promoted from ${from.name}, which has no published release of ${baseVersion(release)}.`,
+                  link: {
+                    label: `Open the ${from.name} releases`,
+                    to: trackReleasesPath(project, from.id),
+                  },
+                }
+              : {
+                  message: `Fabro could not cut this release: ${refusal.detail.replace(/\.$/, "")}.`,
+                }
+          }
         />
         <p className="text-sm/6 text-fg-3">
           It was due {formatUtcMoment(schedule.due_at)} and last tried{" "}
           {formatUtcMoment(refusal.at)}.{" "}
           {schedule.automatic ? `Fabro tries again ${formatUtcMoment(refusal.retry_at)}. ` : ""}
-          Put it right and choose “Cut release” to cut it now, or change its target date.
+          {missing
+            ? "Publish one there, and Fabro promotes it at its next try. You can also change the target date."
+            : "Put it right and choose “Cut release” to cut it now, or change its target date."}
         </p>
       </div>
     );
@@ -392,7 +564,7 @@ function PlannedNotice({ release }: { release: Release }) {
         Due since {formatUtcMoment(schedule.due_at)}.{" "}
         {schedule.automatic
           ? "Fabro cuts it within a minute, and then asks for approval here."
-          : `This track asks before it cuts, so choose “Cut release” when it is time. ${CUT_ASKS}`}
+          : `This track asks before it cuts, so choose “Cut release” when it is time. ${asks}`}
       </p>
     );
   }
@@ -400,8 +572,8 @@ function PlannedNotice({ release }: { release: Release }) {
     <p className={NOTICE_CLASS}>
       Due {formatUtcMoment(schedule.due_at)}.{" "}
       {schedule.automatic
-        ? "Fabro cuts it then by itself, checks the newest commit, drafts the release notes and asks for approval. Nothing is published before that."
-        : `Fabro then asks for someone to cut it. ${CUT_ASKS}`}
+        ? `Fabro cuts it then by itself, checks ${commit}, drafts the release notes and asks for approval. Nothing is published before that.`
+        : `Fabro then asks for someone to cut it. ${asks}`}
     </p>
   );
 }
@@ -497,9 +669,46 @@ function CommitLink({ project, commit }: { project: Project; commit: string }) {
   );
 }
 
-function DetailsPanel({ project, release }: { project: Project; release: Release }) {
+/** Links to the releases another one was promoted from or to. */
+function References({
+  project,
+  references,
+  tracks,
+}: {
+  project: Project;
+  references: ReleaseReference[];
+  tracks: ReleaseTrack[];
+}) {
+  return (
+    <ul className="space-y-0.5">
+      {references.map((reference) => (
+        <li key={reference.tag}>
+          <Link
+            to={releasePath(project, reference)}
+            className="font-mono text-xs text-mint hover:text-fg"
+          >
+            {reference.tag}
+          </Link>
+          <Muted>
+            {" "}
+            {tracks.find((track) => track.id === reference.track_id)?.name ?? reference.track_id}
+          </Muted>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function DetailsPanel({
+  project,
+  release,
+  tracks,
+}: {
+  project: Project;
+  release: Release;
+  tracks: ReleaseTrack[];
+}) {
   const { publication, run } = release;
-  const tracks = useReleaseTracks(project.id).data?.data ?? [];
   const track = tracks.find((candidate) => candidate.id === release.track_id);
   return (
     <Panel title="Details">
@@ -512,6 +721,16 @@ function DetailsPanel({ project, release }: { project: Project; release: Release
         {publication ? null : <Muted> not created yet</Muted>}
       </Row>
       {tracks.length > 1 && track ? <Row title="Track">{track.name}</Row> : null}
+      {release.promoted_from ? (
+        <Row title="Promoted from">
+          <References project={project} references={[release.promoted_from]} tracks={tracks} />
+        </Row>
+      ) : null}
+      {release.promoted_to.length > 0 ? (
+        <Row title="Promoted to">
+          <References project={project} references={release.promoted_to} tracks={tracks} />
+        </Row>
+      ) : null}
       {release.recorded ? (
         <Row title="Target date">
           <TargetDate release={release} />
@@ -563,9 +782,19 @@ function DetailsPanel({ project, release }: { project: Project; release: Release
   );
 }
 
-function ChangesPanel({ project, release }: { project: Project; release: Release }) {
+function ChangesPanel({
+  project,
+  release,
+  tracks,
+}: {
+  project: Project;
+  release: Release;
+  tracks: ReleaseTrack[];
+}) {
   if (release.head_sha === null) {
-    return release.status === "planned" ? <PlannedChanges project={project} release={release} /> : null;
+    return release.status === "planned" ? (
+      <PlannedChanges project={project} release={release} from={promotingFrom(release, tracks)} />
+    ) : null;
   }
   return (
     <Panel title="Changes">
@@ -583,12 +812,33 @@ function ChangesPanel({ project, release }: { project: Project; release: Release
   );
 }
 
-/** A planned release has pinned nothing: it takes what is unreleased at its cut. */
-function PlannedChanges({ project, release }: { project: Project; release: Release }) {
+/**
+ * A planned release has pinned nothing: it takes what is unreleased at its cut,
+ * or the newest candidate on a track that promotes them.
+ */
+function PlannedChanges({
+  project,
+  release,
+  from,
+}: {
+  project: Project;
+  release: Release;
+  from: ReleaseTrack | undefined;
+}) {
   const unreleased = useUnreleased(project.id, release.track_id);
   return (
     <Panel title="Would be released now">
-      {unreleased.data ? (
+      {from ? (
+        <>
+          <CandidateSummary
+            project={project}
+            candidate={release.candidate}
+            from={from}
+            version={baseVersion(release)}
+          />
+          {unreleased.data ? <BranchChanges project={project} unreleased={unreleased.data} /> : null}
+        </>
+      ) : unreleased.data ? (
         <>
           <p className="px-4 py-3 text-sm text-fg-3">
             {changesSummary(unreleased.data.changes)}. Anything merged before the cut is added.
