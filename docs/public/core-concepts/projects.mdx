@@ -10,9 +10,10 @@ a project, anyone on the team can:
 - list projects and see each one's active runs and what needs a response;
 - start a workflow from the project's catalog, such as `brief` or `explore`;
 - answer the questions and approvals its runs raise;
+- see what is unreleased, and plan and cut [releases](/core-concepts/releases).
 
-from the web UI, from GitHub issues and pull requests, from a Slack channel, or
-from a coding agent over MCP.
+Runs can be started from the web UI, from GitHub issues and pull requests, from
+a Slack channel, or from a coding agent over MCP.
 
 ## Add a project
 
@@ -36,6 +37,7 @@ Each project has a **Settings** page with these panels:
 |---|---|
 | General | Name, default branch and environment. The repository is fixed. |
 | Workflows | Which workflows GitHub and Slack may start. Anyone can start any workflow from the web. |
+| Releases | The tag prefix, the version scheme and the workflow that cuts a release. See [Releases](/core-concepts/releases#release-settings). |
 | GitHub | Whether the App can reach the repository, missing permissions or events, how events arrive, the last event received, comment commands, label triggers, and the limit on runs GitHub may have active at once. |
 | Slack | The workspace connection, the project's channel, whether channel members may start workflows, and which run events are posted. |
 | Coding agents (MCP) | The commands that connect a coding agent, and the tools it gets. |

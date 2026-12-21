@@ -1,0 +1,98 @@
+---
+title: "Releases"
+description: "See what is unreleased, plan a release, cut it and approve it from the project's page"
+---
+
+A **release** is a version of a [project](/core-concepts/projects) that is
+published on GitHub: a tag and a GitHub Release with notes. Fabro shows what has
+merged since the last one, and cuts the next one with a run of the project's
+`release` workflow. Nothing is published before a person approves it.
+
+Open a project and choose the **Releases** tab.
+
+## Before the first release
+
+- The project needs a `release` workflow on its default branch.
+  `fabro repo init --pack sdlc` writes one. See
+  [Set up a project → Releases](/getting-started/project-init#releases) for what
+  it does and how to change it.
+- The server's [GitHub App](/integrations/github) needs access to the
+  repository.
+
+## What the Releases tab shows
+
+| Section | What is in it |
+|---|---|
+| Unreleased | The changes on the default branch since the last release, with their pull requests and the Fabro runs that made them, and a suggested next version. A change without a run was made outside Fabro. |
+| Planned and open | Releases that are not published yet, with their target date and status. |
+| History | Published and cancelled releases. Releases that were made by hand or by CI are listed too, marked **Made outside Fabro**. |
+| Other tags | Tags that do not follow the project's tag prefix and version scheme. They are not releases. |
+
+Fabro reads GitHub again about once a minute and after a push. **Refresh** reads
+it now.
+
+## Plan a release
+
+**Plan a release** records a version, and a name and a target date if you want
+them. The target date is for your team: a person still cuts the release.
+
+A planned release holds no commits. It takes what is on the default branch when
+it is cut. You can edit it, cancel it, restore it after cancelling, or delete it.
+
+## Cut a release
+
+1. Choose **Cut release**. Pick a planned release, or give the version of a new one.
+2. Fabro pins the newest commit of the default branch and starts the `release` workflow on it. The release's page opens and follows the run.
+3. The workflow runs your checks on that commit, then writes the release notes and a risk brief.
+4. The release changes to **Waiting for approval**. Its page shows the draft notes, the risk brief and the changes, with the question at the bottom.
+5. Approve it to create the tag and the GitHub Release, hold it, or type what to change in the notes to get a new draft.
+
+A release that waits for approval is also in **Needs a response** on the
+project's overview.
+
+## Statuses
+
+| Status | Meaning |
+|---|---|
+| Planned | Not cut yet. |
+| In progress | Its run is going. The page shows the current stage. |
+| Waiting for approval | The draft is ready to be read and answered. |
+| Failed | The run ended without creating the tag. The page shows why. |
+| Published | The tag is on GitHub. |
+| Cancelled | Cancelled in Fabro. Restore it to cut it. |
+
+## When a release fails
+
+Choose **Cut again** on the release's page. It starts a new run on the newest
+commit, with the same version. Holding a release ends its run as well, and it is
+cut again the same way.
+
+Stopping or upgrading the Fabro server ends a run that is waiting for approval,
+so its release shows as failed. Cut it again.
+
+When a cut is refused, the message says what to do:
+
+| Reason | What to do |
+|---|---|
+| The tag is already on GitHub | Choose another version. A published tag is never moved. |
+| There is already a release with this version | Use that release, or choose another version. |
+| The project has no `release` workflow | Add it with `fabro repo init --pack sdlc`, or choose another workflow in the project's settings. |
+| The release already has a run | Follow that run, or cancel it first. |
+| The server is not connected to GitHub | Connect it under **Settings → Integrations**. |
+
+If the tag was created but the GitHub Release was not, the release counts as
+published. Open its run and retry it to publish the rest.
+
+## Release settings
+
+The **Releases** panel in the project's settings controls how releases are made:
+
+| Setting | What it does |
+|---|---|
+| Name | What this line of releases is called. |
+| Tag prefix | Comes before the version in a tag: `v` gives `v1.4.0`. Tags with another prefix are not listed as releases. |
+| Version scheme | Semantic versions (`1.4.0`) or calendar versions (`2026.12.0`). Used to suggest the next version and to read existing tags. |
+| Workflow | The workflow that a cut starts. |
+
+The endpoints behind these pages are listed under
+[Projects → API](/core-concepts/projects#api).
