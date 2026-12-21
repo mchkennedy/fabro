@@ -924,6 +924,78 @@ published to the real GitHub yet; phase 2 is the first time.
   waits. From the code, the next stage fails, and a deleted sandbox cannot be
   resumed.
 
+### Phase 1 (server)
+
+The ledger is on the server: planned and past releases, what is in them, what is
+unreleased, and a cut that starts the `release` workflow. The web pages are the
+other half of the phase and are not built. The contract is in
+`fabro-api.yaml` under the `Releases` tag, and the TypeScript client is
+generated from it.
+
+| Endpoint, under `/api/v1/projects/{id}` | What it does |
+|---|---|
+| `GET /release-tracks`, `GET`, `PUT /release-tracks/{track}` | The tracks. `production` is created on the first read. |
+| `GET /unreleased?track=&refresh=` | The changes since the track's last release, and the suggested next version. |
+| `GET /releases?track=&refresh=`, `POST /releases` | A page of releases with the untracked tags; plan one. |
+| `GET`, `PUT`, `DELETE /releases/{release}` | One release with its changes. `{release}` is its id or its tag. |
+| `POST /releases/{release}/cut` | Pin the branch head and start the release run. |
+
+Where it is: `fabro-release` has the model, the versions, the status and the
+store; `fabro-github/src/releases.rs` reads GitHub; and
+`fabro-server/src/server/releases.rs` puts the record, the run and the tag
+together, caches GitHub, and cuts. `fabro_release::permits` is the one place
+that answers the six flags, and it lets every signed-in user through.
+
+Choices the plan left open:
+
+- **Version order.** Versions are compared number by number, and then by the
+  number after the suffix. A calendar version is ordered the same way. A tag that
+  is not exactly the prefix, the version in the track's scheme and the track's
+  suffix is untracked: `v0.449.0-nightly.0` is, until there is a nightly track.
+- **The next version** is the next minor in `semver`, `{year}.{month}.{n}` in
+  `calver`, and the next number on a track with a suffix. Versions that are
+  already planned are skipped.
+- **A change is a commit on the first-parent line**, so a merged pull request is
+  one change. The pull request comes from the message (`Merge pull request #n`,
+  `(#n)`); GitHub is asked only for commits that name none, for at most the 100
+  newest of a release.
+- **Limits.** 5000 tags, the 1000 newest GitHub Releases, and the 1000 newest
+  commits between two releases, merged side commits included. A list that was cut
+  has `truncated: true`.
+- **What is kept.** Tags, GitHub Releases and branch heads are read again after
+  a minute, after a push webhook for a branch or a tag, on `refresh=true`, at a
+  cut, and when a release run ended since they were read. The changes of a
+  published release are stored in `release_changes` with the two commits they
+  are between, and used while the tags still name those commits.
+- **A cut** reads the tags and the head from GitHub, not from the cache. The base
+  is the highest version below this one on the track; `base_tag` in the request
+  overrides it, for a repository whose old tags fit no track. It takes the
+  highest version without asking whether the commit is in the branch's history.
+- **A cancelled release** can be restored, and has to be before it can be cut. A
+  release whose version changes after its run failed is planned again.
+- **A run that was retried** stands for its retry. A run that was deleted leaves
+  its release planned.
+- **Reading needs no flag.** D11 has none for it, so the `GET`s need only a
+  signed-in user.
+- **Runs are found by pull request** with one query over a new expression index
+  on `runs`, not a column.
+
+Tests: the store, including 16 first reads at once; tag and version rules; each
+row of D2; the GitHub calls against scripted pages; and the endpoints against a
+fake GitHub that pages and compares like the real one. Nothing has run against
+the real GitHub.
+
+Known limits:
+
+- **A release whose tag was made and whose GitHub Release was not** counts as
+  published, with `url: null`. It cannot be cut again, because its tag exists;
+  retrying the run publishes the rest.
+- **Finding the pull request of an unnamed commit needs `pull_requests: read`**,
+  which the App already has. A token without it still lists the changes, without
+  those pull requests, and such a list is not stored.
+- Stopping the server still ends a release run that waits at its gate, as phase
+  0 found.
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
@@ -950,3 +1022,20 @@ Where the implementation differs from the decisions above, and why.
 - **A release that already exists gets the approved text.** A build that the tag
   starts may create it first. The text it had is printed in the stage's output.
 - **Publishing uses the REST API from `python3`.** The default image has no `gh`.
+
+### Phase 1 (server)
+
+- **`release_changes` has one row for a published release, not one for each
+  change.** The list is only ever read whole, and is replaced whole when a tag
+  moves. The row holds the changes as JSON and their count.
+- **`release_changes` is keyed by tag, not by release id**, because releases made
+  outside Fabro have changes too, and no record.
+- **`releases` also has `tag_name`**, set at the cut, so that changing a track's
+  prefix later does not lose a release's tag.
+- **`releases.integration_branches` is allowed to everyone, and still nobody can
+  use it.** D11 asks for a check that lets everyone through, and D12 for a branch
+  setting that is off without the flag. The check passes, and a track's `branch`
+  is then refused with `integration_branch_unavailable`, until phase 5 builds
+  what a track on another branch needs.
+- **A cut sends `planned_items` empty.** Nothing can be planned into a release
+  before phase 4.
