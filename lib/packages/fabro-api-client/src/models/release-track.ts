@@ -16,6 +16,9 @@
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReleaseVersionScheme } from './release-version-scheme';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { TrackCut } from './track-cut';
 
 /**
  * A line of releases for a project with its own tags and versions. The track\'s tags are `{tag_prefix}{version}`, or `{tag_prefix}{version}-{suffix}.{n}` when it has a suffix.
@@ -46,6 +49,15 @@ export interface ReleaseTrack {
      * The slug of the workflow that cuts a release.
      */
     'workflow': string;
+    /**
+     * A cron expression of five fields, in UTC. When a release of the track is published and none is planned after it, the next one is planned for the date this gives. Null for none.
+     */
+    'cadence': string | null;
+    'cut': TrackCut;
+    /**
+     * The track whose releases are tried before this one\'s. It is for people to read: nothing enforces the order.
+     */
+    'promotes_from': string | null;
     'created_at': string;
     'updated_at': string;
 }

@@ -18,10 +18,17 @@
 import type { AttentionKind } from './attention-kind';
 
 /**
- * A run waiting on a person.
+ * A run or a release waiting on a person.
  */
 export interface AttentionItem {
-    'run_id': string;
+    /**
+     * Null for `release_due`.
+     */
+    'run_id': string | null;
+    /**
+     * The release\'s id for `release_due`. Null otherwise.
+     */
+    'release_id': string | null;
     'project_id': string;
     'kind': AttentionKind;
     'title': string;
@@ -30,11 +37,11 @@ export interface AttentionItem {
      */
     'workflow': string;
     /**
-     * One line, the question text or the failure reason.
+     * One line, the question text, the failure reason, or why the release was not cut.
      */
     'summary': string;
     /**
-     * When the run started waiting, or when it failed.
+     * When the run started waiting or failed, or when the release was due.
      */
     'at': string;
 }

@@ -54,4 +54,21 @@ describe("AttentionPanel", () => {
     expect(kindLabel("Question").props.className).not.toContain("text-mint");
     expect(textContent(renderer.root)).toContain("Deliver");
   });
+
+  test("opens a release that is due, which has no run", () => {
+    attention = [
+      makeAttentionItem({ kind: "release_due", run_id: null, release_id: "rel-1", title: "Release v1.5.0" }),
+    ];
+    act(() => {
+      renderer = TestRenderer.create(
+        <MemoryRouter>
+          <AttentionPanel project={makeProject()} />
+        </MemoryRouter>,
+      );
+    });
+
+    expect(kindLabel("Release due").props.className).toContain("text-amber");
+    const links = renderer.root.findAllByType("a").map((link) => link.props.href);
+    expect(links).toContain("/projects/web-app/releases/rel-1");
+  });
 });

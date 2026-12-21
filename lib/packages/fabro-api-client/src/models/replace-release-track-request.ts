@@ -16,6 +16,9 @@
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReleaseVersionScheme } from './release-version-scheme';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { TrackCut } from './track-cut';
 
 /**
  * Request body for replacing a release track.
@@ -32,4 +35,20 @@ export interface ReplaceReleaseTrackRequest {
      */
     'branch'?: string | null;
     'workflow': string;
+    /**
+     * A cron expression of five fields, in UTC, or null for none. Unchanged when left out.
+     */
+    'cadence'?: string | null;
+    /**
+     * Unchanged when left out.
+     */
+    'cut'?: TrackCut;
+    /**
+     * Another track of the project, or null. Unchanged when left out.
+     */
+    'promotes_from'?: string | null;
+    /**
+     * True makes the track the default one. False is refused for the default track.
+     */
+    'is_default'?: boolean;
 }

@@ -14,6 +14,7 @@ export const ATTENTION_KIND_LABELS: Record<AttentionKind, string> = {
   question: "Question",
   approval: "Approval",
   failed: "Failed",
+  release_due: "Release due",
 };
 
 /** Questions and approvals read as blocked runs do (amber); failures as
@@ -22,6 +23,7 @@ export const ATTENTION_KIND_CLASSES: Record<AttentionKind, string> = {
   question: "text-amber",
   approval: "text-amber",
   failed: "text-coral",
+  release_due: "text-amber",
 };
 
 /**
@@ -67,15 +69,17 @@ export function AttentionPanel({ project, releases }: { project: Project; releas
         </p>
       ) : (
         items.map((item) => {
+          // A release that is due has no run yet; it opens its own page.
+          const due = item.release_id ? { id: item.release_id } : undefined;
           const release = releases?.find(
             ({ run, status }) => status === "waiting_for_approval" && run?.id === item.run_id,
           );
           return (
             <AttentionRow
-              key={`${item.kind}-${item.run_id}`}
+              key={`${item.kind}-${item.run_id ?? item.release_id}`}
               item={item}
               now={now}
-              releaseTo={release ? releasePath(project, release) : undefined}
+              releaseTo={release || due ? releasePath(project, release ?? due) : undefined}
             />
           );
         })
@@ -91,7 +95,7 @@ export function AttentionRow({
 }: {
   item: AttentionItem;
   now: number;
-  /** The page of the release this run is the approval of. */
+  /** The page of the release that is due, or that this run is the approval of. */
   releaseTo?: string;
 }) {
   return (
@@ -100,7 +104,7 @@ export function AttentionRow({
       className="flex items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-overlay"
     >
       <span className={`w-20 shrink-0 text-xs font-medium ${ATTENTION_KIND_CLASSES[item.kind]}`}>
-        {releaseTo ? "Release" : ATTENTION_KIND_LABELS[item.kind]}
+        {releaseTo && item.kind !== "release_due" ? "Release" : ATTENTION_KIND_LABELS[item.kind]}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-fg-2">{item.title}</span>

@@ -22,13 +22,23 @@ import { DUMMY_BASE_URL, assertParamExists, setApiKeyToObject, setBasicAuthToObj
 // @ts-ignore
 import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError, operationServerMap } from '../base';
 // @ts-ignore
+import type { AttachPlannedItemRunRequest } from '../models';
+// @ts-ignore
+import type { CreatePlannedItemRequest } from '../models';
+// @ts-ignore
 import type { CreateReleaseRequest } from '../models';
+// @ts-ignore
+import type { CreateReleaseTrackRequest } from '../models';
 // @ts-ignore
 import type { CutReleaseRequest } from '../models';
 // @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
 import type { PaginatedReleaseList } from '../models';
+// @ts-ignore
+import type { PlannedItem } from '../models';
+// @ts-ignore
+import type { PlannedItemListResponse } from '../models';
 // @ts-ignore
 import type { Release } from '../models';
 // @ts-ignore
@@ -40,12 +50,158 @@ import type { ReplaceReleaseRequest } from '../models';
 // @ts-ignore
 import type { ReplaceReleaseTrackRequest } from '../models';
 // @ts-ignore
+import type { SetReleaseCarryOverRequest } from '../models';
+// @ts-ignore
 import type { UnreleasedChanges } from '../models';
+// @ts-ignore
+import type { UpdatePlannedItemRequest } from '../models';
 /**
  * ReleasesApi - axios parameter creator
  */
 export const ReleasesApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * Makes a run of the project\'s repository one of the item\'s, for one that was started without the item or its slug.
+         * @summary Attach a run to a planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {AttachPlannedItemRunRequest} attachPlannedItemRunRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        attachPlannedItemRun: async (id: string, key: string, attachPlannedItemRunRequest: AttachPlannedItemRunRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('attachPlannedItemRun', 'id', id)
+            // verify required parameter 'key' is not null or undefined
+            assertParamExists('attachPlannedItemRun', 'key', key)
+            // verify required parameter 'attachPlannedItemRunRequest' is not null or undefined
+            assertParamExists('attachPlannedItemRun', 'attachPlannedItemRunRequest', attachPlannedItemRunRequest)
+            const localVarPath = `/api/v1/projects/{id}/planned-items/{key}/runs`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"key"}}`, encodeURIComponent(String(key)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(attachPlannedItemRunRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Lets the item go to the next planned release again.
+         * @summary Take back where a missing item goes
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        clearReleaseCarryOver: async (id: string, release: string, key: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('clearReleaseCarryOver', 'id', id)
+            // verify required parameter 'release' is not null or undefined
+            assertParamExists('clearReleaseCarryOver', 'release', release)
+            // verify required parameter 'key' is not null or undefined
+            assertParamExists('clearReleaseCarryOver', 'key', key)
+            const localVarPath = `/api/v1/projects/{id}/releases/{release}/carry-over/{key}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"release"}}`, encodeURIComponent(String(release)))
+                .replace(`{${"key"}}`, encodeURIComponent(String(key)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Adds an item, to a release or unscheduled. The `slug` is what `/fabro deliver <slug>` takes; a run started with it as its `slug` input, from anywhere, belongs to the item.
+         * @summary Create planned item
+         * @param {string} id Unique project identifier.
+         * @param {CreatePlannedItemRequest} createPlannedItemRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createPlannedItem: async (id: string, createPlannedItemRequest: CreatePlannedItemRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('createPlannedItem', 'id', id)
+            // verify required parameter 'createPlannedItemRequest' is not null or undefined
+            assertParamExists('createPlannedItem', 'createPlannedItemRequest', createPlannedItemRequest)
+            const localVarPath = `/api/v1/projects/{id}/planned-items`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(createPlannedItemRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * Records a release that is planned. `version` defaults to the next one in the track\'s scheme after its last release (`suggested_version` of the unreleased changes). Fails with `409` when the track has that version already (`release_exists`) or its tag is on GitHub (`tag_exists`).
          * @summary Plan a release
@@ -92,7 +248,52 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
+         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`.
+         * @summary Create release track
+         * @param {string} id Unique project identifier.
+         * @param {CreateReleaseTrackRequest} createReleaseTrackRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createReleaseTrack: async (id: string, createReleaseTrackRequest: CreateReleaseTrackRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('createReleaseTrack', 'id', id)
+            // verify required parameter 'createReleaseTrackRequest' is not null or undefined
+            assertParamExists('createReleaseTrack', 'createReleaseTrackRequest', createReleaseTrackRequest)
+            const localVarPath = `/api/v1/projects/{id}/release-tracks`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(createReleaseTrackRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
          * @summary Cut release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -132,6 +333,50 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(cutReleaseRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Deletes the item. Its runs are untouched.
+         * @summary Delete planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deletePlannedItem: async (id: string, key: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('deletePlannedItem', 'id', id)
+            // verify required parameter 'key' is not null or undefined
+            assertParamExists('deletePlannedItem', 'key', key)
+            const localVarPath = `/api/v1/projects/{id}/planned-items/{key}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"key"}}`, encodeURIComponent(String(key)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -179,6 +424,104 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             if (ifMatch != null) {
                 localVarHeaderParameter['If-Match'] = String(ifMatch);
             }
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Deletes a track and Fabro\'s records of its releases when `If-Match` matches its revision. Its tags and GitHub Releases are untouched and become untracked. The items planned into its releases become unscheduled.  Refused with `409` for the default track (`release_track_default`), and for one with a planned release or an active run, or that another track is promoted from (`release_track_in_use`).
+         * @summary Delete release track
+         * @param {string} id Unique project identifier.
+         * @param {string} track Release track identifier, unique in the project.
+         * @param {string} ifMatch Current resource revision used for optimistic concurrency, as returned in the &#x60;ETag&#x60; response header.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteReleaseTrack: async (id: string, track: string, ifMatch: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('deleteReleaseTrack', 'id', id)
+            // verify required parameter 'track' is not null or undefined
+            assertParamExists('deleteReleaseTrack', 'track', track)
+            // verify required parameter 'ifMatch' is not null or undefined
+            assertParamExists('deleteReleaseTrack', 'ifMatch', ifMatch)
+            const localVarPath = `/api/v1/projects/{id}/release-tracks/{track}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"track"}}`, encodeURIComponent(String(track)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            if (ifMatch != null) {
+                localVarHeaderParameter['If-Match'] = String(ifMatch);
+            }
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Takes a run off the item, however it came to belong to it. A run that has the item\'s slug stays off until it is attached again.
+         * @summary Detach a run from a planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {string} runId The id of a run.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        detachPlannedItemRun: async (id: string, key: string, runId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('detachPlannedItemRun', 'id', id)
+            // verify required parameter 'key' is not null or undefined
+            assertParamExists('detachPlannedItemRun', 'key', key)
+            // verify required parameter 'runId' is not null or undefined
+            assertParamExists('detachPlannedItemRun', 'runId', runId)
+            const localVarPath = `/api/v1/projects/{id}/planned-items/{key}/runs/{run_id}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"key"}}`, encodeURIComponent(String(key)))
+                .replace(`{${"run_id"}}`, encodeURIComponent(String(runId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
@@ -239,6 +582,56 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
+         * The work intended for the project\'s releases, by release and then by position. `release` limits it to one release and `unscheduled=true` to the items in none; giving both is a `400`.  Items come from the project\'s planning provider (`settings.release.planning.provider`), and `capabilities` says what it lets Fabro do. How far an item has got is worked out from its runs and from GitHub on each request. When GitHub cannot be read, `delivery_error` says so and a pull request\'s state may be `unknown`.
+         * @summary List planned items
+         * @param {string} id Unique project identifier.
+         * @param {string} [release] A release id or tag. Limits the items to the ones planned into it.
+         * @param {boolean} [unscheduled] Limits the items to the ones in no release.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listPlannedItems: async (id: string, release?: string, unscheduled?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('listPlannedItems', 'id', id)
+            const localVarPath = `/api/v1/projects/{id}/planned-items`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (release !== undefined) {
+                localVarQueryParameter['release'] = release;
+            }
+
+            if (unscheduled !== undefined) {
+                localVarQueryParameter['unscheduled'] = unscheduled;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * The project\'s release tracks, the default one first. A track is a line of releases with its own tags. Every project has one, `production`, created the first time its releases are read.
          * @summary List release tracks
          * @param {string} id Unique project identifier.
@@ -279,7 +672,7 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * The project\'s releases on every track, or on `track`. Releases that are not out yet come first, by target date; then the history, by version, newest first. A tag that follows a track\'s convention is a release whether or not Fabro made it: one made outside Fabro has `recorded: false`. Tags that fit no track are in `untracked_tags`, on every page and whatever the filter.  `changes` is always null here; `change_count` is set when the release\'s changes were worked out before. Retrieve one release for its changes.
+         * The project\'s releases on every track, or on `track`. Releases that are not out yet come first, by target date; then the history, by version, newest first. A tag that follows a track\'s convention is a release whether or not Fabro made it: one made outside Fabro has `recorded: false`. Tags that fit no track are in `untracked_tags`, on every page and whatever the filter.  `changes` and `plan` are always null here; `change_count` is set when the release\'s changes were worked out before. Retrieve one release for its changes.
          * @summary List releases
          * @param {string} id Unique project identifier.
          * @param {string} [track] A release track id. Without it, a list covers every track and the unreleased changes are the default track\&#39;s.
@@ -394,7 +787,7 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
+         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
          * @summary Replace release track
          * @param {string} id Unique project identifier.
          * @param {string} track Release track identifier, unique in the project.
@@ -449,7 +842,51 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * One release with its changes. `changes` is null for a release that is only planned (it would contain the unreleased changes) and when GitHub could not compare the two commits.
+         * One item with its runs and how far it has got.
+         * @summary Retrieve planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        retrievePlannedItem: async (id: string, key: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('retrievePlannedItem', 'id', id)
+            // verify required parameter 'key' is not null or undefined
+            assertParamExists('retrievePlannedItem', 'key', key)
+            const localVarPath = `/api/v1/projects/{id}/planned-items/{key}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"key"}}`, encodeURIComponent(String(key)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * One release with its changes and its `plan`: the items planned into it, and, once it was cut, those items beside what it contains. `changes` is null for a release that is only planned (it would contain the unreleased changes) and when GitHub could not compare the two commits. A planning provider that cannot be asked is said in `plan.unavailable`, and the release is served without its items.
          * @summary Retrieve release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -536,6 +973,108 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * Chooses where an item planned into this release goes when the release is published without it: another release that is not out, or null for unscheduled. Without a choice it goes to the next planned release of the track, or becomes unscheduled when there is none. The choice counts only if the item is still missing then.  Refused with `409` once the release is published (`release_published`) and when the other release is out or cancelled (`release_closed`), and with `422` when the planning provider cannot move an item (`planning_unsupported`).
+         * @summary Choose where a missing item goes
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {SetReleaseCarryOverRequest} setReleaseCarryOverRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        setReleaseCarryOver: async (id: string, release: string, key: string, setReleaseCarryOverRequest: SetReleaseCarryOverRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('setReleaseCarryOver', 'id', id)
+            // verify required parameter 'release' is not null or undefined
+            assertParamExists('setReleaseCarryOver', 'release', release)
+            // verify required parameter 'key' is not null or undefined
+            assertParamExists('setReleaseCarryOver', 'key', key)
+            // verify required parameter 'setReleaseCarryOverRequest' is not null or undefined
+            assertParamExists('setReleaseCarryOver', 'setReleaseCarryOverRequest', setReleaseCarryOverRequest)
+            const localVarPath = `/api/v1/projects/{id}/releases/{release}/carry-over/{key}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"release"}}`, encodeURIComponent(String(release)))
+                .replace(`{${"key"}}`, encodeURIComponent(String(key)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(setReleaseCarryOverRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Changes the fields that are given; a null one is cleared. `release_id` moves the item to another release, or out of any when it is null. It goes to the end there unless `position` is given.
+         * @summary Update planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {UpdatePlannedItemRequest} updatePlannedItemRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updatePlannedItem: async (id: string, key: string, updatePlannedItemRequest: UpdatePlannedItemRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('updatePlannedItem', 'id', id)
+            // verify required parameter 'key' is not null or undefined
+            assertParamExists('updatePlannedItem', 'key', key)
+            // verify required parameter 'updatePlannedItemRequest' is not null or undefined
+            assertParamExists('updatePlannedItem', 'updatePlannedItemRequest', updatePlannedItemRequest)
+            const localVarPath = `/api/v1/projects/{id}/planned-items/{key}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"key"}}`, encodeURIComponent(String(key)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PATCH', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(updatePlannedItemRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -545,6 +1084,50 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
 export const ReleasesApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = ReleasesApiAxiosParamCreator(configuration)
     return {
+        /**
+         * Makes a run of the project\'s repository one of the item\'s, for one that was started without the item or its slug.
+         * @summary Attach a run to a planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {AttachPlannedItemRunRequest} attachPlannedItemRunRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async attachPlannedItemRun(id: string, key: string, attachPlannedItemRunRequest: AttachPlannedItemRunRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PlannedItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.attachPlannedItemRun(id, key, attachPlannedItemRunRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.attachPlannedItemRun']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Lets the item go to the next planned release again.
+         * @summary Take back where a missing item goes
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async clearReleaseCarryOver(id: string, release: string, key: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Release>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.clearReleaseCarryOver(id, release, key, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.clearReleaseCarryOver']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Adds an item, to a release or unscheduled. The `slug` is what `/fabro deliver <slug>` takes; a run started with it as its `slug` input, from anywhere, belongs to the item.
+         * @summary Create planned item
+         * @param {string} id Unique project identifier.
+         * @param {CreatePlannedItemRequest} createPlannedItemRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async createPlannedItem(id: string, createPlannedItemRequest: CreatePlannedItemRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PlannedItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createPlannedItem(id, createPlannedItemRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.createPlannedItem']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
         /**
          * Records a release that is planned. `version` defaults to the next one in the track\'s scheme after its last release (`suggested_version` of the unreleased changes). Fails with `409` when the track has that version already (`release_exists`) or its tag is on GitHub (`tag_exists`).
          * @summary Plan a release
@@ -560,7 +1143,21 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
+         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`.
+         * @summary Create release track
+         * @param {string} id Unique project identifier.
+         * @param {CreateReleaseTrackRequest} createReleaseTrackRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async createReleaseTrack(id: string, createReleaseTrackRequest: CreateReleaseTrackRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ReleaseTrack>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createReleaseTrack(id, createReleaseTrackRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.createReleaseTrack']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
          * @summary Cut release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -572,6 +1169,20 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.cutRelease(id, release, cutReleaseRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ReleasesApi.cutRelease']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Deletes the item. Its runs are untouched.
+         * @summary Delete planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deletePlannedItem(id: string, key: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deletePlannedItem(id, key, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.deletePlannedItem']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -590,6 +1201,36 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Deletes a track and Fabro\'s records of its releases when `If-Match` matches its revision. Its tags and GitHub Releases are untouched and become untracked. The items planned into its releases become unscheduled.  Refused with `409` for the default track (`release_track_default`), and for one with a planned release or an active run, or that another track is promoted from (`release_track_in_use`).
+         * @summary Delete release track
+         * @param {string} id Unique project identifier.
+         * @param {string} track Release track identifier, unique in the project.
+         * @param {string} ifMatch Current resource revision used for optimistic concurrency, as returned in the &#x60;ETag&#x60; response header.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteReleaseTrack(id: string, track: string, ifMatch: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteReleaseTrack(id, track, ifMatch, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.deleteReleaseTrack']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Takes a run off the item, however it came to belong to it. A run that has the item\'s slug stays off until it is attached again.
+         * @summary Detach a run from a planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {string} runId The id of a run.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async detachPlannedItemRun(id: string, key: string, runId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PlannedItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.detachPlannedItemRun(id, key, runId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.detachPlannedItemRun']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The changes on the track\'s branch that are in no release of the track yet: the commits between the track\'s last release tag and the branch head, newest first. A change is one commit on the branch\'s first-parent line, so a merged pull request is one change however many commits it has. Each names its pull request and the Fabro run that opened it, when there is one.  The list is worked out once per head commit. GitHub is asked for the head and the tags again after a minute, after a push to the repository, or on `refresh=true`.
          * @summary List unreleased changes
          * @param {string} id Unique project identifier.
@@ -602,6 +1243,21 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.getUnreleasedChanges(id, track, refresh, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ReleasesApi.getUnreleasedChanges']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The work intended for the project\'s releases, by release and then by position. `release` limits it to one release and `unscheduled=true` to the items in none; giving both is a `400`.  Items come from the project\'s planning provider (`settings.release.planning.provider`), and `capabilities` says what it lets Fabro do. How far an item has got is worked out from its runs and from GitHub on each request. When GitHub cannot be read, `delivery_error` says so and a pull request\'s state may be `unknown`.
+         * @summary List planned items
+         * @param {string} id Unique project identifier.
+         * @param {string} [release] A release id or tag. Limits the items to the ones planned into it.
+         * @param {boolean} [unscheduled] Limits the items to the ones in no release.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listPlannedItems(id: string, release?: string, unscheduled?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PlannedItemListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listPlannedItems(id, release, unscheduled, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.listPlannedItems']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -618,7 +1274,7 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The project\'s releases on every track, or on `track`. Releases that are not out yet come first, by target date; then the history, by version, newest first. A tag that follows a track\'s convention is a release whether or not Fabro made it: one made outside Fabro has `recorded: false`. Tags that fit no track are in `untracked_tags`, on every page and whatever the filter.  `changes` is always null here; `change_count` is set when the release\'s changes were worked out before. Retrieve one release for its changes.
+         * The project\'s releases on every track, or on `track`. Releases that are not out yet come first, by target date; then the history, by version, newest first. A tag that follows a track\'s convention is a release whether or not Fabro made it: one made outside Fabro has `recorded: false`. Tags that fit no track are in `untracked_tags`, on every page and whatever the filter.  `changes` and `plan` are always null here; `change_count` is set when the release\'s changes were worked out before. Retrieve one release for its changes.
          * @summary List releases
          * @param {string} id Unique project identifier.
          * @param {string} [track] A release track id. Without it, a list covers every track and the unreleased changes are the default track\&#39;s.
@@ -651,7 +1307,7 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
+         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
          * @summary Replace release track
          * @param {string} id Unique project identifier.
          * @param {string} track Release track identifier, unique in the project.
@@ -667,7 +1323,21 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * One release with its changes. `changes` is null for a release that is only planned (it would contain the unreleased changes) and when GitHub could not compare the two commits.
+         * One item with its runs and how far it has got.
+         * @summary Retrieve planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async retrievePlannedItem(id: string, key: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PlannedItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.retrievePlannedItem(id, key, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.retrievePlannedItem']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * One release with its changes and its `plan`: the items planned into it, and, once it was cut, those items beside what it contains. `changes` is null for a release that is only planned (it would contain the unreleased changes) and when GitHub could not compare the two commits. A planning provider that cannot be asked is said in `plan.unavailable`, and the release is served without its items.
          * @summary Retrieve release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -694,6 +1364,37 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             const localVarOperationServerBasePath = operationServerMap['ReleasesApi.retrieveReleaseTrack']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
+        /**
+         * Chooses where an item planned into this release goes when the release is published without it: another release that is not out, or null for unscheduled. Without a choice it goes to the next planned release of the track, or becomes unscheduled when there is none. The choice counts only if the item is still missing then.  Refused with `409` once the release is published (`release_published`) and when the other release is out or cancelled (`release_closed`), and with `422` when the planning provider cannot move an item (`planning_unsupported`).
+         * @summary Choose where a missing item goes
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {SetReleaseCarryOverRequest} setReleaseCarryOverRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async setReleaseCarryOver(id: string, release: string, key: string, setReleaseCarryOverRequest: SetReleaseCarryOverRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Release>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.setReleaseCarryOver(id, release, key, setReleaseCarryOverRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.setReleaseCarryOver']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Changes the fields that are given; a null one is cleared. `release_id` moves the item to another release, or out of any when it is null. It goes to the end there unless `position` is given.
+         * @summary Update planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {UpdatePlannedItemRequest} updatePlannedItemRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async updatePlannedItem(id: string, key: string, updatePlannedItemRequest: UpdatePlannedItemRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PlannedItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updatePlannedItem(id, key, updatePlannedItemRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.updatePlannedItem']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
     }
 };
 
@@ -703,6 +1404,41 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
 export const ReleasesApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
     const localVarFp = ReleasesApiFp(configuration)
     return {
+        /**
+         * Makes a run of the project\'s repository one of the item\'s, for one that was started without the item or its slug.
+         * @summary Attach a run to a planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {AttachPlannedItemRunRequest} attachPlannedItemRunRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        attachPlannedItemRun(id: string, key: string, attachPlannedItemRunRequest: AttachPlannedItemRunRequest, options?: RawAxiosRequestConfig): AxiosPromise<PlannedItem> {
+            return localVarFp.attachPlannedItemRun(id, key, attachPlannedItemRunRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Lets the item go to the next planned release again.
+         * @summary Take back where a missing item goes
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        clearReleaseCarryOver(id: string, release: string, key: string, options?: RawAxiosRequestConfig): AxiosPromise<Release> {
+            return localVarFp.clearReleaseCarryOver(id, release, key, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Adds an item, to a release or unscheduled. The `slug` is what `/fabro deliver <slug>` takes; a run started with it as its `slug` input, from anywhere, belongs to the item.
+         * @summary Create planned item
+         * @param {string} id Unique project identifier.
+         * @param {CreatePlannedItemRequest} createPlannedItemRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createPlannedItem(id: string, createPlannedItemRequest: CreatePlannedItemRequest, options?: RawAxiosRequestConfig): AxiosPromise<PlannedItem> {
+            return localVarFp.createPlannedItem(id, createPlannedItemRequest, options).then((request) => request(axios, basePath));
+        },
         /**
          * Records a release that is planned. `version` defaults to the next one in the track\'s scheme after its last release (`suggested_version` of the unreleased changes). Fails with `409` when the track has that version already (`release_exists`) or its tag is on GitHub (`tag_exists`).
          * @summary Plan a release
@@ -715,7 +1451,18 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.createRelease(id, createReleaseRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
+         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`.
+         * @summary Create release track
+         * @param {string} id Unique project identifier.
+         * @param {CreateReleaseTrackRequest} createReleaseTrackRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createReleaseTrack(id: string, createReleaseTrackRequest: CreateReleaseTrackRequest, options?: RawAxiosRequestConfig): AxiosPromise<ReleaseTrack> {
+            return localVarFp.createReleaseTrack(id, createReleaseTrackRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
          * @summary Cut release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -725,6 +1472,17 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
          */
         cutRelease(id: string, release: string, cutReleaseRequest?: CutReleaseRequest, options?: RawAxiosRequestConfig): AxiosPromise<Release> {
             return localVarFp.cutRelease(id, release, cutReleaseRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Deletes the item. Its runs are untouched.
+         * @summary Delete planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deletePlannedItem(id: string, key: string, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deletePlannedItem(id, key, options).then((request) => request(axios, basePath));
         },
         /**
          * Deletes the release\'s record when `If-Match` matches its revision. Its run, its tag and its GitHub Release are untouched, so a published release stays in the history as one without a record. Refused while its run is active (`release_run_active`).
@@ -739,6 +1497,30 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.deleteRelease(id, release, ifMatch, options).then((request) => request(axios, basePath));
         },
         /**
+         * Deletes a track and Fabro\'s records of its releases when `If-Match` matches its revision. Its tags and GitHub Releases are untouched and become untracked. The items planned into its releases become unscheduled.  Refused with `409` for the default track (`release_track_default`), and for one with a planned release or an active run, or that another track is promoted from (`release_track_in_use`).
+         * @summary Delete release track
+         * @param {string} id Unique project identifier.
+         * @param {string} track Release track identifier, unique in the project.
+         * @param {string} ifMatch Current resource revision used for optimistic concurrency, as returned in the &#x60;ETag&#x60; response header.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteReleaseTrack(id: string, track: string, ifMatch: string, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteReleaseTrack(id, track, ifMatch, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Takes a run off the item, however it came to belong to it. A run that has the item\'s slug stays off until it is attached again.
+         * @summary Detach a run from a planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {string} runId The id of a run.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        detachPlannedItemRun(id: string, key: string, runId: string, options?: RawAxiosRequestConfig): AxiosPromise<PlannedItem> {
+            return localVarFp.detachPlannedItemRun(id, key, runId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The changes on the track\'s branch that are in no release of the track yet: the commits between the track\'s last release tag and the branch head, newest first. A change is one commit on the branch\'s first-parent line, so a merged pull request is one change however many commits it has. Each names its pull request and the Fabro run that opened it, when there is one.  The list is worked out once per head commit. GitHub is asked for the head and the tags again after a minute, after a push to the repository, or on `refresh=true`.
          * @summary List unreleased changes
          * @param {string} id Unique project identifier.
@@ -751,6 +1533,18 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.getUnreleasedChanges(id, track, refresh, options).then((request) => request(axios, basePath));
         },
         /**
+         * The work intended for the project\'s releases, by release and then by position. `release` limits it to one release and `unscheduled=true` to the items in none; giving both is a `400`.  Items come from the project\'s planning provider (`settings.release.planning.provider`), and `capabilities` says what it lets Fabro do. How far an item has got is worked out from its runs and from GitHub on each request. When GitHub cannot be read, `delivery_error` says so and a pull request\'s state may be `unknown`.
+         * @summary List planned items
+         * @param {string} id Unique project identifier.
+         * @param {string} [release] A release id or tag. Limits the items to the ones planned into it.
+         * @param {boolean} [unscheduled] Limits the items to the ones in no release.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listPlannedItems(id: string, release?: string, unscheduled?: boolean, options?: RawAxiosRequestConfig): AxiosPromise<PlannedItemListResponse> {
+            return localVarFp.listPlannedItems(id, release, unscheduled, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The project\'s release tracks, the default one first. A track is a line of releases with its own tags. Every project has one, `production`, created the first time its releases are read.
          * @summary List release tracks
          * @param {string} id Unique project identifier.
@@ -761,7 +1555,7 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.listReleaseTracks(id, options).then((request) => request(axios, basePath));
         },
         /**
-         * The project\'s releases on every track, or on `track`. Releases that are not out yet come first, by target date; then the history, by version, newest first. A tag that follows a track\'s convention is a release whether or not Fabro made it: one made outside Fabro has `recorded: false`. Tags that fit no track are in `untracked_tags`, on every page and whatever the filter.  `changes` is always null here; `change_count` is set when the release\'s changes were worked out before. Retrieve one release for its changes.
+         * The project\'s releases on every track, or on `track`. Releases that are not out yet come first, by target date; then the history, by version, newest first. A tag that follows a track\'s convention is a release whether or not Fabro made it: one made outside Fabro has `recorded: false`. Tags that fit no track are in `untracked_tags`, on every page and whatever the filter.  `changes` and `plan` are always null here; `change_count` is set when the release\'s changes were worked out before. Retrieve one release for its changes.
          * @summary List releases
          * @param {string} id Unique project identifier.
          * @param {string} [track] A release track id. Without it, a list covers every track and the unreleased changes are the default track\&#39;s.
@@ -788,7 +1582,7 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.replaceRelease(id, release, ifMatch, replaceReleaseRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
+         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
          * @summary Replace release track
          * @param {string} id Unique project identifier.
          * @param {string} track Release track identifier, unique in the project.
@@ -801,7 +1595,18 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.replaceReleaseTrack(id, track, ifMatch, replaceReleaseTrackRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * One release with its changes. `changes` is null for a release that is only planned (it would contain the unreleased changes) and when GitHub could not compare the two commits.
+         * One item with its runs and how far it has got.
+         * @summary Retrieve planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        retrievePlannedItem(id: string, key: string, options?: RawAxiosRequestConfig): AxiosPromise<PlannedItem> {
+            return localVarFp.retrievePlannedItem(id, key, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * One release with its changes and its `plan`: the items planned into it, and, once it was cut, those items beside what it contains. `changes` is null for a release that is only planned (it would contain the unreleased changes) and when GitHub could not compare the two commits. A planning provider that cannot be asked is said in `plan.unavailable`, and the release is served without its items.
          * @summary Retrieve release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -822,6 +1627,31 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
         retrieveReleaseTrack(id: string, track: string, options?: RawAxiosRequestConfig): AxiosPromise<ReleaseTrack> {
             return localVarFp.retrieveReleaseTrack(id, track, options).then((request) => request(axios, basePath));
         },
+        /**
+         * Chooses where an item planned into this release goes when the release is published without it: another release that is not out, or null for unscheduled. Without a choice it goes to the next planned release of the track, or becomes unscheduled when there is none. The choice counts only if the item is still missing then.  Refused with `409` once the release is published (`release_published`) and when the other release is out or cancelled (`release_closed`), and with `422` when the planning provider cannot move an item (`planning_unsupported`).
+         * @summary Choose where a missing item goes
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {SetReleaseCarryOverRequest} setReleaseCarryOverRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        setReleaseCarryOver(id: string, release: string, key: string, setReleaseCarryOverRequest: SetReleaseCarryOverRequest, options?: RawAxiosRequestConfig): AxiosPromise<Release> {
+            return localVarFp.setReleaseCarryOver(id, release, key, setReleaseCarryOverRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Changes the fields that are given; a null one is cleared. `release_id` moves the item to another release, or out of any when it is null. It goes to the end there unless `position` is given.
+         * @summary Update planned item
+         * @param {string} id Unique project identifier.
+         * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+         * @param {UpdatePlannedItemRequest} updatePlannedItemRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updatePlannedItem(id: string, key: string, updatePlannedItemRequest: UpdatePlannedItemRequest, options?: RawAxiosRequestConfig): AxiosPromise<PlannedItem> {
+            return localVarFp.updatePlannedItem(id, key, updatePlannedItemRequest, options).then((request) => request(axios, basePath));
+        },
     };
 };
 
@@ -829,6 +1659,44 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
  * ReleasesApi - object-oriented interface
  */
 export class ReleasesApi extends BaseAPI {
+    /**
+     * Makes a run of the project\'s repository one of the item\'s, for one that was started without the item or its slug.
+     * @summary Attach a run to a planned item
+     * @param {string} id Unique project identifier.
+     * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+     * @param {AttachPlannedItemRunRequest} attachPlannedItemRunRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public attachPlannedItemRun(id: string, key: string, attachPlannedItemRunRequest: AttachPlannedItemRunRequest, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).attachPlannedItemRun(id, key, attachPlannedItemRunRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Lets the item go to the next planned release again.
+     * @summary Take back where a missing item goes
+     * @param {string} id Unique project identifier.
+     * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+     * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public clearReleaseCarryOver(id: string, release: string, key: string, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).clearReleaseCarryOver(id, release, key, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Adds an item, to a release or unscheduled. The `slug` is what `/fabro deliver <slug>` takes; a run started with it as its `slug` input, from anywhere, belongs to the item.
+     * @summary Create planned item
+     * @param {string} id Unique project identifier.
+     * @param {CreatePlannedItemRequest} createPlannedItemRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public createPlannedItem(id: string, createPlannedItemRequest: CreatePlannedItemRequest, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).createPlannedItem(id, createPlannedItemRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * Records a release that is planned. `version` defaults to the next one in the track\'s scheme after its last release (`suggested_version` of the unreleased changes). Fails with `409` when the track has that version already (`release_exists`) or its tag is on GitHub (`tag_exists`).
      * @summary Plan a release
@@ -842,7 +1710,19 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
-     * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
+     * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`.
+     * @summary Create release track
+     * @param {string} id Unique project identifier.
+     * @param {CreateReleaseTrackRequest} createReleaseTrackRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public createReleaseTrack(id: string, createReleaseTrackRequest: CreateReleaseTrackRequest, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).createReleaseTrack(id, createReleaseTrackRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
      * @summary Cut release
      * @param {string} id Unique project identifier.
      * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -852,6 +1732,18 @@ export class ReleasesApi extends BaseAPI {
      */
     public cutRelease(id: string, release: string, cutReleaseRequest?: CutReleaseRequest, options?: RawAxiosRequestConfig) {
         return ReleasesApiFp(this.configuration).cutRelease(id, release, cutReleaseRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Deletes the item. Its runs are untouched.
+     * @summary Delete planned item
+     * @param {string} id Unique project identifier.
+     * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deletePlannedItem(id: string, key: string, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).deletePlannedItem(id, key, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -868,6 +1760,32 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
+     * Deletes a track and Fabro\'s records of its releases when `If-Match` matches its revision. Its tags and GitHub Releases are untouched and become untracked. The items planned into its releases become unscheduled.  Refused with `409` for the default track (`release_track_default`), and for one with a planned release or an active run, or that another track is promoted from (`release_track_in_use`).
+     * @summary Delete release track
+     * @param {string} id Unique project identifier.
+     * @param {string} track Release track identifier, unique in the project.
+     * @param {string} ifMatch Current resource revision used for optimistic concurrency, as returned in the &#x60;ETag&#x60; response header.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteReleaseTrack(id: string, track: string, ifMatch: string, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).deleteReleaseTrack(id, track, ifMatch, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Takes a run off the item, however it came to belong to it. A run that has the item\'s slug stays off until it is attached again.
+     * @summary Detach a run from a planned item
+     * @param {string} id Unique project identifier.
+     * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+     * @param {string} runId The id of a run.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public detachPlannedItemRun(id: string, key: string, runId: string, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).detachPlannedItemRun(id, key, runId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * The changes on the track\'s branch that are in no release of the track yet: the commits between the track\'s last release tag and the branch head, newest first. A change is one commit on the branch\'s first-parent line, so a merged pull request is one change however many commits it has. Each names its pull request and the Fabro run that opened it, when there is one.  The list is worked out once per head commit. GitHub is asked for the head and the tags again after a minute, after a push to the repository, or on `refresh=true`.
      * @summary List unreleased changes
      * @param {string} id Unique project identifier.
@@ -878,6 +1796,19 @@ export class ReleasesApi extends BaseAPI {
      */
     public getUnreleasedChanges(id: string, track?: string, refresh?: boolean, options?: RawAxiosRequestConfig) {
         return ReleasesApiFp(this.configuration).getUnreleasedChanges(id, track, refresh, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The work intended for the project\'s releases, by release and then by position. `release` limits it to one release and `unscheduled=true` to the items in none; giving both is a `400`.  Items come from the project\'s planning provider (`settings.release.planning.provider`), and `capabilities` says what it lets Fabro do. How far an item has got is worked out from its runs and from GitHub on each request. When GitHub cannot be read, `delivery_error` says so and a pull request\'s state may be `unknown`.
+     * @summary List planned items
+     * @param {string} id Unique project identifier.
+     * @param {string} [release] A release id or tag. Limits the items to the ones planned into it.
+     * @param {boolean} [unscheduled] Limits the items to the ones in no release.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listPlannedItems(id: string, release?: string, unscheduled?: boolean, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).listPlannedItems(id, release, unscheduled, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -892,7 +1823,7 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
-     * The project\'s releases on every track, or on `track`. Releases that are not out yet come first, by target date; then the history, by version, newest first. A tag that follows a track\'s convention is a release whether or not Fabro made it: one made outside Fabro has `recorded: false`. Tags that fit no track are in `untracked_tags`, on every page and whatever the filter.  `changes` is always null here; `change_count` is set when the release\'s changes were worked out before. Retrieve one release for its changes.
+     * The project\'s releases on every track, or on `track`. Releases that are not out yet come first, by target date; then the history, by version, newest first. A tag that follows a track\'s convention is a release whether or not Fabro made it: one made outside Fabro has `recorded: false`. Tags that fit no track are in `untracked_tags`, on every page and whatever the filter.  `changes` and `plan` are always null here; `change_count` is set when the release\'s changes were worked out before. Retrieve one release for its changes.
      * @summary List releases
      * @param {string} id Unique project identifier.
      * @param {string} [track] A release track id. Without it, a list covers every track and the unreleased changes are the default track\&#39;s.
@@ -921,7 +1852,7 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
-     * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
+     * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
      * @summary Replace release track
      * @param {string} id Unique project identifier.
      * @param {string} track Release track identifier, unique in the project.
@@ -935,7 +1866,19 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
-     * One release with its changes. `changes` is null for a release that is only planned (it would contain the unreleased changes) and when GitHub could not compare the two commits.
+     * One item with its runs and how far it has got.
+     * @summary Retrieve planned item
+     * @param {string} id Unique project identifier.
+     * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public retrievePlannedItem(id: string, key: string, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).retrievePlannedItem(id, key, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * One release with its changes and its `plan`: the items planned into it, and, once it was cut, those items beside what it contains. `changes` is null for a release that is only planned (it would contain the unreleased changes) and when GitHub could not compare the two commits. A planning provider that cannot be asked is said in `plan.unavailable`, and the release is served without its items.
      * @summary Retrieve release
      * @param {string} id Unique project identifier.
      * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -956,5 +1899,32 @@ export class ReleasesApi extends BaseAPI {
      */
     public retrieveReleaseTrack(id: string, track: string, options?: RawAxiosRequestConfig) {
         return ReleasesApiFp(this.configuration).retrieveReleaseTrack(id, track, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Chooses where an item planned into this release goes when the release is published without it: another release that is not out, or null for unscheduled. Without a choice it goes to the next planned release of the track, or becomes unscheduled when there is none. The choice counts only if the item is still missing then.  Refused with `409` once the release is published (`release_published`) and when the other release is out or cancelled (`release_closed`), and with `422` when the planning provider cannot move an item (`planning_unsupported`).
+     * @summary Choose where a missing item goes
+     * @param {string} id Unique project identifier.
+     * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+     * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+     * @param {SetReleaseCarryOverRequest} setReleaseCarryOverRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public setReleaseCarryOver(id: string, release: string, key: string, setReleaseCarryOverRequest: SetReleaseCarryOverRequest, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).setReleaseCarryOver(id, release, key, setReleaseCarryOverRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Changes the fields that are given; a null one is cleared. `release_id` moves the item to another release, or out of any when it is null. It goes to the end there unless `position` is given.
+     * @summary Update planned item
+     * @param {string} id Unique project identifier.
+     * @param {string} key A planned item\&#39;s key, unique within the project\&#39;s planning provider.
+     * @param {UpdatePlannedItemRequest} updatePlannedItemRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public updatePlannedItem(id: string, key: string, updatePlannedItemRequest: UpdatePlannedItemRequest, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).updatePlannedItem(id, key, updatePlannedItemRequest, options).then((request) => request(this.axios, this.basePath));
     }
 }

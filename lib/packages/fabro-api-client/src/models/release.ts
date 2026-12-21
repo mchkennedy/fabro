@@ -21,10 +21,16 @@ import type { Principal } from './principal';
 import type { ReleaseChangeList } from './release-change-list';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ReleasePlan } from './release-plan';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ReleasePublication } from './release-publication';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReleaseRun } from './release-run';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { ReleaseSchedule } from './release-schedule';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReleaseStatus } from './release-status';
@@ -77,6 +83,8 @@ export interface Release {
      */
     'change_count': number | null;
     'changes': ReleaseChangeList | null;
+    'schedule': ReleaseSchedule | null;
+    'plan': ReleasePlan | null;
     'cancelled_at': string | null;
     'created_by': Principal | null;
     'created_at': string | null;

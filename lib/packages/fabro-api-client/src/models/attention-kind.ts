@@ -15,13 +15,14 @@
 
 
 /**
- * Why a run needs a response.
+ * Why something needs a response. `release_due` is a release whose target date has come and that a person has to cut: its track asks, or the server could not cut it.
  */
 
 export const AttentionKind = {
     QUESTION: 'question',
     APPROVAL: 'approval',
-    FAILED: 'failed'
+    FAILED: 'failed',
+    RELEASE_DUE: 'release_due'
 } as const;
 
 export type AttentionKind = typeof AttentionKind[keyof typeof AttentionKind];
