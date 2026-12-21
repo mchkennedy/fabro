@@ -37,6 +37,7 @@ import type {
   AttentionListResponse,
   Release,
   ReleaseDeployments,
+  ReleaseMetrics,
   ReleaseTrackListResponse,
   RepoHostList,
   PlannedItemListResponse,
@@ -714,6 +715,21 @@ export function useReleaseDeployments(id: string, release: string, wanted: boole
       refreshInterval: (list) =>
         list?.data.some((deployment) => isDeploying(deployment)) ? UNFOLLOWED_REFRESH_MS : 0,
     },
+  );
+}
+
+/**
+ * A track's release metrics over the last `days`, or one release's own
+ * figures with `release`.
+ */
+export function useReleaseMetrics(
+  id: string | undefined,
+  opts: { track?: string; days?: number; release?: string },
+) {
+  return useSWR<ReleaseMetrics>(
+    id ? queryKeys.projects.releaseMetrics(id, opts) : null,
+    () => apiData(() => releasesApi.getReleaseMetrics(id!, opts.track, opts.days, opts.release)),
+    { ...RELEASE_READ_OPTIONS, keepPreviousData: true },
   );
 }
 

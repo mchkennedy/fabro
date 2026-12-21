@@ -15,6 +15,7 @@ import * as ProjectsNew from "./routes/projects-new";
 import * as ProjectDetail from "./routes/project-detail";
 import * as ProjectReleases from "./routes/project-releases";
 import * as ProjectRelease from "./routes/project-release";
+import * as ProjectReleaseMetrics from "./routes/project-release-metrics";
 import * as ProjectSettings from "./routes/project-settings";
 import * as Automations from "./routes/automations";
 import * as AutomationsNew from "./routes/automations-new";
@@ -132,6 +133,7 @@ export const routes: RouteObject[] = [
           route("projects/:id", ProjectDetail),
           route("projects/:id/releases", ProjectReleases),
           route("projects/:id/releases/:release", ProjectRelease),
+          route("projects/:id/release-metrics", ProjectReleaseMetrics),
           route("projects/:id/settings", ProjectSettings),
           route("automations", Automations),
           route("automations/new", AutomationsNew),

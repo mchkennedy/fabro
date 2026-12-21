@@ -110,6 +110,8 @@ export const queryKeys = {
     release: (id: string, release: string) => ["projects", "release", id, release] as const,
     releaseDeployments: (id: string, release: string) =>
       ["projects", "release-deployments", id, release] as const,
+    releaseMetrics: (id: string, opts: { track?: string; days?: number; release?: string }) =>
+      ["projects", "release-metrics", id, opts] as const,
     unreleased: (id: string, track?: string) =>
       ["projects", "unreleased", id, track ?? null] as const,
     plannedItems: (id: string) => ["projects", "planned-items", id] as const,

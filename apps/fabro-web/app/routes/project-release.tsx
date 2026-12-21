@@ -18,6 +18,7 @@ import { ChangesList, changesSummary } from "../components/releases/changes-list
 import { CutDialog } from "../components/releases/cut-dialog";
 import { DeploymentsPanel } from "../components/releases/deployments-panel";
 import { GateEvidence } from "../components/releases/gate-evidence";
+import { ReleaseFigures } from "../components/releases/metrics";
 import { PlanPanel } from "../components/releases/plan-panel";
 import { PromoteDialog } from "../components/releases/promote-dialog";
 import { ReleaseError } from "../components/releases/release-error";
@@ -143,6 +144,9 @@ function ReleasePage({ project, release }: { project: Project; release: Release 
       <PlanPanel project={project} release={release} />
       {asking && !rollback && gate ? <GateEvidence runId={asking.id} question={gate} /> : null}
       <NotesPanel release={release} />
+      {release.status === "published" || release.status === "deployed" ? (
+        <ReleaseFigures project={project} release={release} track={track} />
+      ) : null}
       <DetailsPanel project={project} release={release} tracks={tracks} />
       <ChangesPanel project={project} release={release} tracks={tracks} />
       {asking && pending.length > 0 ? <GateDock runId={asking.id} questions={pending} /> : null}

@@ -481,6 +481,7 @@ export function releaseCacheMatcher(projectId: string): KeyMatcher {
     queryKeys.projects.releases("")[1],
     queryKeys.projects.release("", "")[1],
     queryKeys.projects.releaseDeployments("", "")[1],
+    queryKeys.projects.releaseMetrics("", {})[1],
     queryKeys.projects.unreleased("")[1],
     queryKeys.projects.plannedItems("")[1],
   ];

@@ -767,7 +767,9 @@ describe("Tracks", () => {
     tracks = [makeTrack(), beta];
     await open("/projects/web-app/releases?track=beta");
     expect(linksTo("/projects/web-app/releases")).toBeGreaterThan(0);
-    expect(linksTo("/projects/web-app/releases?track=beta")).toBe(1);
+    // The track's tab in the switcher, and "Releases" beside "Metrics".
+    expect(linksTo("/projects/web-app/releases?track=beta")).toBe(2);
+    expect(linksTo("/projects/web-app/release-metrics?track=beta")).toBe(1);
     for (const read of ["/unreleased", "/releases"]) {
       expect(sent.some(({ path, query }) => path.endsWith(read) && query.includes("track=beta"))).toBe(true);
     }

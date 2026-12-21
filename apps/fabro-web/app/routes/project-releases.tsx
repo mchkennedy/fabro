@@ -19,6 +19,7 @@ import {
   RunningNow,
   unavailableForAll,
 } from "../components/releases/deployments-panel";
+import { ReleasesViewNav } from "../components/releases/metrics";
 import { AddItem, PlannedItems } from "../components/releases/planned-items";
 import { PromoteDialog } from "../components/releases/promote-dialog";
 import { ReleaseError } from "../components/releases/release-error";
@@ -54,6 +55,7 @@ import {
   releasePath,
   releasesPath,
   RELEASES_PAGE_SIZE,
+  trackReleasesPath,
 } from "../lib/releases";
 
 export const handle = { hideHeader: true, wide: true };
@@ -77,8 +79,19 @@ function TrackedReleases({ project }: { project: Project }) {
   return (
     <div className="space-y-6">
       <ProjectHeader project={project} tab="releases" />
+      <ReleasesViewNav
+        project={project}
+        view="releases"
+        track={track && !track.is_default ? track.id : undefined}
+      />
       {all.length > 1 && track ? (
-        <TrackSwitcher project={project} tracks={all} current={track} />
+        <TrackSwitcher
+          tracks={all}
+          current={track}
+          pathFor={(candidate) =>
+            candidate.is_default ? releasesPath(project) : trackReleasesPath(project, candidate.id)
+          }
+        />
       ) : null}
       {tracks.data || tracks.error ? (
         // One track is the whole project, and its name is never shown.
@@ -95,14 +108,15 @@ function TrackedReleases({ project }: { project: Project }) {
   );
 }
 
-function TrackSwitcher({
-  project,
+/** The tracks of a project, each a link to the same view of that track. */
+export function TrackSwitcher({
   tracks,
   current,
+  pathFor,
 }: {
-  project: Project;
   tracks: ReleaseTrack[];
   current: ReleaseTrack;
+  pathFor: (track: ReleaseTrack) => string;
 }) {
   const ordered = [...tracks].sort((a, b) => Number(b.is_default) - Number(a.is_default));
   return (
@@ -110,7 +124,7 @@ function TrackSwitcher({
       {ordered.map((track) => (
         <Link
           key={track.id}
-          to={track.is_default ? releasesPath(project) : `${releasesPath(project)}?track=${encodeURIComponent(track.id)}`}
+          to={pathFor(track)}
           aria-current={track.id === current.id ? "page" : undefined}
           className={`rounded-md px-3 py-1.5 text-sm transition-colors ${
             track.id === current.id

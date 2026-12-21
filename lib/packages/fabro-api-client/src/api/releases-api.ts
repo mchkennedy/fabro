@@ -46,6 +46,8 @@ import type { Release } from '../models';
 // @ts-ignore
 import type { ReleaseDeployments } from '../models';
 // @ts-ignore
+import type { ReleaseMetrics } from '../models';
+// @ts-ignore
 import type { ReleaseTrack } from '../models';
 // @ts-ignore
 import type { ReleaseTrackListResponse } from '../models';
@@ -525,6 +527,61 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             // authentication BearerAuth required
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * A track\'s release metrics over the last `days` days, or one release\'s own figures with `release`. Every measure says how many releases it covers and, by reason, how many it left out: a release a measure cannot be worked out for is left out, never counted as zero.  - **Releases**: the track\'s published releases whose publication falls   in the period. A release is dated by its GitHub Release, else by the   end of the run that cut it; one with neither is in no period   (`undated`). - **Lead time**: for each change a Fabro run made, from the creation of   the first run on its pull request to the release\'s date (or, with a   deploy target, to the first time the release was seen running there).   The median over every such change of the covered releases. A release   whose change list is unknown or was cut at its limit is left out. - **Unplanned**: the changes of a recorded release that belong to no   item planned into it, as the reconciliation decides. A release nothing   was planned into is left out. - **Recut**: recorded releases with more than one release run (a retry   or a second cut). **Rolled back**: releases a rollback was started for. - **Gate answers**: the answers a person gave in a release\'s runs. - **Cost**: what the runs behind a release\'s changes and its release   runs cost. Runs with no known cost are counted, not priced.  Nothing is read from GitHub for one release: the changes are those already worked out and stored, and the dates and deployments are what the other release reads cached. A published release whose changes were never worked out is left out with `changes_unknown`; this request then has up to ten of them worked out in the background, newest first.
+         * @summary Get release metrics
+         * @param {string} id Unique project identifier.
+         * @param {string} [track] A release track id. Without it, a list covers every track and the unreleased changes are the default track\&#39;s.
+         * @param {number} [days] The length of the period, ending now. 90 by default.
+         * @param {string} [release] A release\&#39;s id or tag. The figures are then that release\&#39;s alone, whatever its date, and &#x60;track&#x60; and &#x60;days&#x60; are not used.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getReleaseMetrics: async (id: string, track?: string, days?: number, release?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('getReleaseMetrics', 'id', id)
+            const localVarPath = `/api/v1/projects/{id}/release-metrics`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (track !== undefined) {
+                localVarQueryParameter['track'] = track;
+            }
+
+            if (days !== undefined) {
+                localVarQueryParameter['days'] = days;
+            }
+
+            if (release !== undefined) {
+                localVarQueryParameter['release'] = release;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -1380,6 +1437,22 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * A track\'s release metrics over the last `days` days, or one release\'s own figures with `release`. Every measure says how many releases it covers and, by reason, how many it left out: a release a measure cannot be worked out for is left out, never counted as zero.  - **Releases**: the track\'s published releases whose publication falls   in the period. A release is dated by its GitHub Release, else by the   end of the run that cut it; one with neither is in no period   (`undated`). - **Lead time**: for each change a Fabro run made, from the creation of   the first run on its pull request to the release\'s date (or, with a   deploy target, to the first time the release was seen running there).   The median over every such change of the covered releases. A release   whose change list is unknown or was cut at its limit is left out. - **Unplanned**: the changes of a recorded release that belong to no   item planned into it, as the reconciliation decides. A release nothing   was planned into is left out. - **Recut**: recorded releases with more than one release run (a retry   or a second cut). **Rolled back**: releases a rollback was started for. - **Gate answers**: the answers a person gave in a release\'s runs. - **Cost**: what the runs behind a release\'s changes and its release   runs cost. Runs with no known cost are counted, not priced.  Nothing is read from GitHub for one release: the changes are those already worked out and stored, and the dates and deployments are what the other release reads cached. A published release whose changes were never worked out is left out with `changes_unknown`; this request then has up to ten of them worked out in the background, newest first.
+         * @summary Get release metrics
+         * @param {string} id Unique project identifier.
+         * @param {string} [track] A release track id. Without it, a list covers every track and the unreleased changes are the default track\&#39;s.
+         * @param {number} [days] The length of the period, ending now. 90 by default.
+         * @param {string} [release] A release\&#39;s id or tag. The figures are then that release\&#39;s alone, whatever its date, and &#x60;track&#x60; and &#x60;days&#x60; are not used.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getReleaseMetrics(id: string, track?: string, days?: number, release?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ReleaseMetrics>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getReleaseMetrics(id, track, days, release, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.getReleaseMetrics']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The changes on the track\'s branch that are in no release of the track yet: the commits between the track\'s last release tag and the branch head, newest first. A change is one commit on the branch\'s first-parent line, so a merged pull request is one change however many commits it has. Each names its pull request and the Fabro run that opened it, when there is one.  The list is worked out once per head commit. GitHub is asked for the head and the tags again after a minute, after a push to the repository, or on `refresh=true`.
          * @summary List unreleased changes
          * @param {string} id Unique project identifier.
@@ -1715,6 +1788,19 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.detachPlannedItemRun(id, key, runId, options).then((request) => request(axios, basePath));
         },
         /**
+         * A track\'s release metrics over the last `days` days, or one release\'s own figures with `release`. Every measure says how many releases it covers and, by reason, how many it left out: a release a measure cannot be worked out for is left out, never counted as zero.  - **Releases**: the track\'s published releases whose publication falls   in the period. A release is dated by its GitHub Release, else by the   end of the run that cut it; one with neither is in no period   (`undated`). - **Lead time**: for each change a Fabro run made, from the creation of   the first run on its pull request to the release\'s date (or, with a   deploy target, to the first time the release was seen running there).   The median over every such change of the covered releases. A release   whose change list is unknown or was cut at its limit is left out. - **Unplanned**: the changes of a recorded release that belong to no   item planned into it, as the reconciliation decides. A release nothing   was planned into is left out. - **Recut**: recorded releases with more than one release run (a retry   or a second cut). **Rolled back**: releases a rollback was started for. - **Gate answers**: the answers a person gave in a release\'s runs. - **Cost**: what the runs behind a release\'s changes and its release   runs cost. Runs with no known cost are counted, not priced.  Nothing is read from GitHub for one release: the changes are those already worked out and stored, and the dates and deployments are what the other release reads cached. A published release whose changes were never worked out is left out with `changes_unknown`; this request then has up to ten of them worked out in the background, newest first.
+         * @summary Get release metrics
+         * @param {string} id Unique project identifier.
+         * @param {string} [track] A release track id. Without it, a list covers every track and the unreleased changes are the default track\&#39;s.
+         * @param {number} [days] The length of the period, ending now. 90 by default.
+         * @param {string} [release] A release\&#39;s id or tag. The figures are then that release\&#39;s alone, whatever its date, and &#x60;track&#x60; and &#x60;days&#x60; are not used.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getReleaseMetrics(id: string, track?: string, days?: number, release?: string, options?: RawAxiosRequestConfig): AxiosPromise<ReleaseMetrics> {
+            return localVarFp.getReleaseMetrics(id, track, days, release, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The changes on the track\'s branch that are in no release of the track yet: the commits between the track\'s last release tag and the branch head, newest first. A change is one commit on the branch\'s first-parent line, so a merged pull request is one change however many commits it has. Each names its pull request and the Fabro run that opened it, when there is one.  The list is worked out once per head commit. GitHub is asked for the head and the tags again after a minute, after a push to the repository, or on `refresh=true`.
          * @summary List unreleased changes
          * @param {string} id Unique project identifier.
@@ -2013,6 +2099,20 @@ export class ReleasesApi extends BaseAPI {
      */
     public detachPlannedItemRun(id: string, key: string, runId: string, options?: RawAxiosRequestConfig) {
         return ReleasesApiFp(this.configuration).detachPlannedItemRun(id, key, runId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * A track\'s release metrics over the last `days` days, or one release\'s own figures with `release`. Every measure says how many releases it covers and, by reason, how many it left out: a release a measure cannot be worked out for is left out, never counted as zero.  - **Releases**: the track\'s published releases whose publication falls   in the period. A release is dated by its GitHub Release, else by the   end of the run that cut it; one with neither is in no period   (`undated`). - **Lead time**: for each change a Fabro run made, from the creation of   the first run on its pull request to the release\'s date (or, with a   deploy target, to the first time the release was seen running there).   The median over every such change of the covered releases. A release   whose change list is unknown or was cut at its limit is left out. - **Unplanned**: the changes of a recorded release that belong to no   item planned into it, as the reconciliation decides. A release nothing   was planned into is left out. - **Recut**: recorded releases with more than one release run (a retry   or a second cut). **Rolled back**: releases a rollback was started for. - **Gate answers**: the answers a person gave in a release\'s runs. - **Cost**: what the runs behind a release\'s changes and its release   runs cost. Runs with no known cost are counted, not priced.  Nothing is read from GitHub for one release: the changes are those already worked out and stored, and the dates and deployments are what the other release reads cached. A published release whose changes were never worked out is left out with `changes_unknown`; this request then has up to ten of them worked out in the background, newest first.
+     * @summary Get release metrics
+     * @param {string} id Unique project identifier.
+     * @param {string} [track] A release track id. Without it, a list covers every track and the unreleased changes are the default track\&#39;s.
+     * @param {number} [days] The length of the period, ending now. 90 by default.
+     * @param {string} [release] A release\&#39;s id or tag. The figures are then that release\&#39;s alone, whatever its date, and &#x60;track&#x60; and &#x60;days&#x60; are not used.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getReleaseMetrics(id: string, track?: string, days?: number, release?: string, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).getReleaseMetrics(id, track, days, release, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
