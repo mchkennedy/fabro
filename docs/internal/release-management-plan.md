@@ -1410,6 +1410,69 @@ Known limits:
   `fabro repo init --pack sdlc --force` or by hand. Without it a rollback is
   refused with `workflow_not_found`.
 
+### Phase 3 (web)
+
+Where releases run, promotion and rollback have their pages, in demo mode too.
+This closes phase 3.
+
+| Page | What was added |
+|---|---|
+| `/projects/:id` | The release card says which release runs on each track's deploy target, and since when. The attention list labels a rollback that waits for a person "Rollback". |
+| `/projects/:id/releases` | A "Deploy target" panel with what runs there now and what is being deployed. On a promoting track the unreleased section shows the candidate, and "Cut release" promotes it; the branch's changes are folded below, with "Cut from the branch…". |
+| `/projects/:id/releases/:release` | "Deploy targets": the last deployment to each target, with its state, since when, what it replaced and what replaced it, and links to it and its log; every deployment behind "Show all deployments", read only when opened. "Promote", with the track to choose when there are several. "Roll back", with the release to go back to. A "Rollbacks" panel with each one's status, the pull request of a proposed revert, and the gate of the one that waits docked at the bottom. A due release with `candidate_not_found` says what is missing. |
+| `/projects/:id/settings` | A track's deploy target, in the panel and when adding a track. "Promotes from" in place of "Tried first on". The Slack switches are split into runs and releases, and say that release messages are off until turned on. |
+| Every page | The badge counts a rollback that waits for a person, and its menu labels it. `deployments.unavailable` is explained where deployments would be: a missing permission names the App's owner and links to the project's settings. |
+
+Where it is, in `apps/fabro-web/app`: `components/releases/deployments-panel.tsx`,
+`promote-dialog.tsx`, `rollback-dialog.tsx`, `rollbacks-panel.tsx`,
+`candidate-panel.tsx` and `base-tag-field.tsx`; `lib/deployments.ts`; and the
+three release routes.
+
+The server changed in one small way, spec first: `AttentionItem` has a required
+`rollback`, true on a run that rolls a release back, whose `release_id` is then the
+release rolled back (its record id, or its tag when it was made outside Fabro).
+`releases/attention.rs` finds it in the project's rollbacks and follows retried
+runs. The demo's rollback of `v1.4.0` now waits for approval with a question of its
+own, so the docked gate and the attention entry show in demo mode.
+
+Choices the plan left open:
+
+- **The candidate is promoted with the button that cuts.** On a promoting track
+  "Cut release" opens the promote dialog, so the usual way is the safe one. Cutting
+  from the branch is a secondary button that opens the cut dialog with a warning.
+- **The rollback dialog always sends `to`.** The release it shows as the default is
+  the one that is sent, so nobody approves going back to another release than the
+  one they read. It is the one that ran before, else the previous release, as the
+  server would choose.
+- **"Roll back" is off while a rollback of the release is under way**, and offered
+  on every published release; the server says why it refuses the rest.
+- **The deployments list is its own request**, made when it is opened, and kept with
+  the release's other keys so it is refreshed with them.
+
+Tests: `routes/release-pages.test.tsx` has each deployment state, a replaced
+release, each reason deployments are unavailable, the list read on demand,
+promotion to one and to several tracks with its refusals, the candidate and the
+branch override, a rollback to the default and to a chosen release, each rollback
+status, the docked gate and the refusals; the attention list, the badge and the
+settings have tests of their own; `lib/releases.test.ts` has the new polling. The
+demo pages were opened in a browser at desktop and phone width: the Releases tab,
+the overview, the pages of `v1.4.0`, `v1.3.0`, `v1.4.0-beta.1` and `v1.6.0`, the
+settings, the badge's menu, and the promote, rollback and both cut dialogs. No
+page has been used with a real release, a real deployment or the real GitHub.
+
+Known limits:
+
+- **Writes in demo mode are not kept**, so a promotion or rollback started there is
+  gone at the next read.
+- **The rollback dialog offers the releases on the track's first page** (50). An
+  older one can be named through the API.
+- **A deployment that names neither a tag nor a release's commit is not shown**, as
+  the server does not tie it to a release.
+- **The badge calls a rollback a release** in its count ("4 releases are waiting
+  for a person"); the menu labels it.
+- **`branch` of a track is not in the settings**, as before (phase 5).
+- **The runs table on a project's overview is wider than a phone**, as before.
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
@@ -1523,3 +1586,17 @@ Where the implementation differs from the decisions above, and why.
   `published` with its `deployments` says so without a status of its own.
 - **`promotes_from` keeps its name in the settings panel** ("Tried first on")
   until the web task, although it now decides what a cut takes.
+
+### Phase 3 (web)
+
+- **"Promotes from" waited for this task**, as phase 3 (server) said, and is now
+  named for what it does.
+- **The attention list's rollback label needed the server**: `AttentionItem` had
+  no way to tell a rollback's question from a release's, and the badge covers all
+  projects, so the browser could not work it out.
+- **The demo's rollback waits for approval**, where the server's phase left it in
+  progress, so that the gate and the attention entry can be seen.
+- **The 30-second poll covers two more cases**: a release that is being deployed
+  (for 24 hours at most) and a rollback that has ended until the deployment it
+  causes is seen. They have no stream item, like the cases of phase 2 (web).
+- **The rollback dialog sends `to` for the default too** (see above).
