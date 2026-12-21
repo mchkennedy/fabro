@@ -1,0 +1,894 @@
+# Release planning and management: proposal
+
+Status: proposal, revision 7. Two assessments were made independently from
+`main` at `2e6a717ef` (one by Claude, one by Gemini 4 Neon) and then compared.
+Section 9 records where they agreed, where they differed and what was taken
+from each. Revisions 2 to 7 apply the owner's decisions below. Nothing here
+is built.
+
+Owner decisions, 2026-12-21:
+
+1. Versioned releases cut on a date are the flow to build. Apps where every
+   merge deploys itself (D8) are deferred.
+2. Planned items live in Fabro, behind a pluggable interface. The Fabro store
+   is the default implementation; GitHub Issues, Linear or another tracker can
+   be added later as further implementations (D5).
+3. Any signed-in user may approve a release for now. This is revisited when
+   multi-user logins are refined.
+4. A release whose target date arrives is cut automatically by default (D8).
+5. With a tracker as the planning provider, the tracker owns which release an
+   item is assigned to (D5).
+6. The release workflow owns the changelog, and a project must be able to
+   refine and customise it easily (D4).
+7. A project has one or more release tracks (for example production and beta).
+   One is the default; others can be added (D10).
+8. A track is told apart by a tag suffix convention (`-beta`, `-nightly`), and
+   a tracker's grouping maps to a version, not to a track (D10).
+9. Promoting a release to another track verifies it in full. Reusing the
+   earlier track's evidence is a possible later shortcut, not a default: a
+   beta is not trusted blindly (D10).
+10. Permissions: a server signed in to with the dev token has one user who can
+    do everything. Multi-user sign-in has per-user feature flags, managed in
+    settings. The first user ever to sign in is the admin and holds every flag
+    (D11).
+11. Integration branches are supported, behind a feature flag (D12).
+12. An integration branch is one standing branch, not a branch per release
+    (D12).
+13. The six flags in D11 are the right grain. Multi-user sign-in works today,
+    so the flags can be built now; the current test environment signs in with
+    the dev token (D11, section 6).
+14. Users, the admin and the flag mechanism are a separate plan,
+    `docs/internal/user-flags-plan.md`. This plan keeps only the six flag
+    names and the one place they are checked.
+
+## 1. Goal
+
+A team can say, for each project:
+
+- what has merged since the last release, and where each change came from,
+- what is planned for the next release and how far along each piece is,
+- that a release was cut from a known commit, verified as a whole, approved by
+  a person and published,
+- what went out in each past release, and (later) where it is deployed.
+
+Today Fabro takes a piece of work from a request to a merged pull request and
+then loses sight of it. The sdlc pack's `deliver` workflow ends in a pull
+request that is merged automatically by default (commit `21bc200d5`). After
+that:
+
+- Fabro does not learn that the pull request merged. The GitHub webhook handles
+  `issue_comment`, `issues` and `push` only
+  (`lib/apps/fabro-server/src/server/github_triggers.rs:87-109`), and the stored
+  pull request record kinds stop at `created`, `linked` and `unlinked`
+  (`lib/components/fabro-store/src/platform_records.rs:130-143`).
+- `fabro-github` has no call for tags, releases, compare, milestones or
+  deployments.
+- No workflow in the scaffold packs or in `.fabro/workflows/` cuts a release,
+  writes release notes or deploys.
+- The web UI has no release, milestone, changelog or deploy concept.
+  "Environment" means a sandbox runtime, not a place an app is deployed to.
+
+With auto-merge as the default, changes reach the default branch without a
+person reading them. The release is then the one point where a person decides
+that the sum of those changes should reach users. That makes the release
+approval the most important human checkpoint in the factory, and it does not
+exist yet.
+
+## 2. Scope
+
+In scope, in build order: a `release` workflow in the sdlc pack that owns the
+changelog; release tracks, a release record and a Releases tab on the project;
+the list of unreleased changes;
+planned releases that cut on their target date; planned items behind a
+planning provider interface, with the Fabro store as its one implementation;
+deployment observation and rollback; metrics.
+
+Out of scope: running deployments ourselves (no Vercel, Kubernetes or cloud
+adapters); a feature flag service; an issue tracker (no comments, assignees,
+priorities or custom statuses on planned items); release or integration
+branches as the default way of working (D12 offers integration branches
+behind a flag); releases that span several repositories; planning
+providers for GitHub Issues, Linear or other trackers (the interface is built
+so they can be added, but none is built here); the per-user feature flags
+themselves (D11 says what releases need from them; until they exist any
+signed-in user may approve); projects where every merge deploys itself (D8).
+
+## 3. What the research says
+
+Sources are listed in section 11.
+
+- **Trunk-based development, release from a tag.** A release is a snapshot of
+  trunk. Fixes land on trunk first and are cherry-picked to a release branch
+  only when one exists, and release branches are short-lived. Fabro runs
+  already work this way: short-lived `fabro/run/<id>` branches into the default
+  branch.
+- **Fix the date, flex the scope.** Release trains leave on schedule and work
+  that is not ready rides the next one. Linear's scheduled release pipelines do
+  the same by default ("Move open issues to the next release"). Shape Up takes
+  the opposite view for unfinished projects (no automatic carry-over, bet
+  again).
+- **Two kinds of release pipeline.** Linear models a pipeline as either
+  continuous (every push to the main branch is a completed release) or
+  scheduled (named releases with dates and stages). Both exist in the teams
+  Fabro is for.
+- **What is in a release is read from Git.** Linear attaches issues by scanning
+  the commits since the last release; GitHub's generated release notes list the
+  pull requests merged between two tags. Neither asks a person to maintain the
+  list.
+- **Deploy and release are different events.** Feature flags and progressive
+  delivery separate putting code in production from showing it to users. The
+  sources here are mostly flag vendors, so the advice is well aligned but not
+  neutral.
+- **Promote an immutable candidate.** Kargo models delivery as a verified,
+  immutable bundle ("freight") promoted through stages; rollback is promoting
+  an earlier bundle.
+- **The release pull request.** release-please and Changesets keep a pull
+  request with the version bump and changelog; merging it publishes. Changesets
+  records release intent in a file per change instead of parsing commit
+  messages.
+- **Review is the constraint when agents write the code.** Secondary reports of
+  several studies agree that pull requests opened rise faster than merges and
+  that agent pull requests wait far longer for review. Gemini's report adds the
+  DORA 2024 finding that a 25% rise in AI adoption went with an estimated 7.2%
+  fall in delivery stability, attributed to larger batches; that figure was not
+  re-checked here. No authoritative guide to release management for
+  agent-written code was found by either assessment.
+- **DORA** now tracks five measures: deployment frequency, lead time for
+  changes, change failure rate, failed deployment recovery time and deployment
+  rework rate.
+- **GitHub as the integration surface.** Releases, generated notes
+  (`.github/release.yml` categories), deployments and deployment statuses, and
+  environments with required reviewers are all available over REST. Most hosts
+  report deployments to GitHub.
+
+## 4. Decisions
+
+### D1. A release is a record plus a run
+
+The record holds what people decided: the project, a name, a version, a target
+date, the planned items. The work of releasing (verify, write notes, ask for
+approval, tag, publish) is a workflow run, started by "Cut release" and linked
+to the record.
+
+This keeps the product's own claim, that the process is code the team can read
+and change, true for releases. It also gives the release the existing gate
+dock, the attention badge, Slack buttons, stage logs, retry and audit trail
+without new server code.
+
+A new crate `lib/components/fabro-release`, shaped like `fabro-project`, holds
+the model, validation and store. Tables (TEXT ids, 64-hex `revision`,
+optimistic concurrency, as in `projects`):
+
+- `release_tracks`: the project's tracks (D10). Every release belongs to one.
+- `releases`: `id`, `revision`, `project_id` (cascade), `track_id`, `name`,
+  `version`, `tag_name`, `target_date`, `base_tag`, `head_sha` (set at cut),
+  `run_id` (the release run, set at cut), `cancelled_at_ms`, `created_by`,
+  timestamps.
+- `release_items`: the Fabro planning provider's own store (D5), added with
+  planning.
+- `planned_item_runs`: which runs belong to which planned item, keyed by
+  provider and item key so it serves every provider (D5).
+- `release_changes`: the commits and pull requests in a published release,
+  written once when the tag is first seen (D3).
+
+No column is added to `runs`. That table is written only by the Petri
+projector (`2026121501_projects.sql:1-4`), so every link to a run lives in a
+table of its own.
+
+### D2. Status is derived, not stored
+
+A stored state machine with eight states would drift from GitHub the first time
+someone pushes a tag by hand. Instead a release's status is computed from
+facts:
+
+| Status | Fact |
+|---|---|
+| Planned | no `run_id`, not cancelled |
+| In progress | the release run is active; the current stage is the detail |
+| Waiting for approval | the release run is blocked on its gate |
+| Failed | the release run failed and the tag does not exist |
+| Published | the tag exists on GitHub |
+| Deployed (phase 3) | a successful deployment of the tag's commit was seen |
+| Cancelled | `cancelled_at_ms` is set |
+
+This follows D5 of the team projects plan ("attention is derived, not stored").
+
+### D3. What a release contains is read from Git
+
+The changes in a release are the commits between the previous release tag on
+the same track and this one. Each commit is mapped to its pull request, and
+each pull request to
+the Fabro run that opened it through the stored `PullRequestLink`. A change
+with no run (a person's commit, a dependency bot) is shown as such.
+
+The same computation between the last release tag and the default branch head
+gives the **unreleased** list, which is the view a team with auto-merge needs
+most: everything that has gone in since anyone last looked.
+
+- The range for a published release is fixed, so it is computed once and stored
+  in `release_changes`.
+- The unreleased range is computed on read and cached by head commit. The
+  `push` webhook already invalidates the workflow catalog by commit and can
+  invalidate this too.
+- Tags and GitHub Releases made outside Fabro (by hand, by CI) appear in the
+  history as releases with no run. The record annotates Git; it does not
+  replace it.
+- Each track names which tags are its releases (D10). The unreleased list is
+  per track: what is on the track's branch and not yet in a release on that
+  track. A tag that matches no track is listed as untracked.
+
+Needs in `fabro-github`: list tags and releases, compare two commits, pull
+requests for a commit. All work under the `contents` permission the App already
+has. No webhook change is needed for phases 1 and 2.
+
+### D4. The `release` workflow
+
+Added to the sdlc pack (the minimal pack stays as it is). Inputs are supplied
+by "Cut release": `track`, `prerelease`, `version`, `tag`, `base_tag`,
+`head_sha`, and the planned items as JSON.
+
+1. **Inventory** (command). Check out `head_sha`, list the changes since
+   `base_tag`, and write a manifest: planned and included, planned and missing,
+   included and unplanned, and changes touching risky paths (migrations, auth,
+   dependency manifests, CI configuration).
+2. **Verify** (imports `_shared/checks.fabro`, plus an optional project
+   command for end-to-end or smoke checks). Every change passed its own checks
+   in its own run; this is the first time they are checked together.
+3. **Changelog and risk brief** (agent). Read `docs/specs/<slug>.md` for each
+   included change and the diff summary. Write the changelog entry from what
+   each change was for, and a risk brief: migrations, breaking changes, new
+   configuration, how to roll back.
+4. **Approve** (human gate). Approve and publish, hold, or type what to change
+   (the changelog is revised and the gate asks again, as the spec gate does).
+5. **Publish** (command). Create the annotated tag at `head_sha` and the GitHub
+   Release with the changelog entry as its body, marked as a prerelease when
+   the track is one, using a `GITHUB_TOKEN` from
+   `[run.integrations.github.permissions] contents = "write"`.
+
+**The workflow owns the changelog.** The changelog entry is written by stage 3
+and nowhere else: no separate skill, script or hand-written file. A project
+shapes it by editing files in its own repository, each with one job:
+
+| File under `.fabro/workflows/release/` | What a project changes there |
+|---|---|
+| `prompts/changelog.md` | How the entry is written: audience, tone, what to leave out. The stage's prompt is `@prompts/changelog.md`, so this is plain prose, not graph syntax. |
+| `changelog-template.md` | The entry's shape: headings, sections (for example New, Improved, Fixed), front matter. The prompt tells the agent to fill this template. |
+| `workflow.toml` `[run.inputs]` | Where the entry goes: `changelog_path` (empty means the GitHub Release body only; a path such as `CHANGELOG.md` or `docs/changelog/{date}.mdx` also writes it into the repository), and `changelog_mode` (`prepend` to one file, or `file_per_release`). |
+| `workflow.fabro` | Anything else: an extra review stage, a second agent that checks the entry against the specs, a different model for the stage. |
+
+The pack ships working defaults for all four, and `fabro repo init` and the
+repository setup wizard ask the one question that cannot be defaulted: whether
+the changelog is also kept in the repository, and where. The release page
+shows the drafted entry at the gate, so a team sees the effect of a prompt or
+template change on the next cut.
+
+An entry kept in the repository is a commit, so it needs the release pull
+request mode below; with `changelog_path` empty the workflow commits nothing.
+
+A track can use its own prompt and template (a beta entry is terser than a
+production one) by pointing at a different workflow or by the workflow reading
+the `track` input.
+
+`[run.pull_request] enabled = false`: in this mode nothing is committed, so a
+protected default branch is not a problem. The version lives in the tag.
+
+The candidate is immutable. If something must change, the fix merges to the
+default branch and the release is cut again from the new head; the old run is
+cancelled. Nothing is patched into a candidate.
+
+Later modes, not in phase 1: a **release pull request** mode for repositories
+that keep a version file or `CHANGELOG.md` in the tree (the run opens a pull
+request with the bump and the notes; the tag follows its merge), and a
+`rollback` workflow (D7).
+
+Configuration follows the existing rule that each workflow carries its own
+settings (`.fabro/project.toml` `[run]` is not sent with a run). The workflow's
+directory holds how to release. The track (D10), in SQLite, holds what the
+server needs to know: the release workflow's slug, the tag prefix and suffix, the
+version scheme and the cadence. `ProjectSettings.release` holds only what is
+project-wide: the planning provider. No `[release]` table is added to
+`project.toml`.
+
+### D5. Planning: planned releases, and planned items behind a provider
+
+A release can exist before it is cut, with a name, a version and a target
+date. Releases are always Fabro's own records. What is pluggable is where the
+planned items come from.
+
+**The planned item.** One piece of work intended for a release, in the shape
+every provider returns:
+
+- `key`: an opaque string, unique within its provider. Nothing outside the
+  provider parses it.
+- `title`, `slug` (the slug `deliver` takes and `docs/specs/<slug>.md` is named
+  for; optional, since an external tracker has none), `url` (where the item
+  lives when that is not Fabro), `release` (the Fabro release it is assigned
+  to, or none for unscheduled), `position`.
+
+**The interface.** A trait in `fabro-release`, used as
+`Arc<dyn PlanningProvider>`:
+
+```rust
+#[async_trait]
+pub trait PlanningProvider: Send + Sync {
+    fn capabilities(&self) -> PlanningCapabilities;
+    async fn list_items(&self, query: &PlannedItemQuery) -> Result<Vec<PlannedItem>, PlanningError>;
+    async fn get_item(&self, key: &PlannedItemKey) -> Result<Option<PlannedItem>, PlanningError>;
+    async fn create_item(&self, draft: PlannedItemDraft) -> Result<PlannedItem, PlanningError>;
+    async fn update_item(&self, key: &PlannedItemKey, change: PlannedItemChange) -> Result<PlannedItem, PlanningError>;
+    async fn delete_item(&self, key: &PlannedItemKey) -> Result<(), PlanningError>;
+    /// Tell the provider what Fabro observed about an item (merged, released
+    /// in a version). The Fabro provider does nothing; a tracker may move the
+    /// issue or comment on it.
+    async fn report_progress(&self, key: &PlannedItemKey, progress: &PlannedItemProgress) -> Result<(), PlanningError>;
+}
+```
+
+`PlanningCapabilities` says which of create, edit, assign to a release,
+reorder and delete the provider supports. A read-only tracker integration
+returns none of them and its mutating methods return an "unsupported" error.
+
+**Who owns what.** This is the boundary that keeps the interface small:
+
+| Owned by the provider | Always owned by Fabro |
+|---|---|
+| The item: its title, slug, link | Releases |
+| Which release an item is assigned to, and its order | Which runs belong to an item (`planned_item_runs`, keyed by provider id and item key) |
+| | The item's delivery state, derived from those runs |
+| | Carry-over, reconciliation and everything at cut |
+
+An item's delivery state is derived from its linked runs and their pull
+requests: planned, shaping (only `brief`, `explore` or `spec` runs), building,
+in review, merged, released. Nobody drags a card between columns, and no
+provider is asked for a status. A tracker's own status can be shown beside it
+but never drives Fabro's.
+
+Runs are linked through `planned_item_runs`. Starting a workflow from an item
+fills in `slug` and `request` and records the link. Runs started elsewhere
+(CLI, GitHub comment, Slack) are attached by hand or matched on slug.
+
+**The default implementation.** `FabroPlanningProvider` stores items in
+`release_items` (`key`, `revision`, `project_id`, `release_id`, `position`,
+`title`, `slug`, optional GitHub issue number) and supports every capability.
+
+**Rules that keep later providers possible.** These cost little now and are
+expensive to retrofit:
+
+1. Handlers, the cut, the reconciliation and the UI go through the trait. No
+   code outside `FabroPlanningProvider` reads `release_items`.
+2. On the wire an item is identified by `provider` and `key`, both strings.
+   The API never assumes a Fabro-generated id.
+3. The item list response carries the provider's capabilities, and the UI
+   shows only the actions the provider supports.
+4. One provider per project, named in `ProjectSettings.release.planning`
+   (`provider = "fabro"` by default). A project does not mix providers.
+5. Every method is async and returns a typed error, so a provider that calls a
+   remote API, pages, caches or is rate-limited fits without changing callers.
+6. Nothing at cut waits on a provider beyond one `list_items` call, and a
+   provider failure degrades the release page (items unavailable) without
+   blocking a cut: what is in a release comes from Git (D3), not from the plan.
+
+**Later providers.** `lib/components/fabro-tracker` already has a `Tracker`
+trait with GitHub Projects and Linear clients, used by nothing today. A
+GitHub Issues or Linear planning provider would be an adapter over it. Two
+things those adapters need that the interface leaves room for but phase 2 does
+not build: a mapping from the tracker's grouping (a GitHub milestone, a Linear
+release or project) to a Fabro release, which is by version and by convention
+(D10); and a cache, since the team projects plan already rules out a GitHub
+call per row.
+
+**Carry-over.** When a release is cut, by hand or on its date, items that have
+not merged are marked as missing from it. When the release is published they
+move to the next planned release, or to unscheduled if there is none. The
+approver can change that per item on the release page before approving. The
+date holds; the scope gives. With a provider that cannot assign, Fabro shows
+the missing items and leaves moving them to the tracker.
+
+Items carry no feature-flag state, design links, priorities or comments in the
+first version. Each is a field that would be typed in by hand and go stale;
+with a tracker as the provider, those live in the tracker.
+
+### D6. Web UI
+
+Releases belong to a project (tags, versions and deploy targets are per
+repository), so they sit under the project, not in the top navigation.
+
+- `/projects/:id` gains tabs: **Overview** (today's page, plus a card for the
+  next or active release) and **Releases**. Settings stays where it is and
+  gains a Releases panel.
+- `/projects/:id/releases`: the unreleased changes at the top (count, the
+  changes, which came from runs and which did not, a "Cut release" button);
+  planned releases with target dates and progress; the history of published
+  releases.
+- `/projects/:id/releases/:release`: one page for both roles.
+  - A planner sees the items and their derived states, the unscheduled list,
+    and can start a workflow from an item or move it.
+  - An approver sees the release run's gate docked on the page, and above it
+    the evidence: verification result, the three-way reconciliation (planned
+    and included, unplanned, planned and missing), the risk brief, the draft
+    notes, and for each change its spec, its run, who answered its gates or
+    whether they were auto-approved, its size and its cost.
+- The launch dialog gains a "Release" picker when the project has planned
+  releases.
+- A release waiting for approval appears in the attention list like any other
+  blocked run, labelled as a release.
+
+The approver reads one summary of twenty verified changes instead of twenty
+diffs. That is the direct answer to review being the constraint.
+
+### D7. Deployment is observed, not run
+
+Fabro does not deploy. The team's CI or host deploys on the tag or the GitHub
+Release, or the release workflow gains a project-specific deploy stage. Fabro
+reads GitHub deployments and their statuses and shows, per release, where it is
+running.
+
+- Needs the `deployments` permission (read) and the `deployment_status` event.
+  Neither is in the App manifest today (`install.rs:2015-2046`), so existing
+  installations must accept a permission change. The project's GitHub settings
+  panel already names what is missing; the polling fallback covers servers
+  without a public URL.
+- In the UI a place an app is deployed to is called a **deploy target**, to
+  keep it apart from sandbox environments.
+- A `rollback` workflow in the pack: summarise what changed between the two
+  tags, warn about migrations, ask, then run the project's rollback command or
+  open a revert pull request.
+- Enforcement of who may deploy to production is left to GitHub environment
+  protection rules until Fabro has roles.
+
+### D8. Cutting on a date, and continuous projects
+
+- **Cut on the target date.** A planned release has a version and a target
+  date. On that date the server cuts it: it pins the default branch head and
+  starts the release run, which verifies, writes the notes and then waits at
+  the approval gate. Nothing is published without a person, so an unattended
+  cut is safe. Cutting automatically is the default. A track can instead be
+  set to raise a "release due" attention item for a person to cut. A recurring
+  cadence (for example every second Thursday) creates the next planned release
+  when one is published; its expression reuses the automation scheduler's cron
+  parser. Cadence and the cut setting belong to the track, so beta can cut
+  weekly while production cuts monthly.
+- **Continuous projects (deferred).** Where every merge to the default branch
+  deploys itself, a gated cut is the wrong shape. For these the release would
+  be a record after the fact: changes grouped by period into a changelog entry
+  with generated notes and no gate, as in Linear's continuous pipelines. It
+  needs D3 and the notes stage and nothing else, and is not planned here.
+
+### D9. Metrics
+
+Insights is not served outside demo mode (`server/handler/mod.rs:251-265`), so
+release metrics are computed by the release endpoints, not built on Insights:
+release frequency, lead time from a change's first run to its release, share of
+unplanned changes, rework (releases cut more than once, rollbacks), gate
+answers per release and cost per release.
+
+### D10. Release tracks
+
+A track is a line of releases for a project with its own versions, cadence
+and audience: production, beta, nightly. Every project has exactly one default
+track, created with the project's first use of releases and named
+`production`. Others are added in project settings. Linear models the same
+thing as one release pipeline per product and environment.
+
+`release_tracks`: `id` (slug, unique in the project), `revision`,
+`project_id`, `name`, `is_default`, and:
+
+| Field | Meaning | Default |
+|---|---|---|
+| `tag_prefix` | What comes before the version in a tag | `v` |
+| `suffix` | The track's prerelease identifier, or empty for the track whose tags carry none | empty on the default track |
+| `version_scheme` | `semver` or `calver`; used to suggest the next version | `semver` |
+| `branch` | Where the track cuts from | the project's default branch |
+| `workflow` | The release workflow's slug | `release` |
+| `cadence`, `cut` | D8 | none, `automatic` |
+| `promotes_from` | Another track whose published releases are this track's candidates | none |
+| `deploy_target` (phase 3) | The GitHub environment this track deploys to | none |
+
+What follows from a track:
+
+- **Each track has its own history.** A release's previous release, its
+  contents (D3) and the unreleased list are all computed within the track. A
+  production release therefore lists everything since the last production
+  release, including changes that went out in several betas on the way.
+- **A track is its tag suffix.** Tags follow one convention:
+  `{tag_prefix}{version}` on the track with no suffix, and
+  `{tag_prefix}{version}-{suffix}.{n}` on the others, for example `v1.4.0`,
+  `v1.4.0-beta.2`, `v1.4.0-nightly.7`. The suffix alone says which track a
+  tag is on, so:
+  - two tracks cannot claim the same tag (suffixes are unique in a project,
+    and at most one track has none);
+  - a track with a suffix publishes as a GitHub prerelease, with no separate
+    setting;
+  - tags pushed by hand or by CI land on the right track without being
+    registered;
+  - a tag that fits no track is listed as untracked, not guessed at.
+
+  This is the semver prerelease convention, and it is what this repository
+  already does (`v0.449.0-nightly.0`). Free-form tag templates are not
+  supported; a repository whose existing tags follow another shape sees them
+  as untracked history and starts the convention from its next release.
+- **A version groups releases across tracks.** `1.4.0-beta.1`, `1.4.0-beta.2`
+  and `1.4.0` share the base version `1.4.0` (the version without its
+  suffix). The planned release is the one on the track with no suffix; the
+  suffixed releases with the same base version are steps towards it. Cutting
+  on a suffixed track takes the base version of the next planned release and
+  the next free number.
+- **Promotion.** With `promotes_from = "beta"`, the production track's
+  candidates are published beta releases, not the branch head. "Promote to
+  production" on a beta release cuts a production release at the same commit.
+  The release run verifies in full and asks for approval again: the evidence
+  at the gate has to be for this release, the changelog entry is a different
+  one (everything since the last production release), and a beta is not
+  trusted blindly. Reusing the beta's evidence when the commit is identical is
+  a possible later shortcut and is not planned. This is Kargo's model: an
+  immutable candidate moved forward, with rollback as promoting an earlier
+  one.
+- **Planned items.** An item is assigned to one planned release, which is to
+  say to a base version. Where it has actually reached is derived from Git and
+  shown per track: "in 1.4.0-beta.2", "released in 1.4.0". No one records that
+  by hand.
+- **A tracker's grouping maps to a version, not a track.** A GitHub milestone
+  or a Linear release has no notion of beta against production, and does not
+  need one. A grouping named for a base version (`1.4.0` or `v1.4.0`) is the
+  plan for every release with that base version, on every track; the suffix
+  convention supplies the track. So the tracker owns which version an item is
+  in, and Fabro works out from tags how far each item has travelled.
+
+Limits of the convention, which are accepted:
+
+- A grouping that is not named for a version ("Q1 launch") cannot be matched
+  by convention. It needs an explicit link from the planned release to the
+  grouping, added with the first tracker provider.
+- A track whose versions are not tied to the planned release has no base
+  version in common with it. This repository's nightlies are an example: the
+  version is derived from the calendar, so tonight's nightly and next week's
+  stable release differ in more than the suffix. Planned items do not attach
+  to such a release by version. Which items it contains is still correct,
+  because that comes from the commits (D3).
+- **The UI.** The Releases tab shows the default track first with a switcher
+  for the others. A project with one track never sees the word.
+
+One track per project is the whole of phase 1's user-visible behaviour; the
+table exists from the first migration so that adding tracks later is not a
+schema change. Monorepos that ship several apps from one repository are the
+same mechanism with one more field (a path filter on which changes count), and
+are not built here.
+
+### D11. Permissions
+
+Who may cut, approve and configure releases follows the server's sign-in, and
+the rule is the owner's:
+
+- **Dev token.** A server signed in to with the dev token has one user, and
+  that user can do everything. No flags are consulted.
+- **Multi-user sign-in.** Each user holds a set of feature flags, managed in
+  settings by an admin. An action is allowed when the user holds its flag.
+- **The first user.** The first user ever to sign in to a server is its admin
+  and holds every flag, including the ones added later.
+
+The flags do not exist today. The server has two sign-in methods, `dev-token`
+and `github` with a username allowlist (`AuthMethod` in
+`lib/foundation/fabro-types/src/principal.rs`), and no user records, roles or
+flags. What releases ask of the flags:
+
+| Flag | Allows |
+|---|---|
+| `releases.plan` | Create and edit planned releases and planned items |
+| `releases.cut` | Cut a release, cancel a cut, promote between tracks |
+| `releases.approve` | Answer a release run's approval gate |
+| `releases.rollback` | Start a rollback |
+| `releases.manage` | Add and change tracks, cadence and the planning provider |
+| `releases.integration_branches` | Point a track at an integration branch (D12) |
+
+The owner has confirmed these six as the right grain.
+
+Until flags exist every signed-in user passes the first five checks, which is
+the behaviour the owner accepted. The sixth is different in kind: it turns a
+feature on, so without a flag to hold it is off (D12).
+
+Multi-user sign-in itself works today through the `github` method, so nothing
+blocks building the flags: user records, the first user as admin, the flags
+and their settings page. That work has its own plan,
+`docs/internal/user-flags-plan.md`, and can run beside the release phases.
+
+The release code asks one question in one place
+(may this principal do this action), so that when flags arrive the answer
+changes and the callers do not. A gate's answer already records the principal
+who gave it (`fabro-interview`), so who approved each release is on record
+from the first release.
+
+`releases.approve` is the first place in the product where a gate is
+restricted to some users. Restricting the answer to a workflow gate by flag is
+therefore something the flags plan has to provide for gates in general,
+not something to build for releases alone.
+
+### D12. Integration branches, behind a feature flag
+
+The default stays trunk-based: changes merge to the default branch and a
+release is cut from it. Some teams want to see several agent-built changes
+working together before any of them reach the default branch, and do not hide
+unfinished work behind toggles in their app. For them a track can cut from an
+integration branch instead. Gemini's assessment argued for this option; the
+owner's decision is to offer it, off by default.
+
+How it works, using only what D4 and D10 already define:
+
+- A track's `branch` names the integration branch. It is one standing branch
+  that serves every release on the track (`next` by default), not a branch
+  per release. Fabro creates it from the default branch when the track is
+  saved, if it does not exist.
+- Runs started for a release on that track target the integration branch, so
+  their pull requests merge into it and not into the default branch.
+- The unreleased list, the cut, verification and the changelog all work on
+  the track's branch, as they do for any track.
+- After the release is published the release run opens a pull request from
+  the integration branch to the default branch, using the release pull
+  request mode. Until that merges, the release page says the release has not
+  landed on the default branch.
+- Fixes found before the release lands merge into the integration branch. The
+  landing pull request carries them to the default branch; nothing is
+  cherry-picked by hand.
+- The landing pull request is merged with a merge commit, not squashed, so
+  that the integration branch can then be fast-forwarded to the default branch
+  and start the next release level with it. A squash would leave the two
+  branches with different commits for the same changes, and the next landing
+  would conflict. Where a repository allows only squash merges, Fabro merges
+  the default branch back into the integration branch after landing instead.
+- Work for the next release can merge into the integration branch as soon as
+  the current release is cut: the cut pinned a commit, so later merges are not
+  in it. They are in the landing pull request, though, so that pull request is
+  opened from the released commit, not from the branch head.
+
+The flag:
+
+- `releases.integration_branches` is a feature flag in the sense of D11. A
+  user who holds it can set a track's `branch` to something other than the
+  project's default branch. Once a track is set up that way, everyone on the
+  project works with it; the flag governs turning the feature on, not using
+  it.
+- On a dev-token server the one user holds it. On a multi-user server the
+  first user holds it as admin and grants it in settings.
+- Unlike the permission flags, this one does not pass by default. On a
+  multi-user server the feature stays off until flags exist and a user holds
+  this one. Without it the `branch` field is not shown and the API refuses a
+  value other than the default branch.
+
+Costs a team takes on by turning it on, shown where the flag is granted:
+
+- The default branch no longer has everything that is merged, so a run started
+  from the default branch does not see work waiting on the integration branch.
+- A standing integration branch drifts from the default branch whenever
+  something merges to the default branch directly, and its landing pull
+  request then conflicts. The release page shows how far the two have
+  diverged, and bringing the integration branch level after each landing keeps
+  the drift to one release's worth.
+- Two places to merge means two places for a change to be forgotten. The
+  reconciliation at cut (D4) lists planned items whose pull request merged to
+  the wrong branch.
+
+The launch path already allows this: a run started from a project takes an
+optional `branch` and falls back to the project's default branch
+(`lib/apps/fabro-server/src/server/handler/projects.rs:455-459`). What is new
+is choosing that branch from the release's track instead of leaving it to the
+caller.
+
+## 5. API summary
+
+OpenAPI first, types owned by `fabro-release` and reused with
+`with_replacement`.
+
+| Endpoint | Phase |
+|---|---|
+| `GET /projects/{id}/release-tracks`, `GET, PUT …/{track}` | 1 |
+| `POST /projects/{id}/release-tracks`, `DELETE …/{track}` | 2 |
+| `GET /projects/{id}/unreleased?track=` | 1 |
+| `GET, POST /projects/{id}/releases` (filter and field `track`) | 1 |
+| `GET, PUT, DELETE /projects/{id}/releases/{release}` | 1 |
+| `POST /projects/{id}/releases/{release}/cut` | 1 |
+| `POST /projects/{id}/releases/{release}/promote` | 3 |
+| `GET, POST /projects/{id}/planned-items`, `GET, PUT, DELETE …/{key}` | 2 |
+| `POST, DELETE /projects/{id}/planned-items/{key}/runs` | 2 |
+| `POST /projects/{id}/releases/{release}/rollback` | 3 |
+| `GET /projects/{id}/releases/{release}/deployments` | 3 |
+
+The planned-item endpoints are served through the project's planning provider.
+The list response names the provider and its capabilities; a mutation the
+provider does not support returns a typed error, not a 500.
+
+MCP tools (people only) and Slack commands for releases follow the API in
+phase 2 or 3.
+
+## 6. Phases
+
+| Phase | Delivers | Depends on |
+|---|---|---|
+| 0. Workflow | The `release` workflow in the sdlc pack (this repository adopts it in phase 2, section 8), with the changelog prompt and template as separate files and the changelog published in the GitHub Release body. A release can be cut from the CLI or the launch dialog with the existing UI. No server change. | Check that a run blocked on a gate for days resumes cleanly (section 7). |
+| 1. Ledger | `fabro-release`; `release_tracks` with the one default track, `releases` and `release_changes`; the `fabro-github` calls; the unreleased list; the Releases tab; the release page with the gate docked; "Cut release"; history including tags made outside Fabro. | Phase 0. No App permission change. |
+| 2. Planning | The `PlanningProvider` trait and the Fabro provider, planned items and their derived states; cutting on the target date, automatic by default, and recurring cadence; adding tracks; the launch dialog picker, carry-over, the reconciliation view; release pull request mode, and with it the changelog kept in the repository and the setup question for it. | Phase 1. |
+| 3. Deployment | Deployment observation, deploy targets per track, promotion between tracks, the `rollback` workflow, release notifications in Slack. | Phase 2 and an App permission update on existing installs. |
+| 4. Metrics | Release metrics. | Phase 3 for the deployment-based measures; the rest needs only phase 1. |
+| 5. Integration branches | D12, behind `releases.integration_branches`. | Tracks and the release pull request mode (phase 2). Usable on dev-token servers at once; on multi-user servers it waits for the flags. |
+| Separate plan | `docs/internal/user-flags-plan.md`: user records, the first user as admin, per-user feature flags and their settings page. When it lands, the six release flags are enforced, including for answering a release gate. | Nothing in the release phases. Phase 5 needs it on multi-user servers. |
+| Later, unplanned | A GitHub Issues or Linear planning provider; continuous projects; reusing evidence on promotion; an integration branch per release. | The provider needs phase 2. |
+
+Phase 0 is the smallest useful step: one workflow file pair, usable the day it
+merges, and it tests the two riskiest assumptions (long gates, publishing from
+a sandbox) before any schema exists.
+
+The current test environment signs in with the dev token, where the one user
+holds every flag. Phases 0 to 5 can therefore be tested end to end there,
+integration branches included, before the flags exist. What that environment
+cannot show is a user being refused, so the flags plan needs a server with
+`github` sign-in and at least two users to be verified.
+
+Planning comes after the ledger because a planned item's later states (merged,
+released) are only true if Fabro can see merges and releases. A plan that
+cannot tell what shipped is a to-do list.
+
+## 7. Risks
+
+- **A release gate may wait for days.** Whether a run blocked on a gate
+  survives its sandbox stopping (`auto_stop`) and resumes to run the publish
+  stage has not been verified by either assessment. `deliver` has the same
+  exposure at its spec gate, so this must work regardless; phase 0 tests it. If
+  it cannot be made reliable, the fallback is two short runs (prepare, then
+  publish on approval) with the approval held on the release record, at the
+  cost of a server-side step that is no longer in the workflow graph.
+- **Fabro's record and GitHub disagree.** People will push tags and delete
+  releases by hand. D2 and D3 are the mitigation: GitHub is the fact, the
+  record is the intent.
+- **Planned items grow into an issue tracker.** Hold the line in D5: derived
+  state, no discussion, link out to the issue. The provider interface is the
+  answer for teams that want more: they plug in their tracker.
+- **An interface with one implementation fits only that implementation.** The
+  trait is written before any external provider exists. Mitigation: before the
+  trait is merged, sketch (without building) how a GitHub Issues provider and
+  a Linear provider would implement each method over `fabro-tracker`, and fix
+  whatever does not fit. The ownership table in D5 is the part most likely to
+  be wrong for a tracker that wants to own release assignment through
+  milestones.
+- **A repository's existing tags do not follow the suffix convention.** D10
+  supports one tag shape. Tags of another shape are shown as untracked history
+  and are not folded into a track, so such a project's first release under
+  Fabro has no previous release to compare with and lists every commit. The
+  person cutting can name the base tag by hand for that one release.
+- **A customised changelog prompt produces a worse entry.** The project owns
+  the prompt and template, so it can break them. The gate shows the drafted
+  entry before anything is published, and the pack's defaults can be restored
+  with `fabro repo init --force`.
+- **App permission changes** for phase 3 need an owner to accept them on each
+  installation. Phases 0 to 2 need none.
+- **Commit-to-run mapping is incomplete** for squash merges made outside
+  GitHub's merge button or history rewritten after merge. Such changes show as
+  unplanned, which is the safe direction.
+- **Anyone signed in can approve a release.** Accepted for now by the owner.
+  D11 names the flags that will restrict it and keeps the check in one place.
+  The gate's answer already records who gave it, so the audit trail exists
+  before the flags do.
+
+## 8. Fabro's own releases
+
+Fabro is released by `cargo dev release` (a calendar-derived `0.<days>.<patch>`
+version, a bump commit and a tag pushed together to `main`), built by GitHub
+Actions, with the changelog written separately by a skill into
+`docs/public/changelog/`.
+
+The build, signing, images and the Homebrew tap stay in GitHub Actions. What
+moves onto this capability is the part before the tag: the inventory, the
+verification, the changelog entry and the approval.
+
+- **Tracks.** Fabro has two already, and its tags already follow the suffix
+  convention: stable (no suffix, the default) and nightly (suffix `nightly`,
+  on a daily cadence). Its versions come from the calendar, so a nightly does
+  not share a base version with the stable release that follows it (D10).
+- **Changelog.** The release workflow writes the `docs/public/changelog/`
+  entry, with `changelog_path = "docs/public/changelog/{date}.mdx"`,
+  `file_per_release`, and a template carrying the `title` and `date` front
+  matter those files use. The changelog skill and its watermark file are
+  retired when this works; the range comes from the previous stable tag
+  instead of a stored commit.
+- **Order.** The changelog entry and the version bump are commits, so Fabro
+  itself needs the release pull request mode (phase 2). Until then its tags,
+  pushed by `cargo dev release`, appear in the phase 1 history as releases made
+  outside Fabro, which exercises D3.
+
+The product must not be shaped around this repository's Rust and Homebrew
+mechanics; it is a test case, not the template.
+
+## 9. The two assessments compared
+
+Both assessments reached the same core design independently: the capability is
+for users' projects first and Fabro's own releases second; a release is a
+SQLite record for planning plus a workflow run for execution; links to runs
+live in their own tables; trunk-based by default with no release branch;
+deployment stays outside Fabro and is observed through GitHub; notes are
+written from specs; releases sit under the project; GitHub Milestones are not
+the store; and every release reconciles what was planned against what actually
+merged.
+
+Taken from Gemini's report:
+
+- The App manifest facts: `contents: write` already covers tags and releases,
+  `deployments` is absent and the `workflows` permission is refused by a test.
+  This is why phases 0 to 2 need no permission change. Verified in
+  `install.rs`.
+- The release pull request mode, for protected branches and repositories with
+  a version file. The first draft here had tag-only publishing.
+- The multi-day gate as the sharpest risk, and the two-run fallback.
+- The reconciliation named as planned and included, unplanned, planned and
+  missing.
+- Open question 3 (any signed-in user can approve).
+
+Where this proposal differs from Gemini's, and why:
+
+| Point | Gemini | Here | Reason |
+|---|---|---|---|
+| Release state | Eight stored states | Derived from the run and the tag (D2) | A stored state drifts from GitHub; Gemini lists that drift as a risk and this removes its cause. |
+| First increment | Planning board and five tables, no way to release | The workflow, then the ledger, then planning | The workflow is usable alone and tests the risky assumptions; planning states depend on the ledger. |
+| Release settings | A new `[release]` table in `project.toml` read by the catalog | The workflow's own `workflow.toml` and `ProjectSettings` | Avoids a third place for configuration and matches the rule that workflows carry their settings. |
+| Planned item fields | Feature flag key and state, design URL, intent, flag sync | Title, slug, issue, release | Hand-entered fields with nothing to keep them true. |
+| Project tabs | Five (Overview, Releases, Runs, Workflows, Settings) | Add Releases only | Less churn to a page that works. |
+| Continuous delivery | A `strategy` field | A separate, later mode with no gate (D8) | It is a different flow, not a variant of the gated one. |
+
+Points that were open between the two:
+
+- Whether planned items belong in Fabro at all, or planning stays in GitHub
+  Issues or Linear and Fabro only cuts and ships. Both assessments chose items
+  in Fabro, and Gemini set out the case for the other side. The owner's
+  decision takes both: items in Fabro by default, behind an interface a
+  tracker can implement (D5).
+- Whether teams without feature flags need a short-lived integration branch so
+  several agent-built changes can be seen together before any reach the
+  default branch. Revision 1 said no: use the `ready` or `draft` pull request
+  modes to hold changes back, and cut from trunk. Gemini set out the case for
+  it. The owner's decision: trunk stays the default, and integration branches
+  are offered behind a feature flag (D12).
+
+## 10. Open questions
+
+The owner's decisions at the top settle the questions raised in earlier
+revisions. What remains:
+
+None. Questions about users, the admin and flags are in
+`docs/internal/user-flags-plan.md`.
+
+## 11. Sources
+
+- Trunk-based development, branch for release:
+  https://trunkbaseddevelopment.com/branch-for-release ,
+  https://trunkbaseddevelopment.com/release-from-trunk
+- DORA metrics: https://dora.dev/guides/dora-metrics/ ; trunk-based capability:
+  https://dora.dev/capabilities/trunk-based-development/
+- Linear Releases: https://linear.app/docs/releases ,
+  https://linear.app/changelog/2026-04-30-releases ,
+  https://github.com/linear/linear-release
+- Shape Up: https://basecamp.com/shapeup
+- Kargo concepts: https://docs.kargo.io/user-guide/core-concepts
+- GitHub: generated release notes
+  https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes ;
+  deployments https://docs.github.com/en/rest/deployments/deployments ;
+  environments https://docs.github.com/en/rest/deployments/environments ;
+  merge queue
+  https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue
+- Decoupling deploy from release (vendor sources):
+  https://docs.getunleash.io/feature-flag-tutorials/use-cases/trunk-based-development ,
+  https://launchdarkly.com/blog/release-management-guide/
+- Release tooling (secondary comparisons): release-please
+  https://github.com/googleapis/release-please , Changesets
+  https://github.com/changesets/changesets , semantic-release
+  https://github.com/semantic-release/semantic-release
+- Review as the constraint for agent-written code (secondary):
+  https://repowise.dev/blog/engineering/code-review-at-agent-scale ,
+  https://ingenire.com/blog/fixing-ai-code-review-bottleneck
+- From Gemini's report, not re-checked here: Fowler on feature toggles
+  https://martinfowler.com/articles/feature-toggles.html , the DORA 2024 report
+  https://dora.dev/research/2024/dora-report/ , Software Engineering at Google
+  https://abseil.io/resources/swe-book
+
+## Progress
+
+Each phase records here what was built, with its commits, when it lands.
+
+## Departures
+
+Where the implementation differs from the decisions above, and why.
