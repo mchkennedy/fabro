@@ -1,6 +1,6 @@
 ---
 title: "Releases"
-description: "See what is unreleased, plan a release, cut it and approve it from the project's page"
+description: "See what is unreleased, plan what goes out and when, cut a release and approve it from the project's page"
 ---
 
 A **release** is a version of a [project](/core-concepts/projects) that is
@@ -23,24 +23,88 @@ Open a project and choose the **Releases** tab.
 
 | Section | What is in it |
 |---|---|
-| Unreleased | The changes on the default branch since the last release, with their pull requests and the Fabro runs that made them, and a suggested next version. A change without a run was made outside Fabro. |
-| Planned and open | Releases that are not published yet, with their target date and status. |
+| Unreleased | The changes on the default branch since the last release, with their pull requests, the Fabro runs that made them and what those cost, and a suggested next version. A change without a run was made outside Fabro. |
+| Planned and open | Releases that are not published yet, with their target date and status, and how many of their planned items are merged. |
+| Unscheduled | Planned items that are in no release yet. |
 | History | Published and cancelled releases. Releases that were made by hand or by CI are listed too, marked **Made outside Fabro**. |
 | Other tags | Tags that do not follow the project's tag prefix and version scheme. They are not releases. |
 
 Fabro reads GitHub again about once a minute and after a push. **Refresh** reads
 it now.
 
+A project with more than one [track](#tracks) shows one track at a time. Choose
+it at the top.
+
 ## Plan a release
 
 **Plan a release** records a version, and a name and a target date if you want
-them. Fabro cuts the release on its target date, at 00:00 UTC, from the newest
-commit of the default branch at that moment. If the server was off then, it cuts
-the release when it is back. A release without a date waits until you cut it.
-Either way, nothing is published before a person approves it.
+them. A release without a date waits until you cut it. See
+[Cut on a date](#cut-on-a-date) for what happens to one with a date.
 
 A planned release holds no commits. It takes what is on the default branch when
 it is cut. You can edit it, cancel it, restore it after cancelling, or delete it.
+
+### Planned items
+
+A **planned item** is a piece of work that is meant for a release. Add one on the
+release's page, or under **Unscheduled** on the Releases tab when you don't know
+the release yet. An item has a title. It can also have a slug and the number of a
+GitHub issue.
+
+**Start** on an item opens the launch dialog with the item chosen. You can also
+choose a **Planned item** when you start a workflow from the project's page.
+Inputs named `request` and `slug` are filled from the item when you leave them
+empty. A run belongs to an item when it was started from it, when its `slug` is
+the item's slug, or when you choose **Attach a run**.
+
+Nobody sets the state of an item. Fabro reads it from the item's runs, their pull
+requests and the published releases:
+
+| State | Meaning |
+|---|---|
+| Planned | No run has worked on it yet. |
+| Shaping | Its runs only shape it so far: a brief, an exploration, a spec or an architecture. |
+| Building | A run is building it, or ended without a pull request. |
+| In review | One of its pull requests is open. |
+| Merged | Its pull requests are merged, and not released yet. |
+| Released | It is in a published release. |
+
+The menu of an item edits it, moves it up or down, moves it to another release or
+to none, attaches a run, and deletes it.
+
+An item does not decide what a release contains. What is merged when the release
+is cut goes out, planned or not.
+
+### Planned and actual
+
+Once a release is cut, its page compares the plan with the release:
+
+| Group | What is in it |
+|---|---|
+| Planned and included | Items whose pull requests are all in the release. |
+| Planned and missing | Items that were not merged in time, or not all of them. The release goes out without them. |
+| Unplanned | Changes that belong to no planned item. |
+
+When the release is published, each missing item moves to the next planned release
+of the track, or to **Unscheduled** if there is none. Until then you can choose
+another release for each item, or none.
+
+## Cut on a date
+
+A release with a target date is due at 00:00 UTC on that day, or at the time the
+track's [cadence](#tracks) names. What happens then is a setting of the track:
+
+- **Fabro cuts it**, from the newest commit of the default branch at that moment.
+  If the server was off, it cuts the release when it is back.
+- **Fabro asks someone to cut it.** The release is listed as **Release due** under
+  **Needs a response** until someone does.
+
+Either way, nothing is published before a person approves it. The release's page
+says which of the two applies and when.
+
+When Fabro can't cut a due release, the page says why and when it tries again.
+That is every hour, until it works, or until you cut the release or change its
+date. The release is listed under **Needs a response** meanwhile.
 
 ## Cut a release
 
@@ -51,24 +115,27 @@ it is cut. You can edit it, cancel it, restore it after cancelling, or delete it
 5. Approve it to create the tag and the GitHub Release, or [the pull request](#releases-with-a-pull-request) that leads to them. Or hold it, or type what to change in the notes to get a new draft.
 
 A release that waits for approval is also in **Needs a response** on the
-project's overview. So is one that is due and that Fabro could not cut, with the
-reason. Fabro tries it again every hour until it works, or until you cut it or
-change its date.
+project's overview, and counts in the number at the top of every page. So does one
+that is due and needs a person, and one whose pull request has to merge.
+
+For the first release of a repository that already has tags, the dialog also asks
+which tag it follows. Without one, the release has every change on the branch.
 
 ## Releases with a pull request
 
 A project can also [keep its changelog or its version in the
 repository](/getting-started/project-init#keep-the-changelog-in-the-repository).
 Approving a release then opens a pull request with them, and the release changes
-to **Approved**. Its page links to the pull request.
+to **Approved**. Its page links to the pull request and says what to do, and the
+release is listed under **Needs a response** until the pull request has merged.
 
-Merge the pull request with a merge commit. Fabro then creates the tag, on the
+Merge the pull request with a merge commit or a fast-forward. Fabro then creates the tag, on the
 commit that was approved, and the GitHub Release. With GitHub webhooks that takes
 under a minute; without them, up to about six.
 
 | What happens to the pull request | What happens to the release |
 |---|---|
-| Merged with a merge commit | It is published, also when other work merged first. |
+| Merged with a merge commit or a fast-forward | It is published, also when other work merged first. |
 | Squashed or rebased | It is published if nothing else merged since it was cut. Otherwise it fails: no commit has exactly the files that were approved. |
 | Closed | It fails, and nothing is published. Reopen and merge the pull request, or cut the release again. |
 | Commits were added | It is not published. Its page says so before you merge. |
@@ -122,6 +189,28 @@ The **Releases** panel in the project's settings controls how releases are made:
 | Tag prefix | Comes before the version in a tag: `v` gives `v1.4.0`. Tags with another prefix are not listed as releases. |
 | Version scheme | Semantic versions (`1.4.0`) or calendar versions (`2026.12.0`). Used to suggest the next version and to read existing tags. |
 | Workflow | The workflow that a cut starts. |
+| On the target date | Whether Fabro cuts a release that is due, or asks someone to. |
+| Cadence | Plans the next release when one is published. A cron expression in UTC: `0 9 * * 4#2` is the second Thursday of each month at 09:00. Leave it empty for none. |
+
+### Tracks
+
+A **track** is a line of releases with versions, dates and a history of its own.
+A project starts with one, and most need no other. **Add a track** in the same
+panel for a line such as a beta:
+
+- Its **suffix** tells its tags apart: `beta` gives `v1.4.0-beta.1`. Tags that
+  already look like that become the track's history. The suffix can't change later.
+- Its releases are GitHub prereleases.
+
+With more than one track, the panel edits the one you choose, and has two more
+settings. **Default track** is the one the Releases tab opens with. **Tried first
+on** names the track that a release goes to before this one. It is a note for your
+team: Fabro does not enforce it, and can't promote a release from one track to
+another yet.
+
+The default track can't be deleted. Neither can one that has a planned release or
+a run in progress, or one that another track names under **Tried first on**.
+Deleting a track leaves its tags and GitHub Releases on GitHub.
 
 The endpoints behind these pages are listed under
 [Projects → API](/core-concepts/projects#api).

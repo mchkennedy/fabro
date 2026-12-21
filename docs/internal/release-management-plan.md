@@ -1217,11 +1217,66 @@ Known limits:
   blocks its merge.
 - **Stages that a project adds after `publish`** do not run when the server
   publishes. A build that starts from the tag does.
-- **An approved release is not on the attention list.** It waits on GitHub.
 - **The approval is lost with the run.** Deleting the run of an approved release
   makes it planned again, and the server no longer publishes its merge.
 - **A project that already has the workflow** has to take the new one, with
   `fabro repo init --pack sdlc --force` or by hand.
+
+### Phase 2 (web)
+
+Planning, tracks, dates and approved releases have their pages, in demo mode too.
+This closes phase 2, and the two limits of phase 1 about tracks and old tags.
+
+| Page | What was added |
+|---|---|
+| `/projects/:id` | The attention list names releases: "Release" for one at its gate, "Release due" and "Merge" for an approved one. The launch dialog has a picker of planned items. |
+| `/projects/:id/releases` | A track switcher (`?track=`) when there is more than one track, the unscheduled items, each open release's progress, and the tag a first release follows in the cut dialog. |
+| `/projects/:id/releases/:release` | The planned items, or once it was cut the reconciliation with where each missing item goes; when it is cut and why a cut was refused; what to do about an approved release. |
+| `/projects/:id/settings` | Every track: cadence, cut, default, add and delete. |
+| Every page | The badge at the top counts whatever waits for a person, and calls a release a release. |
+
+Where it is, in `apps/fabro-web/app`: `components/releases/planned-items.tsx`,
+`plan-panel.tsx`, `item-dialogs.tsx` and `use-plan-writes.ts`;
+`components/projects/releases-panel.tsx` and `launch-dialog.tsx`; and
+`lib/planning.ts`.
+
+The server changed in three small ways, spec first:
+
+- `GET /attention` has the kind `release_approved`, and `release_id` on a run
+  that cuts a release (`releases/attention.rs`).
+- A change's run has `cost_usd_micros`, from a column of the same query.
+- The demo has an approved release.
+
+Choices the plan left open:
+
+- **The attention list reads no GitHub for an approved release.** It uses what was
+  last read, so an entry can stay for up to a minute after the merge with
+  webhooks, and about six without.
+- **After the cut the reconciliation replaces the item list**, so that no item is
+  shown twice. The rows are the same, with their actions, until the release is
+  published. Then they are only shown.
+- **Only what the provider's capabilities allow is offered.** Starting a workflow
+  and attaching a run are Fabro's own and always there.
+- **A page that waits for something with no stream item is read every 30
+  seconds**: an approved release, and one that Fabro is about to cut.
+
+Tests: `routes/release-pages.test.tsx` drives planning, reconciliation, tracks and
+dates over a stubbed API; the settings, the launch dialog, the attention list and
+the badge have tests of their own. The demo pages were checked in a browser at
+desktop and phone width. No page has been used with a real release run or the real
+GitHub.
+
+Known limits:
+
+- **For each change, the approver does not see** its spec, its size, or who
+  answered its gates and whether they were auto-approved. The run summary has none
+  of them, so each would take a request per row. The run is linked.
+- **The verification result is not a field**: it is the stage the run has passed,
+  and what the risk brief says.
+- **`branch` and `deploy_target` of a track are not in the settings.**
+- **The first base is chosen from the 100 tags the API lists.**
+- **Attaching a run offers the 50 newest runs of the project**, or takes an id.
+- **The runs table on a project's overview is wider than a phone**, as before.
 
 ## Departures
 
@@ -1312,3 +1367,14 @@ Where the implementation differs from the decisions above, and why.
 - **Two parts create tags.** The server does it for the releases it cut, and the
   workflow's `tag` stage does it when nothing is committed and for a release that
   was cut from the command line, which the server does not know.
+
+### Phase 2 (web)
+
+- **The launch dialog picks a planned item, not a release** (D6). The items are
+  grouped by release, and the item decides which release the run counts for.
+- **The unscheduled list is on the Releases tab**, not on each release's page.
+- **The evidence is not complete** for a change: its cost is there; its spec, its
+  size and its gates are not (see the known limits above).
+- **`promotes_from` is offered as "Tried first on"**, with the note that Fabro does
+  not enforce it and can't promote yet.
+- **Something polls.** Phase 1 had no polling; the two cases above need it.
