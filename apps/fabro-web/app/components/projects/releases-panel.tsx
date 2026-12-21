@@ -332,7 +332,7 @@ function TrackForm({
         <>
           <Row
             title="Tried first on"
-            help="For your team to read. Fabro does not enforce it, and it cannot promote a release from one track to another."
+            help="For your team to read. Fabro does not enforce it, and can't promote a release from one track to another yet."
           >
             <select
               aria-label="Tried first on"

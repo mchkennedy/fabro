@@ -168,7 +168,7 @@ function ReleaseHeader({ project, release }: { project: Project; release: Releas
           </h2>
           <ReleaseStatusLabel status={release.status} className="mt-1 block" />
         </div>
-        <div className="flex shrink-0 flex-wrap gap-2">
+        <div className="flex max-w-full flex-wrap gap-2 sm:shrink-0">
           {release.publication?.url ? (
             <a
               href={release.publication.url}
