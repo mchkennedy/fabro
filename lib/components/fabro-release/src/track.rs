@@ -1,6 +1,8 @@
 //! Release tracks: a line of releases with its own tags and versions.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
+use croner::Cron;
+use fabro_automation::parse_schedule_expression;
 use fabro_project::{ProjectId, is_valid_workflow_slug};
 use fabro_types::{is_valid_git_branch_name, is_valid_git_tag_name};
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,31 @@ pub const DEFAULT_TRACK_ID: &str = "production";
 pub const DEFAULT_RELEASE_WORKFLOW: &str = "release";
 
 const MAX_NAME_CHARS: usize = 100;
+const MAX_SUFFIX_CHARS: usize = 20;
+
+/// Who cuts a planned release on its date.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum TrackCut {
+    /// The server does.
+    #[default]
+    Automatic,
+    /// The server says that the release is due, and a person does.
+    Ask,
+}
 
 /// A line of releases for a project. Its tags are `{tag_prefix}{version}`,
 /// or `{tag_prefix}{version}-{suffix}.{n}` when it has a suffix.
@@ -33,12 +60,52 @@ pub struct ReleaseTrack {
     /// Where releases are cut from; `None` for the project's default branch.
     pub branch:         Option<String>,
     pub workflow:       String,
+    /// A cron expression in UTC that dates the next planned release when one
+    /// is published.
+    pub cadence:        Option<String>,
+    pub cut:            TrackCut,
+    /// The track whose releases are tried before this one's. It is recorded
+    /// and shown, and orders nothing.
+    pub promotes_from:  Option<ReleaseTrackId>,
     pub created_at:     DateTime<Utc>,
     pub updated_at:     DateTime<Utc>,
 }
 
-/// The body of a track replace. The suffix cannot change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The body of a track create.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseTrackDraft {
+    /// Defaults to the suffix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id:             Option<String>,
+    pub name:           String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix:         Option<String>,
+    /// Defaults to `v`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_prefix:     Option<String>,
+    #[serde(default)]
+    pub version_scheme: ReleaseVersionScheme,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch:         Option<String>,
+    /// Defaults to `release`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow:       Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cadence:        Option<String>,
+    #[serde(default)]
+    pub cut:            TrackCut,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotes_from:  Option<ReleaseTrackId>,
+    /// Whether it takes over as the default track.
+    #[serde(default)]
+    pub is_default:     bool,
+}
+
+/// The body of a track replace. The suffix cannot change. The optional
+/// fields that are left out stay as they are, so that a caller that does not
+/// know them does not clear them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseTrackReplace {
     pub name:           String,
@@ -47,6 +114,23 @@ pub struct ReleaseTrackReplace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch:         Option<String>,
     pub workflow:       String,
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cadence:        Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut:            Option<TrackCut>,
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub promotes_from:  Option<Option<ReleaseTrackId>>,
+    /// True makes the track the default one, in place of the one that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_default:     Option<bool>,
 }
 
 /// The editable fields hashed into the revision.
@@ -60,6 +144,9 @@ struct RevisionContent<'a> {
     version_scheme: ReleaseVersionScheme,
     branch:         Option<&'a str>,
     workflow:       &'a str,
+    cadence:        Option<&'a str>,
+    cut:            TrackCut,
+    promotes_from:  Option<&'a ReleaseTrackId>,
 }
 
 impl ReleaseTrack {
@@ -80,11 +167,63 @@ impl ReleaseTrack {
             version_scheme: ReleaseVersionScheme::Semver,
             branch: None,
             workflow: DEFAULT_RELEASE_WORKFLOW.to_string(),
+            cadence: None,
+            cut: TrackCut::Automatic,
+            promotes_from: None,
             created_at: now,
             updated_at: now,
         };
         track.revision = track.content_revision()?;
         Ok(track)
+    }
+
+    /// The track `draft` describes, validated. Whether it is the default one
+    /// is for the store to settle.
+    pub(crate) fn drafted(
+        project_id: ProjectId,
+        draft: ReleaseTrackDraft,
+        now: DateTime<Utc>,
+    ) -> Result<Self, ReleaseStoreError> {
+        let suffix = draft.suffix.filter(|suffix| !suffix.is_empty());
+        if let Some(suffix) = &suffix {
+            if suffix.len() > MAX_SUFFIX_CHARS
+                || !suffix.bytes().all(|byte| byte.is_ascii_lowercase())
+            {
+                return Err(ReleaseValidationError::InvalidSuffix {
+                    value: suffix.clone(),
+                    max:   MAX_SUFFIX_CHARS,
+                }
+                .into());
+            }
+        }
+        let id = draft
+            .id
+            .as_ref()
+            .or(suffix.as_ref())
+            .ok_or(ReleaseValidationError::MissingTrackId)?
+            .parse()?;
+        Self {
+            id,
+            is_default: false,
+            suffix,
+            ..Self::default_for(project_id, now)?
+        }
+        .replaced(
+            ReleaseTrackReplace {
+                name:           draft.name,
+                tag_prefix:     draft.tag_prefix.unwrap_or_else(|| "v".to_string()),
+                version_scheme: draft.version_scheme,
+                branch:         draft.branch,
+                workflow:       draft
+                    .workflow
+                    .unwrap_or_else(|| DEFAULT_RELEASE_WORKFLOW.to_string()),
+                cadence:        Some(draft.cadence),
+                cut:            Some(draft.cut),
+                promotes_from:  Some(draft.promotes_from),
+                is_default:     None,
+            },
+            now,
+        )
     }
 
     /// This track with `replace` applied and validated.
@@ -129,12 +268,56 @@ impl ReleaseTrack {
             }
             .into());
         }
+        let cadence = match replace.cadence {
+            None => self.cadence.clone(),
+            Some(cadence) => valid_cadence(cadence)?,
+        };
+        let promotes_from = replace
+            .promotes_from
+            .unwrap_or_else(|| self.promotes_from.clone());
+        if promotes_from.as_ref() == Some(&self.id) {
+            return Err(ReleaseValidationError::InvalidPromotesFrom {
+                track: self.id.clone(),
+            }
+            .into());
+        }
+        if self.is_default && replace.is_default == Some(false) {
+            return Err(ReleaseValidationError::DefaultRequired.into());
+        }
         let mut track = Self {
             name,
+            is_default: replace.is_default.unwrap_or(self.is_default),
+            cadence,
+            cut: replace.cut.unwrap_or(self.cut),
+            promotes_from,
             tag_prefix: replace.tag_prefix,
             version_scheme: replace.version_scheme,
             branch,
             workflow: replace.workflow,
+            updated_at: now,
+            ..self.clone()
+        };
+        track.revision = track.content_revision()?;
+        Ok(track)
+    }
+
+    /// This track as the default one.
+    pub(crate) fn promoted(&self, now: DateTime<Utc>) -> Result<Self, ReleaseStoreError> {
+        self.with_default(true, now)
+    }
+
+    /// This track as one that is not the default any more.
+    pub(crate) fn demoted(&self, now: DateTime<Utc>) -> Result<Self, ReleaseStoreError> {
+        self.with_default(false, now)
+    }
+
+    fn with_default(
+        &self,
+        is_default: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Self, ReleaseStoreError> {
+        let mut track = Self {
+            is_default,
             updated_at: now,
             ..self.clone()
         };
@@ -152,6 +335,9 @@ impl ReleaseTrack {
             version_scheme: self.version_scheme,
             branch:         self.branch.as_deref(),
             workflow:       &self.workflow,
+            cadence:        self.cadence.as_deref(),
+            cut:            self.cut,
+            promotes_from:  self.promotes_from.as_ref(),
         })
         .map_err(|source| ReleaseStoreError::Serialize { source })?;
         Ok(ReleaseRevision::from_bytes(&bytes))
@@ -203,6 +389,52 @@ impl ReleaseTrack {
         ReleaseVersion::next(last, self.version_scheme, self.suffix.as_deref(), today)
     }
 
+    /// The next version of this track that is a prerelease of `base`, given
+    /// the versions the track has.
+    #[must_use]
+    pub fn prerelease_of<'a>(
+        &self,
+        base: &ReleaseVersion,
+        used: impl IntoIterator<Item = &'a ReleaseVersion>,
+    ) -> ReleaseVersion {
+        ReleaseVersion::prerelease_of(base, self.suffix.as_deref(), used)
+    }
+
+    /// When a release planned for `date` is due. A date is a day in UTC, as
+    /// an automation's schedule is. It is due when the day starts, or at the
+    /// time the cadence names, on a day the cadence falls on.
+    #[must_use]
+    pub fn due_at(&self, date: NaiveDate) -> DateTime<Utc> {
+        let start = date.and_time(NaiveTime::MIN).and_utc();
+        self.occurrence(start, true)
+            .filter(|at| at.date_naive() == date)
+            .unwrap_or(start)
+    }
+
+    /// The date the cadence gives the release after one that was planned for
+    /// `target` and is out at `now`.
+    #[must_use]
+    pub fn next_date(&self, target: Option<NaiveDate>, now: DateTime<Utc>) -> Option<NaiveDate> {
+        let day_after = target
+            .and_then(|date| date.checked_add_days(Days::new(1)))
+            .map(|date| date.and_time(NaiveTime::MIN).and_utc())
+            .filter(|start| *start > now);
+        let next = match day_after {
+            Some(start) => self.occurrence(start, true),
+            None => self.occurrence(now, false),
+        };
+        next.map(|at| at.date_naive())
+    }
+
+    /// The first time the cadence falls on after `after`. A cadence that can
+    /// not be read or never comes has none; one is read when it is written.
+    fn occurrence(&self, after: DateTime<Utc>, inclusive: bool) -> Option<DateTime<Utc>> {
+        parse_cadence(self.cadence.as_deref()?)
+            .ok()?
+            .find_next_occurrence(&after, inclusive)
+            .ok()
+    }
+
     fn example_version(&self) -> String {
         let base = match self.version_scheme {
             ReleaseVersionScheme::Semver => "1.4.0",
@@ -213,6 +445,26 @@ impl ReleaseTrack {
             None => base.to_string(),
         }
     }
+}
+
+fn parse_cadence(expression: &str) -> Result<Cron, ReleaseValidationError> {
+    parse_schedule_expression(expression).map_err(|source| ReleaseValidationError::InvalidCadence {
+        value:  expression.to_string(),
+        source: Box::new(source),
+    })
+}
+
+/// The cadence, or `None` when it is blank. It is a schedule of the same form
+/// as an automation's.
+fn valid_cadence(cadence: Option<String>) -> Result<Option<String>, ReleaseValidationError> {
+    let Some(cadence) = cadence
+        .map(|cadence| cadence.trim().to_string())
+        .filter(|cadence| !cadence.is_empty())
+    else {
+        return Ok(None);
+    };
+    parse_cadence(&cadence)?;
+    Ok(Some(cadence))
 }
 
 /// A tag that follows no track's convention.
@@ -243,10 +495,12 @@ pub fn classify_tag<'a>(tracks: &'a [ReleaseTrack], tag: &str) -> TagOwner<'a> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone as _, Utc};
+    use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
     use fabro_project::ProjectId;
 
-    use super::{ReleaseTrack, ReleaseTrackReplace, TagOwner, classify_tag};
+    use super::{
+        ReleaseTrack, ReleaseTrackDraft, ReleaseTrackReplace, TagOwner, TrackCut, classify_tag,
+    };
     use crate::ReleaseVersionScheme;
 
     fn production() -> ReleaseTrack {
@@ -265,11 +519,12 @@ mod tests {
 
     fn replace() -> ReleaseTrackReplace {
         ReleaseTrackReplace {
-            name:           "Production".to_string(),
-            tag_prefix:     "v".to_string(),
+            name: "Production".to_string(),
+            tag_prefix: "v".to_string(),
             version_scheme: ReleaseVersionScheme::Semver,
-            branch:         None,
-            workflow:       "release".to_string(),
+            branch: None,
+            workflow: "release".to_string(),
+            ..ReleaseTrackReplace::default()
         }
     }
 
@@ -323,6 +578,103 @@ mod tests {
             err.to_string(),
             "version \"1.4.0\" does not fit the beta track; expected a version such as 1.4.0-beta.1"
         );
+    }
+
+    #[test]
+    fn a_track_is_drafted_from_its_suffix() {
+        let project = ProjectId::new("app").unwrap();
+        let now = production().created_at;
+        let draft = |suffix: Option<&str>| ReleaseTrackDraft {
+            name: "Beta".to_string(),
+            suffix: suffix.map(ToString::to_string),
+            ..ReleaseTrackDraft::default()
+        };
+        let track = ReleaseTrack::drafted(project.clone(), draft(Some("beta")), now).unwrap();
+        assert_eq!(track.id.as_str(), "beta");
+        assert!(!track.is_default && track.is_prerelease());
+        assert_eq!(track.cut, TrackCut::Automatic);
+        assert_eq!(track.tag_prefix, "v");
+        for bad in [None, Some("Beta"), Some("beta2"), Some("rc.1")] {
+            assert!(
+                ReleaseTrack::drafted(project.clone(), draft(bad), now).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_that_is_left_out_of_a_replace_stays() {
+        let track = ReleaseTrack {
+            cadence: Some("0 9 * * 4".to_string()),
+            cut: TrackCut::Ask,
+            promotes_from: Some("beta".parse().unwrap()),
+            ..production()
+        };
+        let parse = |extra: &str| {
+            serde_json::from_str::<ReleaseTrackReplace>(&format!(
+                r#"{{"name":"P","tag_prefix":"v","version_scheme":"semver","workflow":"release"{extra}}}"#
+            ))
+            .unwrap()
+        };
+        let kept = track.replaced(parse(""), track.updated_at).unwrap();
+        assert_eq!(kept.cadence, track.cadence);
+        assert_eq!(kept.cut, TrackCut::Ask);
+        assert_eq!(kept.promotes_from, track.promotes_from);
+        let cleared = track
+            .replaced(
+                parse(r#","cadence":null,"promotes_from":null,"cut":"automatic""#),
+                track.updated_at,
+            )
+            .unwrap();
+        assert_eq!(cleared.cadence, None);
+        assert_eq!(cleared.cut, TrackCut::Automatic);
+        assert_eq!(cleared.promotes_from, None);
+        for bad in [
+            r#","cadence":"whenever""#,
+            r#","promotes_from":"production""#,
+            r#","is_default":false"#,
+        ] {
+            assert!(
+                track.replaced(parse(bad), track.updated_at).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_date_is_due_when_its_day_starts_or_at_the_time_of_the_cadence() {
+        let mut track = production();
+        let date = |text: &str| text.parse::<NaiveDate>().unwrap();
+        let due = |track: &ReleaseTrack, day: &str| track.due_at(date(day)).to_rfc3339();
+        assert_eq!(due(&track, "2027-01-14"), "2027-01-14T00:00:00+00:00");
+        assert_eq!(track.next_date(None, track.created_at), None);
+
+        // Thursdays at 09:00.
+        track.cadence = Some("0 9 * * 4".to_string());
+        assert_eq!(due(&track, "2027-01-14"), "2027-01-14T09:00:00+00:00");
+        assert_eq!(due(&track, "2027-01-15"), "2027-01-15T00:00:00+00:00");
+
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let next = |target: Option<&str>, now: &str| {
+            track
+                .next_date(target.map(date), at(now))
+                .unwrap()
+                .to_string()
+        };
+        // Out early, on time, late, and without a date.
+        assert_eq!(
+            next(Some("2027-01-14"), "2027-01-13T12:00:00Z"),
+            "2027-01-21"
+        );
+        assert_eq!(
+            next(Some("2027-01-14"), "2027-01-14T10:00:00Z"),
+            "2027-01-21"
+        );
+        assert_eq!(
+            next(Some("2027-01-14"), "2027-01-22T10:00:00Z"),
+            "2027-01-28"
+        );
+        assert_eq!(next(None, "2027-01-15T10:00:00Z"), "2027-01-21");
     }
 
     #[test]

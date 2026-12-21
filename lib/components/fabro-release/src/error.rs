@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use fabro_project::ProjectId;
 
 use crate::{ReleaseId, ReleaseRevision, ReleaseRevisionParseError, ReleaseTrackId};
@@ -20,6 +22,20 @@ pub enum ReleaseValidationError {
     InvalidBranch { value: String },
     #[error("workflow {value:?} is not a workflow name")]
     InvalidWorkflow { value: String },
+    #[error("suffix {value:?} must be 1 to {max} lowercase letters")]
+    InvalidSuffix { value: String, max: usize },
+    #[error("a track without a suffix needs an id")]
+    MissingTrackId,
+    #[error("cadence {value:?} is not a schedule of five fields, such as \"0 9 * * 4\"")]
+    InvalidCadence {
+        value:  String,
+        #[source]
+        source: Box<dyn Error + Send + Sync>,
+    },
+    #[error("a track cannot be promoted from {track}: it must be another track of the project")]
+    InvalidPromotesFrom { track: ReleaseTrackId },
+    #[error("a project has one default track; make another track the default instead")]
+    DefaultRequired,
     #[error(
         "version {value:?} does not fit the {track} track; expected a version such as {example}"
     )]
@@ -36,6 +52,17 @@ pub enum ReleaseStoreError {
     ProjectNotFound { id: ProjectId },
     #[error("release track not found: {id}")]
     TrackNotFound { id: ReleaseTrackId },
+    #[error("the project already has a release track {id}")]
+    TrackTaken { id: ReleaseTrackId },
+    #[error("the project already has a release track with this suffix ({})", .suffix.as_deref().unwrap_or("none"))]
+    SuffixTaken { suffix: Option<String> },
+    #[error("{id} is the default release track")]
+    TrackIsDefault { id: ReleaseTrackId },
+    #[error("release track {id} is in use: {reason}")]
+    TrackInUse {
+        id:     ReleaseTrackId,
+        reason: &'static str,
+    },
     #[error("release not found: {id}")]
     NotFound { id: ReleaseId },
     #[error("the {track} track already has a release {version}")]

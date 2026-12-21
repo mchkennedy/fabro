@@ -10,9 +10,12 @@ mod access;
 mod change;
 mod error;
 mod id;
+mod planning;
 mod release;
 mod status;
 mod store;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod track;
 mod version;
 
@@ -23,14 +26,37 @@ pub use change::{
 };
 pub use error::{ReleaseStoreError, ReleaseValidationError};
 pub use id::{ReleaseId, ReleaseRevision, ReleaseRevisionParseError, ReleaseTrackId};
-pub use release::{
-    Release, ReleaseCut, ReleaseDraft, ReleasePublication, ReleaseRecord, ReleaseReplace,
-    ReleaseRun, ReleaseRunStage,
+pub use planning::{
+    FabroPlanningProvider, ItemRunFacts, PlannedItem, PlannedItemChange, PlannedItemDetail,
+    PlannedItemDraft, PlannedItemKey, PlannedItemProgress, PlannedItemPullRequest,
+    PlannedItemQuery, PlannedItemRun, PlannedItemRunLink, PlannedItemShipment, PlannedItemState,
+    PlanningCapabilities, PlanningError, PlanningOperation, PlanningProvider, PullRequestState,
+    ReconciledItem, ReleaseCarryOver, ReleasePlan, ReleaseReconciliation, derive_item_state,
+    is_shaping_workflow,
 };
+pub use release::{
+    CutRefusal, Release, ReleaseCut, ReleaseCutRefusal, ReleaseDraft, ReleasePublication,
+    ReleaseRecord, ReleaseReplace, ReleaseRun, ReleaseRunStage, ReleaseSchedule,
+};
+use serde::{Deserialize, Deserializer};
 pub use status::{ReleaseFacts, ReleaseStatus, derive_status};
-pub use store::{NewRelease, ReleaseStore, StoredChanges};
+pub use store::{NewRelease, ReleaseStore, RunLink, StoredCarryOver, StoredChanges, StoredRunLink};
 pub use track::{
-    DEFAULT_RELEASE_WORKFLOW, DEFAULT_TRACK_ID, ReleaseTrack, ReleaseTrackReplace, TagOwner,
-    UntrackedTag, classify_tag,
+    DEFAULT_RELEASE_WORKFLOW, DEFAULT_TRACK_ID, ReleaseTrack, ReleaseTrackDraft,
+    ReleaseTrackReplace, TagOwner, TrackCut, UntrackedTag, classify_tag,
 };
 pub use version::{ReleaseVersion, ReleaseVersionScheme};
+
+/// Read a field that is there, null included. With `#[serde(default)]` it
+/// tells a null field from one that was left out.
+#[expect(
+    clippy::option_option,
+    reason = "null, a value and no field at all are three answers"
+)]
+pub(crate) fn present<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}

@@ -7,8 +7,10 @@ use chrono::{DateTime, TimeZone as _, Utc};
 use fabro_db::Database;
 use fabro_project::{Project, ProjectDraft, ProjectId, ProjectStore};
 use fabro_release::{
-    NewRelease, RecordedChange, ReleaseChangeAuthor, ReleaseCut, ReleaseReplace, ReleaseRevision,
-    ReleaseStore, ReleaseStoreError, ReleaseTrackReplace, ReleaseVersionScheme, StoredChanges,
+    CutRefusal, NewRelease, PlannedItemKey, RecordedChange, ReleaseChangeAuthor, ReleaseCut,
+    ReleaseReplace, ReleaseRevision, ReleaseStore, ReleaseStoreError, ReleaseTrackDraft,
+    ReleaseTrackReplace, ReleaseVersionScheme, RunLink, StoredCarryOver, StoredChanges,
+    StoredRunLink, TrackCut,
 };
 use fabro_types::{Principal, RunId, SystemActorKind};
 use tokio::task::JoinSet;
@@ -164,11 +166,12 @@ async fn replacing_a_track_needs_its_current_revision() {
         .unwrap()
         .remove(0);
     let change = ReleaseTrackReplace {
-        name:           "Stable".to_string(),
-        tag_prefix:     "app-v".to_string(),
+        name: "Stable".to_string(),
+        tag_prefix: "app-v".to_string(),
         version_scheme: ReleaseVersionScheme::Calver,
-        branch:         None,
-        workflow:       "ship".to_string(),
+        branch: None,
+        workflow: "ship".to_string(),
+        ..ReleaseTrackReplace::default()
     };
     let replaced = fixture
         .releases
@@ -462,4 +465,315 @@ async fn deleting_a_project_deletes_everything_about_its_releases() {
 #[test]
 fn a_revision_is_not_any_text() {
     assert!("stale".parse::<ReleaseRevision>().is_err());
+}
+
+fn beta() -> ReleaseTrackDraft {
+    ReleaseTrackDraft {
+        name: "Beta".to_string(),
+        suffix: Some("beta".to_string()),
+        ..ReleaseTrackDraft::default()
+    }
+}
+
+#[tokio::test]
+async fn a_track_is_added_made_the_default_and_deleted() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    let production = store.tracks(project, now()).await.unwrap().remove(0);
+    let created = store
+        .create_track(
+            project,
+            ReleaseTrackDraft {
+                cadence: Some("0 9 * * 4".to_string()),
+                cut: TrackCut::Ask,
+                promotes_from: Some(production.id.clone()),
+                ..beta()
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.tracks(project, now()).await.unwrap(), vec![
+        production.clone(),
+        created.clone()
+    ]);
+
+    for (draft, message) in [
+        (beta(), "suffix (beta)"),
+        (
+            ReleaseTrackDraft {
+                id: Some("other".to_string()),
+                suffix: None,
+                ..beta()
+            },
+            "suffix (none)",
+        ),
+        (
+            ReleaseTrackDraft {
+                id: Some("beta".to_string()),
+                suffix: Some("rc".to_string()),
+                ..beta()
+            },
+            "already has a release track beta",
+        ),
+    ] {
+        let err = store.create_track(project, draft, now()).await.unwrap_err();
+        assert!(err.to_string().contains(message), "{err}");
+    }
+    let err = store
+        .create_track(
+            project,
+            ReleaseTrackDraft {
+                suffix: Some("rc".to_string()),
+                promotes_from: Some("gone".parse().unwrap()),
+                ..beta()
+            },
+            now(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ReleaseStoreError::Validation { .. }),
+        "{err:?}"
+    );
+
+    // The default one stays, and so does one that another needs.
+    let err = store
+        .delete_track(project, &production.id, &production.revision)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ReleaseStoreError::TrackIsDefault { .. }),
+        "{err:?}"
+    );
+    let promoted = store
+        .replace_track(
+            project,
+            &created.id,
+            &created.revision,
+            ReleaseTrackReplace {
+                name: "Beta".to_string(),
+                tag_prefix: "v".to_string(),
+                workflow: "release".to_string(),
+                is_default: Some(true),
+                ..ReleaseTrackReplace::default()
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+    assert!(promoted.is_default);
+    assert_eq!(promoted.cadence.as_deref(), Some("0 9 * * 4"));
+    let tracks = store.tracks(project, now()).await.unwrap();
+    assert_eq!(tracks[0].id, promoted.id);
+    assert!(!tracks[1].is_default);
+    assert_ne!(
+        tracks[1].revision, production.revision,
+        "an edit made while it was the default is stale"
+    );
+    let err = store
+        .delete_track(project, &tracks[1].id, &tracks[1].revision)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ReleaseStoreError::TrackInUse { .. }),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_track_with_a_planned_release_is_not_deleted() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    store.tracks(project, now()).await.unwrap();
+    let track = store.create_track(project, beta(), now()).await.unwrap();
+    let release = store
+        .create(
+            project,
+            NewRelease {
+                track_id: track.id.clone(),
+                ..planned("1.4.0-beta.1")
+            },
+            creator(),
+            now(),
+        )
+        .await
+        .unwrap();
+    let err = store
+        .delete_track(project, &track.id, &track.revision)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ReleaseStoreError::TrackInUse { .. }),
+        "{err:?}"
+    );
+    store.settle(&release.id, now()).await.unwrap();
+    store
+        .delete_track(project, &track.id, &track.revision)
+        .await
+        .unwrap();
+    assert_eq!(store.list(project).await.unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn a_dated_release_is_due_until_it_is_cut_and_keeps_why_it_was_not() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    store.tracks(project, now()).await.unwrap();
+    let date = |text: &str| text.parse().unwrap();
+    let release = store
+        .create(
+            project,
+            NewRelease {
+                target_date: Some(date("2027-01-14")),
+                ..planned("1.4.0")
+            },
+            creator(),
+            now(),
+        )
+        .await
+        .unwrap();
+    store
+        .create(project, planned("1.5.0"), creator(), now())
+        .await
+        .unwrap();
+    assert_eq!(store.dated_until(date("2027-01-13")).await.unwrap(), vec![]);
+    assert_eq!(store.dated_until(date("2027-01-14")).await.unwrap(), vec![
+        release.clone()
+    ]);
+
+    let refusal = CutRefusal {
+        code:   "tag_exists".to_string(),
+        detail: "The tag exists.".to_string(),
+        at:     now(),
+    };
+    store.record_refusal(&release.id, &refusal).await.unwrap();
+    let refused = store.get(project, &release.id).await.unwrap().unwrap();
+    assert_eq!(refused.refusal.as_ref(), Some(&refusal));
+    assert_eq!(refused.revision, release.revision);
+
+    // A new name leaves the reason; a new date is a new try.
+    let edit = |name: Option<&str>, day: &str| ReleaseReplace {
+        name: name.map(ToString::to_string),
+        target_date: Some(date(day)),
+        ..replace("1.4.0")
+    };
+    let named = store
+        .replace(
+            project,
+            &release.id,
+            &refused.revision,
+            edit(Some("Carts"), "2027-01-14"),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert!(named.refusal.is_some());
+    let moved = store
+        .replace(
+            project,
+            &release.id,
+            &named.revision,
+            edit(None, "2027-01-15"),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved.refusal, None);
+
+    store.record_refusal(&release.id, &refusal).await.unwrap();
+    let done = store
+        .record_cut(project, &release.id, &moved.revision, cut("v1.4.0"), now())
+        .await
+        .unwrap();
+    assert_eq!(done.refusal, None);
+    assert_eq!(store.dated_until(date("2027-02-01")).await.unwrap(), vec![]);
+    assert_eq!(store.unsettled_cuts().await.unwrap(), vec![done]);
+    store.settle(&release.id, now()).await.unwrap();
+    assert_eq!(store.unsettled_cuts().await.unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn runs_and_carry_overs_are_kept_by_provider_and_key() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    store.tracks(project, now()).await.unwrap();
+    let release = store
+        .create(project, planned("1.4.0"), creator(), now())
+        .await
+        .unwrap();
+    let next = store
+        .create(project, planned("1.5.0"), creator(), now())
+        .await
+        .unwrap();
+    let key: PlannedItemKey = "PROJ-12".parse().unwrap();
+    let run_id = RunId::new();
+    for (link, stored) in [
+        (RunLink::Started, RunLink::Started),
+        (RunLink::Attached, RunLink::Started),
+        (RunLink::Detached, RunLink::Detached),
+        (RunLink::Attached, RunLink::Attached),
+    ] {
+        store
+            .link_run(project, "linear", &key, &run_id, link, now())
+            .await
+            .unwrap();
+        let links = store.run_links(project, "linear").await.unwrap();
+        assert_eq!(links[&key], [StoredRunLink {
+            run_id,
+            link: stored
+        }]);
+    }
+    assert!(store.run_links(project, "fabro").await.unwrap().is_empty());
+
+    let chosen = StoredCarryOver {
+        key:      key.clone(),
+        to:       Some(next.id.clone()),
+        chosen:   true,
+        moved_at: None,
+    };
+    store
+        .put_carry_over(&release.id, "linear", &chosen)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.carry_overs(&release.id, "linear").await.unwrap(),
+        vec![chosen.clone()]
+    );
+    store
+        .clear_carry_over(&release.id, "linear", &key)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.carry_overs(&release.id, "linear").await.unwrap(),
+        vec![]
+    );
+    let moved = StoredCarryOver {
+        chosen: false,
+        moved_at: Some(now()),
+        ..chosen
+    };
+    store
+        .put_carry_over(&release.id, "linear", &moved)
+        .await
+        .unwrap();
+    store
+        .clear_carry_over(&release.id, "linear", &key)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.carry_overs(&release.id, "linear").await.unwrap(),
+        vec![moved],
+        "what was done cannot be taken back"
+    );
+    store.forget_item(project, "linear", &key).await.unwrap();
+    assert!(store.run_links(project, "linear").await.unwrap().is_empty());
+    assert_eq!(
+        store.carry_overs(&release.id, "linear").await.unwrap(),
+        vec![]
+    );
 }

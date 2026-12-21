@@ -5,7 +5,7 @@ use std::str::FromStr;
 use chrono::{DateTime, NaiveDate, SubsecRound, Utc};
 use fabro_db::DbPool;
 use fabro_project::ProjectId;
-use fabro_types::Principal;
+use fabro_types::{Principal, RunId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::sqlite::SqliteRow;
@@ -13,8 +13,9 @@ use sqlx::{Row as _, Sqlite, Transaction};
 
 use crate::release::normalize_name;
 use crate::{
-    RecordedChange, ReleaseCut, ReleaseId, ReleaseRecord, ReleaseReplace, ReleaseRevision,
-    ReleaseStoreError, ReleaseTrack, ReleaseTrackId, ReleaseTrackReplace,
+    CutRefusal, PlannedItemKey, RecordedChange, ReleaseCut, ReleaseId, ReleaseRecord,
+    ReleaseReplace, ReleaseRevision, ReleaseStoreError, ReleaseTrack, ReleaseTrackDraft,
+    ReleaseTrackId, ReleaseTrackReplace, ReleaseValidationError,
 };
 
 /// The track projection with a suffix. A macro rather than a `const` because
@@ -23,7 +24,8 @@ macro_rules! select_tracks_sql {
     ($suffix:expr) => {
         concat!(
             "SELECT project_id, id, revision, name, is_default, tag_prefix, suffix,
-                    version_scheme, branch, workflow, created_at_ms, updated_at_ms
+                    version_scheme, branch, workflow, cadence, cut, promotes_from,
+                    created_at_ms, updated_at_ms
              FROM release_tracks ",
             $suffix
         )
@@ -35,6 +37,7 @@ macro_rules! select_releases_sql {
         concat!(
             "SELECT id, revision, project_id, track_id, name, version, tag_name,
                     target_date, base_tag, head_sha, run_id, cancelled_at_ms,
+                    cut_refused_at_ms, cut_refusal_code, cut_refusal, settled_at_ms,
                     created_by, created_at_ms, updated_at_ms
              FROM releases ",
             $suffix
@@ -58,6 +61,32 @@ pub struct StoredChanges {
     pub base_sha:  Option<String>,
     pub changes:   Vec<RecordedChange>,
     pub truncated: bool,
+}
+
+/// Why a run belongs to a planned item, or that it does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::EnumString)]
+#[strum(serialize_all = "snake_case")]
+pub enum RunLink {
+    Started,
+    Attached,
+    /// A person took it off, so it is not matched to the item again.
+    Detached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredRunLink {
+    pub run_id: RunId,
+    pub link:   RunLink,
+}
+
+/// Where an item that a release does not have goes, or went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCarryOver {
+    pub key:      PlannedItemKey,
+    /// `None` is unscheduled.
+    pub to:       Option<ReleaseId>,
+    pub chosen:   bool,
+    pub moved_at: Option<DateTime<Utc>>,
 }
 
 /// The release tracks, releases and release contents of this server's
@@ -140,6 +169,126 @@ impl ReleaseStore {
         rows.iter().map(track_from_row).collect()
     }
 
+    /// Add a track to a project that has its default one.
+    pub async fn create_track(
+        &self,
+        project: &ProjectId,
+        draft: ReleaseTrackDraft,
+        now: DateTime<Utc>,
+    ) -> Result<ReleaseTrack, ReleaseStoreError> {
+        let now = now.trunc_subsecs(3);
+        let takes_over = draft.is_default;
+        let mut track = ReleaseTrack::drafted(project.clone(), draft, now)?;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        require_promotes_from(&mut transaction, &track).await?;
+        if takes_over {
+            demote_default(&mut transaction, project, now).await?;
+            track = track.promoted(now)?;
+        }
+        sqlx::query(
+            r"
+            INSERT INTO release_tracks (
+                project_id, id, revision, name, is_default, tag_prefix, suffix,
+                version_scheme, branch, workflow, cadence, cut, promotes_from,
+                created_at_ms, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ",
+        )
+        .bind(project.as_str())
+        .bind(track.id.as_str())
+        .bind(track.revision.as_str())
+        .bind(&track.name)
+        .bind(track.is_default)
+        .bind(&track.tag_prefix)
+        .bind(track.suffix.as_deref().unwrap_or_default())
+        .bind(track.version_scheme.to_string())
+        .bind(&track.branch)
+        .bind(&track.workflow)
+        .bind(&track.cadence)
+        .bind(track.cut.to_string())
+        .bind(track.promotes_from.as_ref().map(ReleaseTrackId::as_str))
+        .bind(track.created_at.timestamp_millis())
+        .bind(track.updated_at.timestamp_millis())
+        .execute(&mut *transaction)
+        .await
+        .map_err(|err| match &err {
+            sqlx::Error::Database(database) if database.is_foreign_key_violation() => {
+                ReleaseStoreError::ProjectNotFound {
+                    id: project.clone(),
+                }
+            }
+            sqlx::Error::Database(database)
+                if database.is_unique_violation() && database.message().contains("suffix") =>
+            {
+                ReleaseStoreError::SuffixTaken {
+                    suffix: track.suffix.clone(),
+                }
+            }
+            sqlx::Error::Database(database) if database.is_unique_violation() => {
+                ReleaseStoreError::TrackTaken {
+                    id: track.id.clone(),
+                }
+            }
+            _ => err.into(),
+        })?;
+        transaction.commit().await?;
+        Ok(track)
+    }
+
+    /// Delete a track and the records of its releases. Its tags are left as
+    /// they are and belong to no track.
+    pub async fn delete_track(
+        &self,
+        project: &ProjectId,
+        id: &ReleaseTrackId,
+        expected: &ReleaseRevision,
+    ) -> Result<(), ReleaseStoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let track = track_in(&mut transaction, project, id).await?;
+        if &track.revision != expected {
+            return Err(ReleaseStoreError::StaleTrackRevision {
+                id:       id.clone(),
+                expected: expected.clone(),
+                actual:   track.revision,
+            });
+        }
+        if track.is_default {
+            return Err(ReleaseStoreError::TrackIsDefault { id: id.clone() });
+        }
+        for (reason, sql) in [
+            (
+                "another track is promoted from it",
+                "SELECT EXISTS(SELECT 1 FROM release_tracks
+                 WHERE project_id = ? AND promotes_from = ?)",
+            ),
+            (
+                "it has a planned release",
+                "SELECT EXISTS(SELECT 1 FROM releases
+                 WHERE project_id = ? AND track_id = ? AND run_id IS NULL
+                   AND cancelled_at_ms IS NULL AND settled_at_ms IS NULL)",
+            ),
+        ] {
+            let used: bool = sqlx::query_scalar(sql)
+                .bind(project.as_str())
+                .bind(id.as_str())
+                .fetch_one(&mut *transaction)
+                .await?;
+            if used {
+                return Err(ReleaseStoreError::TrackInUse {
+                    id: id.clone(),
+                    reason,
+                });
+            }
+        }
+        sqlx::query("DELETE FROM release_tracks WHERE project_id = ? AND id = ?")
+            .bind(project.as_str())
+            .bind(id.as_str())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
     pub async fn replace_track(
         &self,
         project: &ProjectId,
@@ -157,21 +306,31 @@ impl ReleaseStore {
                 actual:   current.revision,
             });
         }
-        let track = current.replaced(replace, now.trunc_subsecs(3))?;
+        let now = now.trunc_subsecs(3);
+        let track = current.replaced(replace, now)?;
+        require_promotes_from(&mut transaction, &track).await?;
+        if track.is_default && !current.is_default {
+            demote_default(&mut transaction, project, now).await?;
+        }
         sqlx::query(
             r"
             UPDATE release_tracks SET
-                revision = ?, name = ?, tag_prefix = ?, version_scheme = ?,
-                branch = ?, workflow = ?, updated_at_ms = ?
+                revision = ?, name = ?, is_default = ?, tag_prefix = ?,
+                version_scheme = ?, branch = ?, workflow = ?, cadence = ?,
+                cut = ?, promotes_from = ?, updated_at_ms = ?
             WHERE project_id = ? AND id = ?
             ",
         )
         .bind(track.revision.as_str())
         .bind(&track.name)
+        .bind(track.is_default)
         .bind(&track.tag_prefix)
         .bind(track.version_scheme.to_string())
         .bind(&track.branch)
         .bind(&track.workflow)
+        .bind(&track.cadence)
+        .bind(track.cut.to_string())
+        .bind(track.promotes_from.as_ref().map(ReleaseTrackId::as_str))
         .bind(track.updated_at.timestamp_millis())
         .bind(project.as_str())
         .bind(id.as_str())
@@ -228,6 +387,8 @@ impl ReleaseStore {
             target_date: new.target_date,
             cut: None,
             cancelled_at: None,
+            refusal: None,
+            settled_at: None,
             created_by,
             created_at: now,
             updated_at: now,
@@ -276,6 +437,10 @@ impl ReleaseStore {
             let track = track_in(&mut transaction, project, &record.track_id).await?;
             record.version = track.parse_version(&replace.version)?.to_string();
             record.cut = None;
+            record.refusal = None;
+        }
+        if replace.target_date != record.target_date {
+            record.refusal = None;
         }
         record.name = normalize_name(replace.name)?;
         record.target_date = replace.target_date;
@@ -303,6 +468,7 @@ impl ReleaseStore {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let mut record = release_in(&mut transaction, project, id, expected).await?;
         record.cut = Some(cut);
+        record.refusal = None;
         record.updated_at = now.trunc_subsecs(3);
         write_release(&mut transaction, &mut record).await?;
         transaction.commit().await?;
@@ -323,6 +489,244 @@ impl ReleaseStore {
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;
+        Ok(())
+    }
+
+    // -- Cutting on a date --------------------------------------------------
+
+    /// The releases of every project that have a date up to `today` and were
+    /// neither cut nor cancelled.
+    pub async fn dated_until(
+        &self,
+        today: NaiveDate,
+    ) -> Result<Vec<ReleaseRecord>, ReleaseStoreError> {
+        let rows = sqlx::query(select_releases_sql!(
+            "WHERE target_date IS NOT NULL AND target_date <= ? AND run_id IS NULL
+               AND cancelled_at_ms IS NULL AND settled_at_ms IS NULL
+             ORDER BY target_date, created_at_ms, id"
+        ))
+        .bind(today.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(release_from_row).collect()
+    }
+
+    /// Record why the server did not cut a release that is due. It leaves the
+    /// revision alone, since it is nothing a person can edit.
+    pub async fn record_refusal(
+        &self,
+        id: &ReleaseId,
+        refusal: &CutRefusal,
+    ) -> Result<(), ReleaseStoreError> {
+        sqlx::query(
+            "UPDATE releases SET cut_refused_at_ms = ?, cut_refusal_code = ?, cut_refusal = ?
+             WHERE id = ? AND run_id IS NULL",
+        )
+        .bind(refusal.at.timestamp_millis())
+        .bind(&refusal.code)
+        .bind(&refusal.detail)
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The releases of every project that were cut and not settled.
+    pub async fn unsettled_cuts(&self) -> Result<Vec<ReleaseRecord>, ReleaseStoreError> {
+        let rows = sqlx::query(select_releases_sql!(
+            "WHERE run_id IS NOT NULL AND cancelled_at_ms IS NULL AND settled_at_ms IS NULL
+             ORDER BY created_at_ms, id"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(release_from_row).collect()
+    }
+
+    /// Record that what follows from the release's publication is done.
+    pub async fn settle(
+        &self,
+        id: &ReleaseId,
+        now: DateTime<Utc>,
+    ) -> Result<(), ReleaseStoreError> {
+        sqlx::query("UPDATE releases SET settled_at_ms = ? WHERE id = ? AND settled_at_ms IS NULL")
+            .bind(now.timestamp_millis())
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // -- Runs of planned items ----------------------------------------------
+
+    /// The runs linked to each item of `provider`, by the item's key.
+    pub async fn run_links(
+        &self,
+        project: &ProjectId,
+        provider: &str,
+    ) -> Result<HashMap<PlannedItemKey, Vec<StoredRunLink>>, ReleaseStoreError> {
+        const RESOURCE: &str = "planned item run";
+        let rows = sqlx::query(
+            "SELECT item_key, run_id, link FROM planned_item_runs
+             WHERE project_id = ? AND provider = ? ORDER BY created_at_ms, run_id",
+        )
+        .bind(project.as_str())
+        .bind(provider)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut links = HashMap::<PlannedItemKey, Vec<StoredRunLink>>::new();
+        for row in &rows {
+            let key: String = row.try_get("item_key")?;
+            let run_id: String = row.try_get("run_id")?;
+            let link = StoredRunLink {
+                run_id: parsed(&run_id, RESOURCE, &key, "run_id")?,
+                link:   parsed(&row.try_get::<String, _>("link")?, RESOURCE, &key, "link")?,
+            };
+            links
+                .entry(parsed(&key, RESOURCE, &key, "item_key")?)
+                .or_default()
+                .push(link);
+        }
+        Ok(links)
+    }
+
+    /// Record how a run and an item belong together. A run that was started
+    /// from the item stays so when it is attached to it.
+    pub async fn link_run(
+        &self,
+        project: &ProjectId,
+        provider: &str,
+        key: &PlannedItemKey,
+        run_id: &RunId,
+        link: RunLink,
+        now: DateTime<Utc>,
+    ) -> Result<(), ReleaseStoreError> {
+        sqlx::query(
+            r"
+            INSERT INTO planned_item_runs (
+                project_id, provider, item_key, run_id, link, created_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id, provider, item_key, run_id) DO UPDATE SET
+                link = excluded.link
+            WHERE NOT (planned_item_runs.link = 'started' AND excluded.link = 'attached')
+            ",
+        )
+        .bind(project.as_str())
+        .bind(provider)
+        .bind(key.as_str())
+        .bind(run_id.to_string())
+        .bind(link.to_string())
+        .bind(now.timestamp_millis())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Forget what is recorded about an item that was deleted.
+    pub async fn forget_item(
+        &self,
+        project: &ProjectId,
+        provider: &str,
+        key: &PlannedItemKey,
+    ) -> Result<(), ReleaseStoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for sql in [
+            "DELETE FROM planned_item_runs WHERE project_id = ? AND provider = ? AND item_key = ?",
+            "DELETE FROM release_carry_overs
+             WHERE release_id IN (SELECT id FROM releases WHERE project_id = ?)
+               AND provider = ? AND item_key = ?",
+        ] {
+            sqlx::query(sql)
+                .bind(project.as_str())
+                .bind(provider)
+                .bind(key.as_str())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    // -- Carry-over ---------------------------------------------------------
+
+    /// What was chosen for, or done with, the items `release` does not have.
+    pub async fn carry_overs(
+        &self,
+        release: &ReleaseId,
+        provider: &str,
+    ) -> Result<Vec<StoredCarryOver>, ReleaseStoreError> {
+        const RESOURCE: &str = "carry-over";
+        let rows = sqlx::query(
+            "SELECT item_key, to_release_id, chosen, moved_at_ms FROM release_carry_overs
+             WHERE release_id = ? AND provider = ? ORDER BY item_key",
+        )
+        .bind(release.as_str())
+        .bind(provider)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let key: String = row.try_get("item_key")?;
+                Ok(StoredCarryOver {
+                    to:       row
+                        .try_get::<Option<String>, _>("to_release_id")?
+                        .map(|id| parsed(&id, RESOURCE, &key, "to_release_id"))
+                        .transpose()?,
+                    chosen:   row.try_get("chosen")?,
+                    moved_at: row
+                        .try_get::<Option<i64>, _>("moved_at_ms")?
+                        .map(|millis| time_from_millis(millis, RESOURCE, &key, "moved_at_ms"))
+                        .transpose()?,
+                    key:      parsed(&key, RESOURCE, &key, "item_key")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Record where an item goes, or where it went once `moved_at` is set.
+    pub async fn put_carry_over(
+        &self,
+        release: &ReleaseId,
+        provider: &str,
+        carry: &StoredCarryOver,
+    ) -> Result<(), ReleaseStoreError> {
+        sqlx::query(
+            r"
+            INSERT INTO release_carry_overs (
+                release_id, provider, item_key, to_release_id, chosen, moved_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(release_id, provider, item_key) DO UPDATE SET
+                to_release_id = excluded.to_release_id,
+                chosen = excluded.chosen,
+                moved_at_ms = excluded.moved_at_ms
+            ",
+        )
+        .bind(release.as_str())
+        .bind(provider)
+        .bind(carry.key.as_str())
+        .bind(carry.to.as_ref().map(ReleaseId::as_str))
+        .bind(carry.chosen)
+        .bind(carry.moved_at.map(|at| at.timestamp_millis()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Take back a choice, so that the item goes to the next release again.
+    pub async fn clear_carry_over(
+        &self,
+        release: &ReleaseId,
+        provider: &str,
+        key: &PlannedItemKey,
+    ) -> Result<(), ReleaseStoreError> {
+        sqlx::query(
+            "DELETE FROM release_carry_overs
+             WHERE release_id = ? AND provider = ? AND item_key = ? AND moved_at_ms IS NULL",
+        )
+        .bind(release.as_str())
+        .bind(provider)
+        .bind(key.as_str())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -419,6 +823,51 @@ async fn track_in(
     }
 }
 
+/// Refuse a track promoted from one that is not there.
+async fn require_promotes_from(
+    transaction: &mut Transaction<'_, Sqlite>,
+    track: &ReleaseTrack,
+) -> Result<(), ReleaseStoreError> {
+    let Some(from) = &track.promotes_from else {
+        return Ok(());
+    };
+    match track_in(transaction, &track.project_id, from).await {
+        Err(ReleaseStoreError::TrackNotFound { id }) => {
+            Err(ReleaseValidationError::InvalidPromotesFrom { track: id }.into())
+        }
+        found => found.map(|_| ()),
+    }
+}
+
+/// Make the default track one that is not, before another takes its place.
+async fn demote_default(
+    transaction: &mut Transaction<'_, Sqlite>,
+    project: &ProjectId,
+    now: DateTime<Utc>,
+) -> Result<(), ReleaseStoreError> {
+    let row = sqlx::query(select_tracks_sql!(
+        "WHERE project_id = ? AND is_default = 1"
+    ))
+    .bind(project.as_str())
+    .fetch_optional(&mut **transaction)
+    .await?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let track = track_from_row(&row)?.demoted(now)?;
+    sqlx::query(
+        "UPDATE release_tracks SET is_default = 0, revision = ?, updated_at_ms = ?
+         WHERE project_id = ? AND id = ?",
+    )
+    .bind(track.revision.as_str())
+    .bind(now.timestamp_millis())
+    .bind(project.as_str())
+    .bind(track.id.as_str())
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
 /// The release at the revision the caller saw.
 async fn release_in(
     transaction: &mut Transaction<'_, Sqlite>,
@@ -452,11 +901,13 @@ async fn write_release(
 ) -> Result<(), ReleaseStoreError> {
     record.revision = record.content_revision()?;
     let cut = record.cut.as_ref();
+    let refusal = record.refusal.as_ref();
     sqlx::query(
         r"
         UPDATE releases SET
             revision = ?, name = ?, version = ?, target_date = ?, tag_name = ?,
             base_tag = ?, head_sha = ?, run_id = ?, cancelled_at_ms = ?,
+            cut_refused_at_ms = ?, cut_refusal_code = ?, cut_refusal = ?,
             updated_at_ms = ?
         WHERE id = ?
         ",
@@ -470,6 +921,9 @@ async fn write_release(
     .bind(cut.map(|cut| &cut.head_sha))
     .bind(cut.map(|cut| cut.run_id.to_string()))
     .bind(record.cancelled_at.map(|at| at.timestamp_millis()))
+    .bind(refusal.map(|refusal| refusal.at.timestamp_millis()))
+    .bind(refusal.map(|refusal| &refusal.code))
+    .bind(refusal.map(|refusal| &refusal.detail))
     .bind(record.updated_at.timestamp_millis())
     .bind(record.id.as_str())
     .execute(&mut **transaction)
@@ -586,6 +1040,12 @@ fn track_from_row(row: &SqliteRow) -> Result<ReleaseTrack, ReleaseStoreError> {
         )?,
         branch: row.try_get("branch")?,
         workflow: row.try_get("workflow")?,
+        cadence: row.try_get("cadence")?,
+        cut: parsed(&row.try_get::<String, _>("cut")?, RESOURCE, &id, "cut")?,
+        promotes_from: row
+            .try_get::<Option<String>, _>("promotes_from")?
+            .map(|from| parsed(&from, RESOURCE, &id, "promotes_from"))
+            .transpose()?,
         created_at: time_from_millis(
             row.try_get("created_at_ms")?,
             RESOURCE,
@@ -615,7 +1075,24 @@ fn release_from_row(row: &SqliteRow) -> Result<ReleaseRecord, ReleaseStoreError>
             head_sha: row.try_get("head_sha")?,
         }),
     };
+    let refusal = match row.try_get::<Option<i64>, _>("cut_refused_at_ms")? {
+        None => None,
+        Some(millis) => Some(CutRefusal {
+            code:   row
+                .try_get::<Option<String>, _>("cut_refusal_code")?
+                .unwrap_or_default(),
+            detail: row
+                .try_get::<Option<String>, _>("cut_refusal")?
+                .unwrap_or_default(),
+            at:     time_from_millis(millis, RESOURCE, &id, "cut_refused_at_ms")?,
+        }),
+    };
     Ok(ReleaseRecord {
+        refusal,
+        settled_at: row
+            .try_get::<Option<i64>, _>("settled_at_ms")?
+            .map(|millis| time_from_millis(millis, RESOURCE, &id, "settled_at_ms"))
+            .transpose()?,
         revision: revision_from_row(row, RESOURCE, &id)?,
         project_id: project_id_from_row(row, RESOURCE, &id)?,
         track_id: parsed(

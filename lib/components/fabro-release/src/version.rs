@@ -97,6 +97,27 @@ impl ReleaseVersion {
         }
     }
 
+    /// Whether both have the same numbers before the suffix.
+    #[must_use]
+    pub fn same_base(&self, other: &Self) -> bool {
+        self.numbers == other.numbers
+    }
+
+    /// The first prerelease of `base` that comes after every one in `used`.
+    pub(crate) fn prerelease_of<'a>(
+        base: &Self,
+        suffix: Option<&str>,
+        used: impl IntoIterator<Item = &'a Self>,
+    ) -> Self {
+        let last = used
+            .into_iter()
+            .filter(|version| version.same_base(base))
+            .filter_map(|version| version.count)
+            .max()
+            .unwrap_or_default();
+        Self::from_numbers(base.numbers.clone(), suffix, last.saturating_add(1))
+    }
+
     /// The version to suggest after `last`, the newest one the track has:
     ///
     /// - on a track with a suffix, the same base version and the next number;
@@ -285,6 +306,19 @@ mod tests {
             ),
             ["1.4.0-beta.9", "1.4.0-beta.10", "1.5.0-beta.1"]
         );
+    }
+
+    #[test]
+    fn a_prerelease_is_the_next_one_of_its_base_version() {
+        let base = parse("1.5.0", SEMVER, None).unwrap();
+        let used = ["1.4.0-beta.9", "1.5.0-beta.1", "1.5.0-beta.3"]
+            .map(|text| parse(text, SEMVER, Some("beta")).unwrap());
+        let next = |used: &[ReleaseVersion]| {
+            ReleaseVersion::prerelease_of(&base, Some("beta"), used).to_string()
+        };
+        assert_eq!(next(&used), "1.5.0-beta.4");
+        assert_eq!(next(&used[..1]), "1.5.0-beta.1");
+        assert!(used[1].same_base(&base) && !used[0].same_base(&base));
     }
 
     #[test]

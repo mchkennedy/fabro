@@ -6,7 +6,7 @@ use fabro_types::{InterviewQuestionRecord, Principal, RunId, RunStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ReleaseChangeList, ReleaseId, ReleaseRevision, ReleaseStatus, ReleaseStoreError,
+    ReleaseChangeList, ReleaseId, ReleasePlan, ReleaseRevision, ReleaseStatus, ReleaseStoreError,
     ReleaseTrackId, ReleaseValidationError,
 };
 
@@ -25,6 +25,10 @@ pub struct ReleaseRecord {
     /// Set when the release was cut.
     pub cut:          Option<ReleaseCut>,
     pub cancelled_at: Option<DateTime<Utc>>,
+    /// Why the server did not cut it on its date, the last time it tried.
+    pub refusal:      Option<CutRefusal>,
+    /// When the server did what follows from its publication.
+    pub settled_at:   Option<DateTime<Utc>>,
     pub created_by:   Principal,
     pub created_at:   DateTime<Utc>,
     pub updated_at:   DateTime<Utc>,
@@ -37,6 +41,14 @@ pub struct ReleaseCut {
     pub tag_name: String,
     pub base_tag: Option<String>,
     pub head_sha: String,
+}
+
+/// A cut the server tried on a release's date and was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutRefusal {
+    pub code:   String,
+    pub detail: String,
+    pub at:     DateTime<Utc>,
 }
 
 /// The fields hashed into the revision: what a person can change, and the
@@ -135,10 +147,35 @@ pub struct Release {
     pub publication:  Option<ReleasePublication>,
     pub change_count: Option<u32>,
     pub changes:      Option<ReleaseChangeList>,
+    /// When it is due; `None` without a date, and once it was cut.
+    pub schedule:     Option<ReleaseSchedule>,
+    /// The items planned into it. `None` in a list.
+    pub plan:         Option<ReleasePlan>,
     pub cancelled_at: Option<DateTime<Utc>>,
     pub created_by:   Option<Principal>,
     pub created_at:   Option<DateTime<Utc>>,
     pub updated_at:   Option<DateTime<Utc>>,
+}
+
+/// When a planned release is cut, and by whom.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseSchedule {
+    pub due_at:    DateTime<Utc>,
+    pub due:       bool,
+    /// Whether the server cuts it when it is due. Otherwise it asks.
+    pub automatic: bool,
+    pub refusal:   Option<ReleaseCutRefusal>,
+}
+
+/// Why the server could not cut a due release, and when it tries again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseCutRefusal {
+    pub code:     String,
+    pub detail:   String,
+    pub at:       DateTime<Utc>,
+    pub retry_at: DateTime<Utc>,
 }
 
 /// The run that cuts a release.
