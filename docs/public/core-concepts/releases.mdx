@@ -48,12 +48,34 @@ it is cut. You can edit it, cancel it, restore it after cancelling, or delete it
 2. Fabro pins the newest commit of the default branch and starts the `release` workflow on it. The release's page opens and follows the run.
 3. The workflow runs your checks on that commit, then writes the release notes and a risk brief.
 4. The release changes to **Waiting for approval**. Its page shows the draft notes, the risk brief and the changes, with the question at the bottom.
-5. Approve it to create the tag and the GitHub Release, hold it, or type what to change in the notes to get a new draft.
+5. Approve it to create the tag and the GitHub Release, or [the pull request](#releases-with-a-pull-request) that leads to them. Or hold it, or type what to change in the notes to get a new draft.
 
 A release that waits for approval is also in **Needs a response** on the
 project's overview. So is one that is due and that Fabro could not cut, with the
 reason. Fabro tries it again every hour until it works, or until you cut it or
 change its date.
+
+## Releases with a pull request
+
+A project can also [keep its changelog or its version in the
+repository](/getting-started/project-init#keep-the-changelog-in-the-repository).
+Approving a release then opens a pull request with them, and the release changes
+to **Approved**. Its page links to the pull request.
+
+Merge the pull request with a merge commit. Fabro then creates the tag, on the
+commit that was approved, and the GitHub Release. With GitHub webhooks that takes
+under a minute; without them, up to about six.
+
+| What happens to the pull request | What happens to the release |
+|---|---|
+| Merged with a merge commit | It is published, also when other work merged first. |
+| Squashed or rebased | It is published if nothing else merged since it was cut. Otherwise it fails: no commit has exactly the files that were approved. |
+| Closed | It fails, and nothing is published. Reopen and merge the pull request, or cut the release again. |
+| Commits were added | It is not published. Its page says so before you merge. |
+
+Cancelling an approved release keeps a later merge from publishing it. While a
+release waits for its merge, Fabro does not cut the next one of the same track on
+its date.
 
 ## Statuses
 
@@ -62,7 +84,8 @@ change its date.
 | Planned | Not cut yet. |
 | In progress | Its run is going. The page shows the current stage. |
 | Waiting for approval | The draft is ready to be read and answered. |
-| Failed | The run ended without creating the tag. The page shows why. |
+| Approved | Its pull request has to merge, or has merged and is being published. The page shows which, and anything in the way. |
+| Failed | The run ended without creating the tag, or its pull request was closed or merged without the approved files. The page shows why. |
 | Published | The tag is on GitHub. |
 | Cancelled | Cancelled in Fabro. Restore it to cut it. |
 
@@ -86,7 +109,8 @@ When a cut is refused, the message says what to do:
 | The server is not connected to GitHub | Connect it under **Settings → Integrations**. |
 
 If the tag was created but the GitHub Release was not, the release counts as
-published. Open its run and retry it to publish the rest.
+published. Open its run and retry it to publish the rest. For a release with a
+pull request, Fabro does that by itself.
 
 ## Release settings
 

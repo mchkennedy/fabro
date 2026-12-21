@@ -159,7 +159,7 @@ The `release` workflow releases the commit the run starts from:
 4. A person approves, holds, or types what to change in the entry.
 5. It creates an annotated tag at that commit and a GitHub Release with the entry as its text.
 
-It never commits to a branch, moves one, or moves a published tag. If the checks pass only after a file changes, the run stops and nothing is published.
+Unless you keep the changelog or the version in the repository, it commits nothing. It never moves a published tag. If the checks pass only after a file changes, the run stops and nothing is published.
 
 | Input | When it is empty |
 |---|---|
@@ -169,13 +169,42 @@ It never commits to a branch, moves one, or moves a published tag. If the checks
 | `head_sha` | The commit the run starts from. Give the full SHA to release another one |
 | `track` | The version's suffix, such as `beta`, or `production` |
 | `prerelease` | `true` when the version has a suffix |
+| `branch` | The repository's default branch. Only a release pull request uses it |
 | `planned_items` | Nothing was planned. Otherwise a JSON array of `{title, slug, url, pull_requests}`, which the inventory compares with what is in the release. Fabro fills it in when you cut a release from the project's page |
 
 To change how entries read, edit `prompts/changelog.md` and `changelog-template.md` in `.fabro/workflows/release/`.
 
+### Keep the changelog in the repository
+
+Init asks whether the changelog is also kept in the repository, and where. Without a terminal, use `--changelog`:
+
+```bash
+fabro repo init --pack sdlc --changelog CHANGELOG.md
+fabro repo init --pack sdlc --changelog 'docs/changelog/{version}.md'
+```
+
+The first adds each entry to the top of one file. The second writes a file for each release, because the path has a placeholder: `{version}` or `{date}`. The answer is kept under `[run.inputs]` in `.fabro/workflows/release/workflow.toml`, where you can change it later:
+
+| Setting | What it does |
+|---|---|
+| `changelog_path` | The file the entry is also written to. Empty keeps it in the GitHub Release alone |
+| `changelog_mode` | `prepend` or `file_per_release` |
+| `bump_command` | A shell command that writes the version into your files, such as `npm version --no-git-tag-version "$VERSION"`. It gets `$VERSION` and `$TAG`, and must not commit. Empty by default |
+
+When you set these by hand, also set `pull_requests = "write"` under `[run.integrations.github.permissions]` in the same file.
+
+With either one set, approving a release opens a pull request instead of publishing. It has one commit on top of the commit that passed the checks, with the changelog and the version and nothing else. The tag and the GitHub Release follow its merge:
+
+- **Cut from the project's page:** the Fabro server publishes it after the merge.
+- **Started with `fabro run release`:** run the same command again after the merge. It publishes without asking.
+
+<Warning>
+Merge a release pull request with a merge commit. A squash or a rebase makes a new commit, and Fabro tags that one only when it has exactly the files that were approved, which is when nothing else has merged since. Otherwise nothing is published, and you cut the release again.
+</Warning>
+
 The gate can wait for days, but stopping or upgrading the Fabro server meanwhile fails the run. If that happens, or publishing fails halfway, run the workflow again with the same version, and with `head_sha` set to the same commit. It adds only what is missing.
 
-The run needs a Docker or Daytona environment with `git` and `python3`, which the default image has, and a [GitHub connection](/integrations/github) that may write contents. `workflow.toml` asks for that permission.
+The run needs a Docker or Daytona environment with `git` and `python3`, which the default image has, and a [GitHub connection](/integrations/github) that may write contents. A release pull request also needs write access to pull requests. `workflow.toml` asks for these permissions.
 
 <Warning>
 `--auto-approve` picks the first option, which publishes the release without asking.
@@ -189,6 +218,7 @@ The run needs a Docker or Daytona environment with `git` and `python3`, which th
 | `--stack <stack>` | Use a stack's usual commands instead of detecting them |
 | `--gates <gates>` | Human review gates, as above |
 | `--pull-requests <mode>` | How a workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
+| `--changelog <path>` | Also keep the changelog in the repository, as [above](#keep-the-changelog-in-the-repository). Implies `--pack sdlc` |
 | `-y`, `--yes` | Accept detected settings without asking |
 | `--dry-run` | Show what would be written |
 | `--force` | Overwrite existing files |
