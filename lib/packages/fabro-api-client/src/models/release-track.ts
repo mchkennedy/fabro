@@ -55,9 +55,13 @@ export interface ReleaseTrack {
     'cadence': string | null;
     'cut': TrackCut;
     /**
-     * The track whose releases are tried before this one\'s. It is for people to read: nothing enforces the order.
+     * The track whose published releases are this one\'s candidates. A release of this track is cut by promoting one of them.
      */
     'promotes_from': string | null;
+    /**
+     * The GitHub environment the track deploys to. A release of the track is `deployed` while it is what runs there.
+     */
+    'deploy_target': string | null;
     'created_at': string;
     'updated_at': string;
 }

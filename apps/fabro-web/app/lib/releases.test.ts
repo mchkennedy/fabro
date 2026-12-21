@@ -7,6 +7,7 @@ import {
   describeReleaseError,
   formatReleaseDate,
   headlineRelease,
+  isReleaseOpen,
   isOverdue,
   releaseCacheMatcher,
   releasePath,
@@ -100,6 +101,11 @@ describe("releases", () => {
     expect(headlineRelease([automatic, running])).toBe(running);
     expect(headlineRelease([planned, published])).toBe(planned);
     expect(headlineRelease([cancelled, published])).toBe(published);
+
+    const deployed = makeRelease({ version: "1.4.1", status: "deployed" });
+    expect(headlineRelease([planned, deployed, published])).toBe(planned);
+    expect(headlineRelease([cancelled, deployed, published])).toBe(deployed);
+    expect(isReleaseOpen(deployed)).toBe(false);
     expect(headlineRelease([cancelled])).toBeUndefined();
   });
 

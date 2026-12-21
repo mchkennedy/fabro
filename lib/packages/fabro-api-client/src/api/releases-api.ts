@@ -40,7 +40,11 @@ import type { PlannedItem } from '../models';
 // @ts-ignore
 import type { PlannedItemListResponse } from '../models';
 // @ts-ignore
+import type { PromoteReleaseRequest } from '../models';
+// @ts-ignore
 import type { Release } from '../models';
+// @ts-ignore
+import type { ReleaseDeployments } from '../models';
 // @ts-ignore
 import type { ReleaseTrack } from '../models';
 // @ts-ignore
@@ -49,6 +53,8 @@ import type { ReleaseTrackListResponse } from '../models';
 import type { ReplaceReleaseRequest } from '../models';
 // @ts-ignore
 import type { ReplaceReleaseTrackRequest } from '../models';
+// @ts-ignore
+import type { RollbackReleaseRequest } from '../models';
 // @ts-ignore
 import type { SetReleaseCarryOverRequest } from '../models';
 // @ts-ignore
@@ -293,7 +299,7 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
+         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  On a track with `promotes_from` a release is cut from a published release of that other track, with `promote`. A cut of one is refused with `409` (`promotion_required`), unless `from_branch` says to pin the branch\'s head all the same. A release that was promoted and whose run failed is cut again from the same candidate. When the server cuts such a release on its date it takes the newest candidate with the release\'s version, and is refused without one (`candidate_not_found`).  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
          * @summary Cut release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -632,6 +638,55 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
+         * Every deployment of a release that GitHub knows, newest first, the failed ones included. `deployments` of the release has the last one to each target.  Fabro does not deploy. It reads the newest 100 deployments of the repository and of each track\'s deploy target, at most once a minute and again when GitHub reports a deployment.
+         * @summary List release deployments
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {boolean} [refresh] Read the tags and the branch from GitHub again instead of using what was read in the last minute.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listReleaseDeployments: async (id: string, release: string, refresh?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('listReleaseDeployments', 'id', id)
+            // verify required parameter 'release' is not null or undefined
+            assertParamExists('listReleaseDeployments', 'release', release)
+            const localVarPath = `/api/v1/projects/{id}/releases/{release}/deployments`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"release"}}`, encodeURIComponent(String(release)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (refresh !== undefined) {
+                localVarQueryParameter['refresh'] = refresh;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * The project\'s release tracks, the default one first. A track is a line of releases with its own tags. Every project has one, `production`, created the first time its releases are read.
          * @summary List release tracks
          * @param {string} id Unique project identifier.
@@ -725,6 +780,53 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Cuts a release on another track at the commit of this published one. The track is one whose `promotes_from` is this release\'s track. The new release has the base version of this one: `1.4.0-beta.2` is promoted to `1.4.0`, or on a track with a suffix to the next prerelease of it. A release planned with that version is the one that is cut; otherwise one is added.  Nothing of this release\'s run is reused. The release run verifies the commit in full, writes the entry for everything since the last release of that track, and asks for approval again. The response is the new release, with `promoted_from` set.  Refused with `409` when this release is not published (`release_not_published`), the version is out already (`tag_exists`), its release is cancelled (`release_cancelled`) or being cut (`release_run_active`); with `404` when the repository has no release workflow (`workflow_not_found`); and with `422` when no track promotes from this one (`release_not_promotable`), several do and `track` is not given (`release_track_required`), or the base version does not fit the track (`invalid_version`).
+         * @summary Promote release
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {PromoteReleaseRequest} [promoteReleaseRequest]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        promoteRelease: async (id: string, release: string, promoteReleaseRequest?: PromoteReleaseRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('promoteRelease', 'id', id)
+            // verify required parameter 'release' is not null or undefined
+            assertParamExists('promoteRelease', 'release', release)
+            const localVarPath = `/api/v1/projects/{id}/releases/{release}/promote`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"release"}}`, encodeURIComponent(String(release)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(promoteReleaseRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -974,6 +1076,53 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
+         * Starts the repository\'s `rollback` workflow for a published release. The run says what changed since the release to go back to and which of it are migrations, asks a person, and then runs the project\'s rollback command or, without one, opens a pull request that reverts the changes. Follow it in `rollbacks` of the response.  The release to go back to is an earlier one of the same track. Without `to` it is what ran on the track\'s deploy target before this one, when that is known, and otherwise the release before this one.  A rollback moves an earlier release forward: it makes no version and no tag. Once GitHub says that the earlier release is deployed, that one is `deployed` and this one is `published` again.  Refused with `409` when this release is not published (`release_not_published`) or a rollback on its track is under way (`rollback_active`); with `404` when the repository has no `rollback` workflow (`workflow_not_found`); and with `422` when there is no earlier release (`rollback_target_not_found`) or `to` is not an earlier published release of the track (`invalid_rollback_target`).
+         * @summary Roll release back
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {RollbackReleaseRequest} [rollbackReleaseRequest]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        rollbackRelease: async (id: string, release: string, rollbackReleaseRequest?: RollbackReleaseRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('rollbackRelease', 'id', id)
+            // verify required parameter 'release' is not null or undefined
+            assertParamExists('rollbackRelease', 'release', release)
+            const localVarPath = `/api/v1/projects/{id}/releases/{release}/rollback`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"release"}}`, encodeURIComponent(String(release)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(rollbackReleaseRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Chooses where an item planned into this release goes when the release is published without it: another release that is not out, or null for unscheduled. Without a choice it goes to the next planned release of the track, or becomes unscheduled when there is none. The choice counts only if the item is still missing then.  Refused with `409` once the release is published (`release_published`) and when the other release is out or cancelled (`release_closed`), and with `422` when the planning provider cannot move an item (`planning_unsupported`).
          * @summary Choose where a missing item goes
          * @param {string} id Unique project identifier.
@@ -1157,7 +1306,7 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
+         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  On a track with `promotes_from` a release is cut from a published release of that other track, with `promote`. A cut of one is refused with `409` (`promotion_required`), unless `from_branch` says to pin the branch\'s head all the same. A release that was promoted and whose run failed is cut again from the same candidate. When the server cuts such a release on its date it takes the newest candidate with the release\'s version, and is refused without one (`candidate_not_found`).  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
          * @summary Cut release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -1261,6 +1410,21 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Every deployment of a release that GitHub knows, newest first, the failed ones included. `deployments` of the release has the last one to each target.  Fabro does not deploy. It reads the newest 100 deployments of the repository and of each track\'s deploy target, at most once a minute and again when GitHub reports a deployment.
+         * @summary List release deployments
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {boolean} [refresh] Read the tags and the branch from GitHub again instead of using what was read in the last minute.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listReleaseDeployments(id: string, release: string, refresh?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ReleaseDeployments>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listReleaseDeployments(id, release, refresh, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.listReleaseDeployments']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The project\'s release tracks, the default one first. A track is a line of releases with its own tags. Every project has one, `production`, created the first time its releases are read.
          * @summary List release tracks
          * @param {string} id Unique project identifier.
@@ -1288,6 +1452,21 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.listReleases(id, track, refresh, pageLimit, pageOffset, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ReleasesApi.listReleases']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Cuts a release on another track at the commit of this published one. The track is one whose `promotes_from` is this release\'s track. The new release has the base version of this one: `1.4.0-beta.2` is promoted to `1.4.0`, or on a track with a suffix to the next prerelease of it. A release planned with that version is the one that is cut; otherwise one is added.  Nothing of this release\'s run is reused. The release run verifies the commit in full, writes the entry for everything since the last release of that track, and asks for approval again. The response is the new release, with `promoted_from` set.  Refused with `409` when this release is not published (`release_not_published`), the version is out already (`tag_exists`), its release is cancelled (`release_cancelled`) or being cut (`release_run_active`); with `404` when the repository has no release workflow (`workflow_not_found`); and with `422` when no track promotes from this one (`release_not_promotable`), several do and `track` is not given (`release_track_required`), or the base version does not fit the track (`invalid_version`).
+         * @summary Promote release
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {PromoteReleaseRequest} [promoteReleaseRequest]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async promoteRelease(id: string, release: string, promoteReleaseRequest?: PromoteReleaseRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Release>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.promoteRelease(id, release, promoteReleaseRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.promoteRelease']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -1362,6 +1541,21 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.retrieveReleaseTrack(id, track, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ReleasesApi.retrieveReleaseTrack']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Starts the repository\'s `rollback` workflow for a published release. The run says what changed since the release to go back to and which of it are migrations, asks a person, and then runs the project\'s rollback command or, without one, opens a pull request that reverts the changes. Follow it in `rollbacks` of the response.  The release to go back to is an earlier one of the same track. Without `to` it is what ran on the track\'s deploy target before this one, when that is known, and otherwise the release before this one.  A rollback moves an earlier release forward: it makes no version and no tag. Once GitHub says that the earlier release is deployed, that one is `deployed` and this one is `published` again.  Refused with `409` when this release is not published (`release_not_published`) or a rollback on its track is under way (`rollback_active`); with `404` when the repository has no `rollback` workflow (`workflow_not_found`); and with `422` when there is no earlier release (`rollback_target_not_found`) or `to` is not an earlier published release of the track (`invalid_rollback_target`).
+         * @summary Roll release back
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {RollbackReleaseRequest} [rollbackReleaseRequest]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async rollbackRelease(id: string, release: string, rollbackReleaseRequest?: RollbackReleaseRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Release>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.rollbackRelease(id, release, rollbackReleaseRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ReleasesApi.rollbackRelease']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -1462,7 +1656,7 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.createReleaseTrack(id, createReleaseTrackRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
+         * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  On a track with `promotes_from` a release is cut from a published release of that other track, with `promote`. A cut of one is refused with `409` (`promotion_required`), unless `from_branch` says to pin the branch\'s head all the same. A release that was promoted and whose run failed is cut again from the same candidate. When the server cuts such a release on its date it takes the newest candidate with the release\'s version, and is refused without one (`candidate_not_found`).  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
          * @summary Cut release
          * @param {string} id Unique project identifier.
          * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -1545,6 +1739,18 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.listPlannedItems(id, release, unscheduled, options).then((request) => request(axios, basePath));
         },
         /**
+         * Every deployment of a release that GitHub knows, newest first, the failed ones included. `deployments` of the release has the last one to each target.  Fabro does not deploy. It reads the newest 100 deployments of the repository and of each track\'s deploy target, at most once a minute and again when GitHub reports a deployment.
+         * @summary List release deployments
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {boolean} [refresh] Read the tags and the branch from GitHub again instead of using what was read in the last minute.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listReleaseDeployments(id: string, release: string, refresh?: boolean, options?: RawAxiosRequestConfig): AxiosPromise<ReleaseDeployments> {
+            return localVarFp.listReleaseDeployments(id, release, refresh, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The project\'s release tracks, the default one first. A track is a line of releases with its own tags. Every project has one, `production`, created the first time its releases are read.
          * @summary List release tracks
          * @param {string} id Unique project identifier.
@@ -1567,6 +1773,18 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
          */
         listReleases(id: string, track?: string, refresh?: boolean, pageLimit?: number, pageOffset?: number, options?: RawAxiosRequestConfig): AxiosPromise<PaginatedReleaseList> {
             return localVarFp.listReleases(id, track, refresh, pageLimit, pageOffset, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Cuts a release on another track at the commit of this published one. The track is one whose `promotes_from` is this release\'s track. The new release has the base version of this one: `1.4.0-beta.2` is promoted to `1.4.0`, or on a track with a suffix to the next prerelease of it. A release planned with that version is the one that is cut; otherwise one is added.  Nothing of this release\'s run is reused. The release run verifies the commit in full, writes the entry for everything since the last release of that track, and asks for approval again. The response is the new release, with `promoted_from` set.  Refused with `409` when this release is not published (`release_not_published`), the version is out already (`tag_exists`), its release is cancelled (`release_cancelled`) or being cut (`release_run_active`); with `404` when the repository has no release workflow (`workflow_not_found`); and with `422` when no track promotes from this one (`release_not_promotable`), several do and `track` is not given (`release_track_required`), or the base version does not fit the track (`invalid_version`).
+         * @summary Promote release
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {PromoteReleaseRequest} [promoteReleaseRequest]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        promoteRelease(id: string, release: string, promoteReleaseRequest?: PromoteReleaseRequest, options?: RawAxiosRequestConfig): AxiosPromise<Release> {
+            return localVarFp.promoteRelease(id, release, promoteReleaseRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Replaces a release\'s name, version and target date, and cancels or restores it, when `If-Match` matches its revision. Refused with `409` when the version changes or the release is cancelled while its run is active (`release_run_active`), and when either happens to a published release (`release_published`). A new version is a new plan: a release whose run failed is planned again, without that run.
@@ -1626,6 +1844,18 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
          */
         retrieveReleaseTrack(id: string, track: string, options?: RawAxiosRequestConfig): AxiosPromise<ReleaseTrack> {
             return localVarFp.retrieveReleaseTrack(id, track, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Starts the repository\'s `rollback` workflow for a published release. The run says what changed since the release to go back to and which of it are migrations, asks a person, and then runs the project\'s rollback command or, without one, opens a pull request that reverts the changes. Follow it in `rollbacks` of the response.  The release to go back to is an earlier one of the same track. Without `to` it is what ran on the track\'s deploy target before this one, when that is known, and otherwise the release before this one.  A rollback moves an earlier release forward: it makes no version and no tag. Once GitHub says that the earlier release is deployed, that one is `deployed` and this one is `published` again.  Refused with `409` when this release is not published (`release_not_published`) or a rollback on its track is under way (`rollback_active`); with `404` when the repository has no `rollback` workflow (`workflow_not_found`); and with `422` when there is no earlier release (`rollback_target_not_found`) or `to` is not an earlier published release of the track (`invalid_rollback_target`).
+         * @summary Roll release back
+         * @param {string} id Unique project identifier.
+         * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+         * @param {RollbackReleaseRequest} [rollbackReleaseRequest]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        rollbackRelease(id: string, release: string, rollbackReleaseRequest?: RollbackReleaseRequest, options?: RawAxiosRequestConfig): AxiosPromise<Release> {
+            return localVarFp.rollbackRelease(id, release, rollbackReleaseRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Chooses where an item planned into this release goes when the release is published without it: another release that is not out, or null for unscheduled. Without a choice it goes to the next planned release of the track, or becomes unscheduled when there is none. The choice counts only if the item is still missing then.  Refused with `409` once the release is published (`release_published`) and when the other release is out or cancelled (`release_closed`), and with `422` when the planning provider cannot move an item (`planning_unsupported`).
@@ -1722,7 +1952,7 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
-     * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
+     * Cuts a release: pins the head commit of the track\'s branch, works out the release it follows, and starts the track\'s release workflow on that commit. The run verifies it, writes its changelog entry, asks a person and then publishes the tag. Follow `run` in the response, or this release\'s status.  The items planned into the release are sent to the workflow. When the planning provider cannot be asked the release is cut without them.  A release with a `target_date` on a track whose `cut` is `automatic` is cut by the server when it is due (`schedule`).  A release whose run failed or was cancelled can be cut again. It is then pinned to the branch\'s head at that moment and gets a new run.  On a track with `promotes_from` a release is cut from a published release of that other track, with `promote`. A cut of one is refused with `409` (`promotion_required`), unless `from_branch` says to pin the branch\'s head all the same. A release that was promoted and whose run failed is cut again from the same candidate. When the server cuts such a release on its date it takes the newest candidate with the release\'s version, and is refused without one (`candidate_not_found`).  Refused with `409` when its run is active (`release_run_active`), its tag exists on GitHub (`tag_exists`) or it is cancelled (`release_cancelled`); with `404` when the project\'s repository has no such workflow (`workflow_not_found`); and with `422` when the version does not fit the track (`invalid_version`), `base_tag` does not exist (`base_tag_not_found`) or the branch has no commit (`branch_not_found`).
      * @summary Cut release
      * @param {string} id Unique project identifier.
      * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
@@ -1812,6 +2042,19 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
+     * Every deployment of a release that GitHub knows, newest first, the failed ones included. `deployments` of the release has the last one to each target.  Fabro does not deploy. It reads the newest 100 deployments of the repository and of each track\'s deploy target, at most once a minute and again when GitHub reports a deployment.
+     * @summary List release deployments
+     * @param {string} id Unique project identifier.
+     * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+     * @param {boolean} [refresh] Read the tags and the branch from GitHub again instead of using what was read in the last minute.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listReleaseDeployments(id: string, release: string, refresh?: boolean, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).listReleaseDeployments(id, release, refresh, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * The project\'s release tracks, the default one first. A track is a line of releases with its own tags. Every project has one, `production`, created the first time its releases are read.
      * @summary List release tracks
      * @param {string} id Unique project identifier.
@@ -1835,6 +2078,19 @@ export class ReleasesApi extends BaseAPI {
      */
     public listReleases(id: string, track?: string, refresh?: boolean, pageLimit?: number, pageOffset?: number, options?: RawAxiosRequestConfig) {
         return ReleasesApiFp(this.configuration).listReleases(id, track, refresh, pageLimit, pageOffset, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Cuts a release on another track at the commit of this published one. The track is one whose `promotes_from` is this release\'s track. The new release has the base version of this one: `1.4.0-beta.2` is promoted to `1.4.0`, or on a track with a suffix to the next prerelease of it. A release planned with that version is the one that is cut; otherwise one is added.  Nothing of this release\'s run is reused. The release run verifies the commit in full, writes the entry for everything since the last release of that track, and asks for approval again. The response is the new release, with `promoted_from` set.  Refused with `409` when this release is not published (`release_not_published`), the version is out already (`tag_exists`), its release is cancelled (`release_cancelled`) or being cut (`release_run_active`); with `404` when the repository has no release workflow (`workflow_not_found`); and with `422` when no track promotes from this one (`release_not_promotable`), several do and `track` is not given (`release_track_required`), or the base version does not fit the track (`invalid_version`).
+     * @summary Promote release
+     * @param {string} id Unique project identifier.
+     * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+     * @param {PromoteReleaseRequest} [promoteReleaseRequest]
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public promoteRelease(id: string, release: string, promoteReleaseRequest?: PromoteReleaseRequest, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).promoteRelease(id, release, promoteReleaseRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1899,6 +2155,19 @@ export class ReleasesApi extends BaseAPI {
      */
     public retrieveReleaseTrack(id: string, track: string, options?: RawAxiosRequestConfig) {
         return ReleasesApiFp(this.configuration).retrieveReleaseTrack(id, track, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Starts the repository\'s `rollback` workflow for a published release. The run says what changed since the release to go back to and which of it are migrations, asks a person, and then runs the project\'s rollback command or, without one, opens a pull request that reverts the changes. Follow it in `rollbacks` of the response.  The release to go back to is an earlier one of the same track. Without `to` it is what ran on the track\'s deploy target before this one, when that is known, and otherwise the release before this one.  A rollback moves an earlier release forward: it makes no version and no tag. Once GitHub says that the earlier release is deployed, that one is `deployed` and this one is `published` again.  Refused with `409` when this release is not published (`release_not_published`) or a rollback on its track is under way (`rollback_active`); with `404` when the repository has no `rollback` workflow (`workflow_not_found`); and with `422` when there is no earlier release (`rollback_target_not_found`) or `to` is not an earlier published release of the track (`invalid_rollback_target`).
+     * @summary Roll release back
+     * @param {string} id Unique project identifier.
+     * @param {string} release A release\&#39;s &#x60;id&#x60;, or its tag. A release made outside Fabro has only its tag. Percent-encode a tag that contains &#x60;/&#x60;.
+     * @param {RollbackReleaseRequest} [rollbackReleaseRequest]
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public rollbackRelease(id: string, release: string, rollbackReleaseRequest?: RollbackReleaseRequest, options?: RawAxiosRequestConfig) {
+        return ReleasesApiFp(this.configuration).rollbackRelease(id, release, rollbackReleaseRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

@@ -21,6 +21,9 @@ import type { Principal } from './principal';
 import type { ReleaseChangeList } from './release-change-list';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ReleaseDeployments } from './release-deployments';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ReleasePlan } from './release-plan';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -28,6 +31,12 @@ import type { ReleasePublication } from './release-publication';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReleasePullRequest } from './release-pull-request';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { ReleaseReference } from './release-reference';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { ReleaseRollback } from './release-rollback';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReleaseRun } from './release-run';
@@ -82,6 +91,24 @@ export interface Release {
      */
     'head_sha': string | null;
     'publication': ReleasePublication | null;
+    'promoted_from': ReleaseReference | null;
+    /**
+     * The releases of other tracks that were cut from it.
+     */
+    'promoted_to': Array<ReleaseReference>;
+    /**
+     * The tracks it can be promoted to now. Empty until it is published.
+     */
+    'can_promote_to': Array<string>;
+    'candidate': ReleaseReference | null;
+    /**
+     * Where it is deployed or was, with the deployment that says so for each target.
+     */
+    'deployments': ReleaseDeployments;
+    /**
+     * The runs that rolled this release back, or tried to, newest first.
+     */
+    'rollbacks': Array<ReleaseRollback>;
     /**
      * How many changes the release has, when they were worked out before.
      */

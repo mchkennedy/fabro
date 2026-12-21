@@ -8,6 +8,7 @@ import {
   describeReleaseError,
   formatReleaseDate,
   isReleaseOpen,
+  isReleasePublished,
 } from "../../lib/releases";
 import { Panel } from "../settings-panel";
 import { useToast } from "../toast";
@@ -77,7 +78,7 @@ function Reconciliation({
   plan: ReleasePlan;
 }) {
   const { included, missing, unplanned } = plan.reconciliation!;
-  const published = release.status === "published";
+  const published = isReleasePublished(release);
   // What went out is history: its items are changed where they are now.
   const capabilities = published ? null : plan.capabilities;
   const changes = (release.changes?.data ?? []).filter((change) =>
@@ -191,7 +192,7 @@ function CarryOver({
     return why ? <p className="mt-1.5 text-xs text-fg-3">{why}</p> : null;
   }
   if (!isReleaseOpen(release)) {
-    return release.status === "published" ? (
+    return isReleasePublished(release) ? (
       <p className="mt-1.5 text-xs text-fg-3">
         Moves to {carry.version ?? "the unscheduled items"} in a moment.
       </p>

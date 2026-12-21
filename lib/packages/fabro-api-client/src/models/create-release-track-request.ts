@@ -50,6 +50,10 @@ export interface CreateReleaseTrackRequest {
      */
     'promotes_from'?: string | null;
     /**
+     * The name of a GitHub environment.
+     */
+    'deploy_target'?: string | null;
+    /**
      * Whether it takes over as the default track.
      */
     'is_default'?: boolean;

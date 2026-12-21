@@ -5,6 +5,7 @@ import {
   describeReleaseError,
   formatReleaseDate,
   headlineRelease,
+  isReleasePublished,
   releasePath,
   releasesPath,
 } from "../../lib/releases";
@@ -24,7 +25,7 @@ export function HeadlineReleasePanel({
   const release = headlineRelease(releases?.data ?? []);
   const publishedAt = release?.publication?.published_at;
   return (
-    <Panel title={release?.status === "published" ? "Last release" : "Next release"}>
+    <Panel title={release && isReleasePublished(release) ? "Last release" : "Next release"}>
       {release ? (
         <Link
           to={releasePath(project, release)}
@@ -41,7 +42,7 @@ export function HeadlineReleasePanel({
             ) : null}
           </span>
           <span className="shrink-0 text-xs text-fg-3">
-            {release.status !== "published" ? (
+            {!isReleasePublished(release) ? (
               <TargetDate release={release} />
             ) : publishedAt ? (
               formatReleaseDate(publishedAt)

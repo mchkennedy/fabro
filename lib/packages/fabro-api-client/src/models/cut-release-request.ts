@@ -25,5 +25,9 @@ export interface CutReleaseRequest {
      * The tag the release follows, when it is not the track\'s previous release: for a repository whose earlier tags fit no track.
      */
     'base_tag'?: string | null;
+    /**
+     * Cut from the head of the branch on a track that promotes releases of another one, as for a fix that cannot wait. No effect on others.
+     */
+    'from_branch'?: boolean;
     'trigger'?: ProjectRunTrigger;
 }

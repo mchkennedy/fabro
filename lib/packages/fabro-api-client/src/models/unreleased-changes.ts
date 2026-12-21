@@ -18,6 +18,9 @@
 import type { ReleaseChangeList } from './release-change-list';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ReleaseReference } from './release-reference';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ReleaseTrack } from './release-track';
 
 /**
@@ -42,5 +45,6 @@ export interface UnreleasedChanges {
      * The version a release planned now gets when none is given.
      */
     'suggested_version': string;
+    'candidate': ReleaseReference | null;
     'changes': ReleaseChangeList;
 }

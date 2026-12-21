@@ -15,7 +15,7 @@
 
 
 /**
- * Where a release is, worked out from its run and from GitHub on each request and never stored. The first that applies:  - `published`: its tag is on GitHub (`publication` is set). - `cancelled`: it was cancelled (`cancelled_at` is set). - `planned`: it was not cut, or its run was deleted. - `waiting_for_approval`: its run waits for an answer   (`run.question` is set). - `in_progress`: its run is active (`run.stage` is the current stage,   once there is one). - `approved`: its run opened a pull request with the approved release   and ended well (`pull_request` is set). The tag and the GitHub   Release follow the merge. - `failed`: its run ended and the tag is not on GitHub   (`run.failure` says why). So is an approved release whose pull   request was closed, or merged in a way that left no commit with the   approved files. It can be cut again.
+ * Where a release is, worked out from its run and from GitHub on each request and never stored. The first that applies:  - `deployed`: its tag is on GitHub, and it is what runs on the deploy   target of its track. - `published`: its tag is on GitHub (`publication` is set). A release   stays `published` when its track has no deploy target, when GitHub\'s   deployments cannot be read, and once another release has taken its   place on the target. - `cancelled`: it was cancelled (`cancelled_at` is set). - `planned`: it was not cut, or its run was deleted. - `waiting_for_approval`: its run waits for an answer   (`run.question` is set). - `in_progress`: its run is active (`run.stage` is the current stage,   once there is one). - `approved`: its run opened a pull request with the approved release   and ended well (`pull_request` is set). The tag and the GitHub   Release follow the merge. - `failed`: its run ended and the tag is not on GitHub   (`run.failure` says why). So is an approved release whose pull   request was closed, or merged in a way that left no commit with the   approved files. It can be cut again.
  */
 
 export const ReleaseStatus = {
@@ -25,6 +25,7 @@ export const ReleaseStatus = {
     APPROVED: 'approved',
     FAILED: 'failed',
     PUBLISHED: 'published',
+    DEPLOYED: 'deployed',
     CANCELLED: 'cancelled'
 } as const;
 

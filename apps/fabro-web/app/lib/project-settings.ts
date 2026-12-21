@@ -31,6 +31,11 @@ export const NOTIFY_EVENTS: { event: ProjectNotifyEvent; label: string }[] = [
   { event: "run.started", label: "Run started" },
   { event: "run.completed", label: "Run completed" },
   { event: "run.failed", label: "Run failed" },
+  { event: "release.waiting", label: "Release waits for approval" },
+  { event: "release.published", label: "Release published" },
+  { event: "release.deployed", label: "Release deployed" },
+  { event: "release.failed", label: "Release failed" },
+  { event: "release.rolled_back", label: "Release rolled back" },
 ];
 
 export function githubSettings(project: Project): Required<GithubProjectSettings> {

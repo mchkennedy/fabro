@@ -14,11 +14,19 @@
 
 
 
+/**
+ * The `run.*` events are of every run of the project. The `release.*` events are sent once each: a release waits for approval, is published, is deployed to a target, failed, or was rolled back. What happened before an event was turned on is not sent.
+ */
 
 export const ProjectNotifyEvent = {
     RUN_STARTED: 'run.started',
     RUN_COMPLETED: 'run.completed',
-    RUN_FAILED: 'run.failed'
+    RUN_FAILED: 'run.failed',
+    RELEASE_WAITING: 'release.waiting',
+    RELEASE_PUBLISHED: 'release.published',
+    RELEASE_DEPLOYED: 'release.deployed',
+    RELEASE_FAILED: 'release.failed',
+    RELEASE_ROLLED_BACK: 'release.rolled_back'
 } as const;
 
 export type ProjectNotifyEvent = typeof ProjectNotifyEvent[keyof typeof ProjectNotifyEvent];

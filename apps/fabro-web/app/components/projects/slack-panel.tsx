@@ -145,7 +145,7 @@ export function SlackPanel({
           </Row>
           <Row
             title="Notifications"
-            help="Run events posted to the channel. A run started from Slack always updates its own thread."
+            help="Run and release events posted to the channel. A run started from Slack always updates its own thread."
           >
             <ul className="space-y-2">
               {NOTIFY_EVENTS.map(({ event, label }) => (

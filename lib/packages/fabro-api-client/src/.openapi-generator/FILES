@@ -145,6 +145,11 @@ models/delete-run-response.ts
 models/delete-run-sandbox.ts
 models/delete-secret-request.ts
 models/deny-run-request.ts
+models/deployed-revision.ts
+models/deployment-match.ts
+models/deployment-state.ts
+models/deployments-unavailable-code.ts
+models/deployments-unavailable.ts
 models/detect-acp-agent-options-request.ts
 models/dev-token-login-request.ts
 models/dev-token-login-response.ts
@@ -411,6 +416,7 @@ models/project-workflow-input.ts
 models/project-workflow-setup.ts
 models/project-workflow.ts
 models/project.ts
+models/promote-release-request.ts
 models/provider-credential-test-request.ts
 models/provider-credential-test-response.ts
 models/provider-list.ts
@@ -450,11 +456,15 @@ models/release-change-pull-request.ts
 models/release-change-run.ts
 models/release-change.ts
 models/release-cut-refusal.ts
+models/release-deployment.ts
+models/release-deployments.ts
 models/release-plan.ts
 models/release-project-settings.ts
 models/release-publication.ts
 models/release-pull-request.ts
 models/release-reconciliation.ts
+models/release-reference.ts
+models/release-rollback.ts
 models/release-run-stage.ts
 models/release-run.ts
 models/release-schedule.ts
@@ -486,6 +496,9 @@ models/review-target-kind.ts
 models/review-target.ts
 models/rewind-request.ts
 models/rewind-response.ts
+models/rollback-pull-request.ts
+models/rollback-release-request.ts
+models/rollback-status.ts
 models/root-response-urls.ts
 models/root-response.ts
 models/run-agent-backend.ts

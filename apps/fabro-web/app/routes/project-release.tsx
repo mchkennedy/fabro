@@ -36,6 +36,7 @@ import {
   formatReleaseDate,
   formatUtcMoment,
   isReleaseActive,
+  isReleasePublished,
   releasesPath,
 } from "../lib/releases";
 
@@ -264,7 +265,7 @@ function ReleaseHeader({ project, release }: { project: Project; release: Releas
         open={dialog === "delete"}
         title={`Delete ${release.tag}?`}
         description={
-          release.status === "published"
+          isReleasePublished(release)
             ? "This deletes Fabro's record of it. The tag and the GitHub Release stay, and the release stays in the history as one made outside Fabro."
             : "This deletes the release and its plan. Runs and the repository are not touched."
         }
@@ -348,6 +349,7 @@ function StatusNotice({ release, answered }: { release: Release; answered: boole
         </p>
       );
     case "published":
+    case "deployed":
       return release.recorded ? null : (
         <p className={NOTICE_CLASS}>
           Made outside Fabro, by hand or by CI. Fabro only reads it from GitHub, so it can't be

@@ -48,6 +48,10 @@ export interface ReplaceReleaseTrackRequest {
      */
     'promotes_from'?: string | null;
     /**
+     * The name of a GitHub environment, or null. Unchanged when left out.
+     */
+    'deploy_target'?: string | null;
+    /**
      * True makes the track the default one. False is refused for the default track.
      */
     'is_default'?: boolean;

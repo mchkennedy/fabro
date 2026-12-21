@@ -2,7 +2,12 @@ import { useRef, useState, type FormEvent } from "react";
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import type { Project, Release } from "@qltysh/fabro-api-client";
 
-import { describeReleaseError, isReleaseActive, type ReleaseErrorView } from "../../lib/releases";
+import {
+  describeReleaseError,
+  isReleaseActive,
+  isReleasePublished,
+  type ReleaseErrorView,
+} from "../../lib/releases";
 import { useReleaseTracks } from "../../lib/queries";
 import { Label } from "../settings-panel";
 import { useToast } from "../toast";
@@ -41,7 +46,7 @@ export function ReleaseFormDialog({
 
   // The run has the version, and a published tag is never moved.
   const versionFixed =
-    release !== undefined && (release.status === "published" || isReleaseActive(release));
+    release !== undefined && (isReleasePublished(release) || isReleaseActive(release));
   const blocked = release !== undefined && version.trim() === "";
 
   async function submit(event: FormEvent) {

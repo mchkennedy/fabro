@@ -16,6 +16,7 @@ export const RELEASE_STATUS_LABELS: Record<ReleaseStatus, string> = {
   approved: "Approved",
   failed: "Failed",
   published: "Published",
+  deployed: "Deployed",
   cancelled: "Cancelled",
 };
 
@@ -27,6 +28,7 @@ export const RELEASE_STATUS_CLASSES: Record<ReleaseStatus, string> = {
   approved: "text-teal-500",
   failed: "text-coral",
   published: "text-mint",
+  deployed: "text-mint",
   cancelled: "text-fg-muted",
 };
 
@@ -50,9 +52,14 @@ export function isReleaseActive(release: Release): boolean {
   return release.status === "in_progress" || release.status === "waiting_for_approval";
 }
 
+/** Whether a release is out: its tag is on GitHub, deployed or not. */
+export function isReleasePublished(release: Release): boolean {
+  return release.status === "published" || release.status === "deployed";
+}
+
 /** Whether a release is still to be published. */
 export function isReleaseOpen(release: Release): boolean {
-  return release.status !== "published" && release.status !== "cancelled";
+  return !isReleasePublished(release) && release.status !== "cancelled";
 }
 
 /** Whether a cut would be accepted, as far as the release alone says. */
@@ -126,7 +133,7 @@ export function headlineRelease(releases: readonly Release[]): Release | undefin
     ?? releases.find(needsPerson)
     ?? releases.find((release) => release.status === "in_progress")
     ?? releases.find(isReleaseOpen)
-    ?? releases.find((release) => release.status === "published")
+    ?? releases.find(isReleasePublished)
   );
 }
 
