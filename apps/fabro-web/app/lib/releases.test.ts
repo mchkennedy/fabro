@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { ApiError } from "./api-client";
-import { makeRelease, makeReleaseRun } from "./release-fixtures";
+import { makeRelease, makeReleaseRun, makeSchedule } from "./release-fixtures";
 import {
   activeRunIds,
   describeReleaseError,
@@ -93,7 +93,11 @@ describe("releases", () => {
     expect(headlineRelease([planned, running, waiting, published])).toBe(waiting);
     expect(headlineRelease([planned, running, published])).toBe(running);
     const approved = makeRelease({ status: "approved" });
-    expect(headlineRelease([planned, approved, published])).toBe(approved);
+    expect(headlineRelease([planned, approved, running, published])).toBe(approved);
+    const asked = makeRelease({ version: "1.8.0", schedule: makeSchedule({ due: true, automatic: false }) });
+    expect(headlineRelease([planned, running, asked])).toBe(asked);
+    const automatic = makeRelease({ schedule: makeSchedule({ due: true }) });
+    expect(headlineRelease([automatic, running])).toBe(running);
     expect(headlineRelease([planned, published])).toBe(planned);
     expect(headlineRelease([cancelled, published])).toBe(published);
     expect(headlineRelease([cancelled])).toBeUndefined();
@@ -119,6 +123,8 @@ describe("releases", () => {
     const release = makeRelease({ target_date: "2026-12-10" });
     expect(isOverdue(release, new Date(2026, 11, 10, 23))).toBe(false);
     expect(isOverdue(release, new Date(2026, 11, 11))).toBe(true);
+    // Fabro has a schedule for it, and says "due" itself.
+    expect(isOverdue({ ...release, schedule: makeSchedule() }, new Date(2026, 11, 11))).toBe(false);
     expect(isOverdue({ ...release, status: "published" }, new Date(2026, 11, 11))).toBe(false);
   });
 
@@ -131,6 +137,7 @@ describe("releases", () => {
     expect(matches(["projects", "releases", "web-app", { limit: 50, offset: 0 }])).toBe(true);
     expect(matches(["projects", "release", "web-app", "rel-1"])).toBe(true);
     expect(matches(["projects", "unreleased", "web-app"])).toBe(true);
+    expect(matches(["projects", "planned-items", "web-app"])).toBe(true);
     expect(matches(["projects", "releases", "other", {}])).toBe(false);
     expect(matches(["projects", "runs", "web-app", {}])).toBe(false);
   });

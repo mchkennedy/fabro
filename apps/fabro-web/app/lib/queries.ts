@@ -38,6 +38,7 @@ import type {
   Release,
   ReleaseTrackListResponse,
   RepoHostList,
+  PlannedItemListResponse,
   ProviderList,
   PullRequestResponse,
   RunAgentDefault,
@@ -98,6 +99,7 @@ import {
   type RunFileSelection,
   type RunGraphDirection,
 } from "./query-keys";
+import { changesUnfollowed } from "./releases";
 import { isTerminalRunStatus } from "./run-actions";
 import { readRunStream } from "./run-stream";
 
@@ -654,10 +656,22 @@ export function useProjectRuns(id: string | undefined, opts: ProjectRunsOptions 
 export interface ReleasesPageOptions {
   limit: number;
   offset: number;
+  /** One track's releases. Every track's without it. */
+  track?: string;
 }
 
 /** Reading releases asks GitHub, so a refusal is shown rather than retried. */
 const RELEASE_READ_OPTIONS = { shouldRetryOnError: false } as const;
+
+/**
+ * How often releases are read while one of them changes without a run to
+ * follow: its pull request is merged on GitHub, or the server cuts it.
+ */
+const UNFOLLOWED_REFRESH_MS = 30_000;
+
+function unfollowedRefresh(releases: readonly Release[]): number {
+  return releases.some(changesUnfollowed) ? UNFOLLOWED_REFRESH_MS : 0;
+}
 
 /**
  * A page of a project's releases: the open ones first, then the history. The
@@ -667,8 +681,12 @@ export function useReleases(id: string | undefined, opts: ReleasesPageOptions) {
   return useSWR<PaginatedReleaseList>(
     id ? queryKeys.projects.releases(id, opts) : null,
     () =>
-      apiData(() => releasesApi.listReleases(id!, undefined, undefined, opts.limit, opts.offset)),
-    { ...RELEASE_READ_OPTIONS, keepPreviousData: true },
+      apiData(() => releasesApi.listReleases(id!, opts.track, undefined, opts.limit, opts.offset)),
+    {
+      ...RELEASE_READ_OPTIONS,
+      keepPreviousData: true,
+      refreshInterval: (list) => unfollowedRefresh(list?.data ?? []),
+    },
   );
 }
 
@@ -677,15 +695,27 @@ export function useRelease(id: string | undefined, release: string | undefined) 
   return useSWR<Release | null>(
     id && release ? queryKeys.projects.release(id, release) : null,
     () => apiNullableData(() => releasesApi.retrieveRelease(id!, release!)),
+    {
+      ...RELEASE_READ_OPTIONS,
+      refreshInterval: (data) => unfollowedRefresh(data ? [data] : []),
+    },
+  );
+}
+
+/** What is on the default branch and in no release of `track`, or of the default track. */
+export function useUnreleased(id: string | undefined, track?: string) {
+  return useSWR<UnreleasedChanges>(
+    id ? queryKeys.projects.unreleased(id, track) : null,
+    () => apiData(() => releasesApi.getUnreleasedChanges(id!, track)),
     RELEASE_READ_OPTIONS,
   );
 }
 
-/** What is on the default branch and in no release yet. */
-export function useUnreleased(id: string | undefined) {
-  return useSWR<UnreleasedChanges>(
-    id ? queryKeys.projects.unreleased(id) : null,
-    () => apiData(() => releasesApi.getUnreleasedChanges(id!)),
+/** The work intended for the project's releases, and what may be done with it. */
+export function usePlannedItems(id: string | undefined) {
+  return useSWR<PlannedItemListResponse>(
+    id ? queryKeys.projects.plannedItems(id) : null,
+    () => apiData(() => releasesApi.listPlannedItems(id!)),
     RELEASE_READ_OPTIONS,
   );
 }

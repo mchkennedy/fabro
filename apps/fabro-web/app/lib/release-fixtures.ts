@@ -1,8 +1,13 @@
 import type {
   PaginatedReleaseList,
+  PlannedItem,
+  PlannedItemRun,
+  PlanningCapabilities,
   Release,
   ReleaseChange,
+  ReleasePlan,
   ReleaseRun,
+  ReleaseSchedule,
   ReleaseTrack,
   UnreleasedChanges,
 } from "@qltysh/fabro-api-client";
@@ -121,6 +126,74 @@ export function releaseList(
     data,
     meta: { has_more: false, total: data.length },
     untracked_tags: { data: [], total: 0 },
+    ...overrides,
+  };
+}
+
+/** What Fabro's own planning provider allows: everything. */
+export const ALL_CAPABILITIES: PlanningCapabilities = {
+  create: true,
+  edit: true,
+  assign: true,
+  reorder: true,
+  delete: true,
+};
+
+/** What a provider allows that Fabro may only read. */
+export const READ_ONLY_CAPABILITIES: PlanningCapabilities = {
+  create: false,
+  edit: false,
+  assign: false,
+  reorder: false,
+  delete: false,
+};
+
+export function makeItem(overrides: Partial<PlannedItem> = {}): PlannedItem {
+  return {
+    provider: "fabro",
+    key: "item-1",
+    title: "Webhook retries",
+    slug: null,
+    url: null,
+    release_id: null,
+    position: 0,
+    state: "planned",
+    runs: [],
+    shipped_in: [],
+    ...overrides,
+  };
+}
+
+export function makeItemRun(overrides: Partial<PlannedItemRun> = {}): PlannedItemRun {
+  return {
+    id: "run-1",
+    title: "Implement webhook retries",
+    workflow: "deliver",
+    status: { kind: "succeeded", reason: "completed" },
+    link: "started",
+    pull_request: null,
+    created_at: "2026-12-01T08:00:00Z",
+    ...overrides,
+  };
+}
+
+export function makePlan(overrides: Partial<ReleasePlan> = {}): ReleasePlan {
+  return {
+    provider: "fabro",
+    capabilities: ALL_CAPABILITIES,
+    unavailable: null,
+    items: [],
+    reconciliation: null,
+    ...overrides,
+  };
+}
+
+export function makeSchedule(overrides: Partial<ReleaseSchedule> = {}): ReleaseSchedule {
+  return {
+    due_at: "2026-12-17T09:00:00Z",
+    due: false,
+    automatic: true,
+    refusal: null,
     ...overrides,
   };
 }
