@@ -642,6 +642,7 @@ where
         server_settings:               runtime_settings.server_settings,
         manifest_run_defaults:         runtime_settings.manifest_run_defaults,
         manifest_environment_defaults: runtime_settings.manifest_environment_defaults,
+        declared_acp_agents:           runtime_settings.declared_acp_agents,
         llm_overlay:                   runtime_settings.llm_overlay,
     };
     let resolved_server_settings = resolved_app_settings.server_settings.server.clone();
@@ -841,6 +842,7 @@ where
                                 manifest_run_defaults:         resolved.manifest_run_defaults,
                                 manifest_environment_defaults: resolved
                                     .manifest_environment_defaults,
+                                declared_acp_agents:           resolved.declared_acp_agents,
                                 llm_overlay:                   resolved.llm_overlay,
                             }
                         });
@@ -1226,6 +1228,7 @@ mod tests {
         ResolvedAppStateSettings {
             manifest_run_defaults:         manifest_run_defaults(source),
             manifest_environment_defaults: fabro_config::MergeMap::default(),
+            declared_acp_agents:           fabro_config::MergeMap::default(),
             server_settings:               server_settings(source),
             llm_overlay:                   fabro_config::LlmLayer::default(),
         }

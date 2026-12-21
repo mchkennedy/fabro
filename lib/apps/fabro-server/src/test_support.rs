@@ -479,6 +479,7 @@ pub(crate) fn resolved_runtime_settings_for_tests(
         server_settings,
         manifest_run_defaults,
         manifest_environment_defaults: fabro_config::MergeMap::default(),
+        declared_acp_agents: fabro_config::MergeMap::default(),
         llm_overlay,
     }
 }

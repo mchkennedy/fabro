@@ -20,8 +20,8 @@ use super::run::{
     StringOrSplice,
 };
 use super::server::{
-    ObjectStoreLocalLayer, ObjectStoreS3Layer, ServerApiLayer, ServerAuthGithubLayer,
-    ServerListenLayer,
+    ObjectStoreLocalLayer, ObjectStoreS3Layer, ServerAcpAgentLayer, ServerApiLayer,
+    ServerAuthGithubLayer, ServerListenLayer,
 };
 
 /// Internal merge trait used by sparse config layers inside `fabro-config`.
@@ -179,6 +179,7 @@ impl_combine_self!(
     ScmGitHubLayer,
     ObjectStoreLocalLayer,
     ObjectStoreS3Layer,
+    ServerAcpAgentLayer,
     ServerApiLayer,
     ServerAuthGithubLayer,
     ServerListenLayer,
