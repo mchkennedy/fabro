@@ -478,6 +478,7 @@ pub(crate) fn resolved_runtime_settings_for_tests(
     ResolvedAppStateSettings {
         server_settings,
         manifest_run_defaults,
+        manifest_environment_defaults: fabro_config::MergeMap::default(),
         llm_overlay,
     }
 }

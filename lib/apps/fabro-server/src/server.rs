@@ -171,7 +171,7 @@ use crate::worker_token::{
 };
 use crate::{
     canonical_host, demo, diagnostics, project_attention, run_agent_default, run_manifest,
-    security_headers, static_files, web_auth,
+    security_headers, settings_reconcile, static_files, web_auth,
 };
 
 mod automation_scheduler;
@@ -1361,6 +1361,7 @@ pub struct AppState {
     /// The `[run]` defaults of `settings.toml`, before the stored default
     /// run agent overlays them (see [`AppState::manifest_run_defaults`]).
     manifest_run_file_defaults: RwLock<Arc<RunLayer>>,
+    reconciled_settings: RwLock<settings_reconcile::ReconciledSettingsRefs>,
     manifest_run_settings: RwLock<std::result::Result<RunNamespace, SharedError>>,
     pub(crate) server_settings: RwLock<Arc<ServerSettings>>,
     effective_web_url: RwLock<String>,
@@ -1662,9 +1663,11 @@ pub(crate) struct AppStateConfig {
 
 #[derive(Clone)]
 pub(crate) struct ResolvedAppStateSettings {
-    pub(crate) server_settings:       ServerSettings,
-    pub(crate) manifest_run_defaults: RunLayer,
-    pub(crate) llm_overlay:           LlmLayer,
+    pub(crate) server_settings:               ServerSettings,
+    pub(crate) manifest_run_defaults:         RunLayer,
+    pub(crate) manifest_environment_defaults:
+        fabro_config::MergeMap<fabro_config::EnvironmentLayer>,
+    pub(crate) llm_overlay:                   LlmLayer,
 }
 
 /// Add a concluded run's usage to the server's aggregate; a run that
@@ -1694,18 +1697,38 @@ fn accumulate_usage_rollup(accumulator: &mut UsageAccumulator, rollup: &Projecti
 }
 
 impl AppState {
-    /// The server's `[run]` defaults: those of `settings.toml`, with the
-    /// default run agent the web UI stored (if any) laid over `[run.agent]`
+    /// The server's `[run]` defaults: those of `settings.toml`, with reconciled
+    /// inline ACP agents and MCP servers linked to their catalog entries and
+    /// the stored default run agent (if any) laid over `[run.agent]`
     /// (see [`run_agent_default::overlay`]). Every consumer of the defaults
     /// reads them here (the settings resolver and the settings TOML handed
-    /// to Petri alike), so a stored default applies from startup, across
-    /// `settings.toml` reloads, and from the moment it is written.
+    /// to Petri alike), so reconciled and stored defaults apply from startup,
+    /// across `settings.toml` reloads, and from the moment they are written.
     pub(crate) fn manifest_run_defaults(&self) -> Arc<RunLayer> {
         let file = self.manifest_run_file_defaults();
-        match self.stores.acp_agents.default_run_agent() {
-            Some(stored) => Arc::new(run_agent_default::overlay(&file, &stored)),
-            None => file,
-        }
+        let reconciled = self
+            .reconciled_settings
+            .read()
+            .expect("reconciled settings lock poisoned")
+            .clone();
+        Arc::new(effective_manifest_run_defaults(
+            file.as_ref(),
+            &reconciled,
+            &self.stores.acp_agents,
+            &self.stores.mcp_servers,
+        ))
+    }
+
+    /// The catalog id that `settings.toml`'s inline `[run.agent.acp]` was
+    /// reconciled to, when that entry still exists in the catalog.
+    pub(crate) fn reconciled_acp_agent_id_if_present(&self) -> Option<String> {
+        let id = self
+            .reconciled_settings
+            .read()
+            .expect("reconciled settings lock poisoned")
+            .acp_agent_id
+            .clone()?;
+        self.stores.acp_agents.get(&id).map(|_| id.to_string())
     }
 
     /// The `[run]` defaults of `settings.toml` alone, without the stored
@@ -2173,6 +2196,7 @@ impl AppState {
         self.shutting_down.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_runtime_settings(
         &self,
         resolved_settings: ResolvedAppStateSettings,
@@ -2180,6 +2204,7 @@ impl AppState {
         let ResolvedAppStateSettings {
             server_settings,
             manifest_run_defaults,
+            manifest_environment_defaults,
             llm_overlay,
         } = resolved_settings;
         let server_settings = Arc::new(server_settings);
@@ -2192,12 +2217,42 @@ impl AppState {
         );
         canonical_origin_from_effective_web_url(&effective_web_url).map_err(anyhow::Error::msg)?;
 
+        let reconcile_pool = self.db_pool.clone();
+        let reconcile_acp_agents = Arc::clone(&self.stores.acp_agents);
+        let reconcile_mcp_servers = Arc::clone(&self.stores.mcp_servers);
+        let reconcile_environments = Arc::clone(&self.stores.environments);
+        let reconcile_integrations = Arc::clone(&self.stores.integration_settings);
+        let reconcile_server = Arc::clone(&server_settings);
+        let reconcile_run = Arc::clone(&manifest_run_defaults);
+        let outcome = load_store_blocking("settings.toml reconciliation", move || async move {
+            let stores = settings_reconcile::ReconciliationStores {
+                pool:                 &reconcile_pool,
+                acp_agents:           &reconcile_acp_agents,
+                mcp_servers:          &reconcile_mcp_servers,
+                environments:         &reconcile_environments,
+                integration_settings: &reconcile_integrations,
+            };
+            settings_reconcile::reconcile_settings_file(
+                &stores,
+                reconcile_server.as_ref(),
+                reconcile_run.as_ref(),
+                &manifest_environment_defaults,
+            )
+            .await
+        })
+        .context("reconciling settings.toml into SQLite stores")?;
+
+        *self
+            .reconciled_settings
+            .write()
+            .expect("reconciled settings lock poisoned") = outcome.refs;
         *self
             .manifest_run_file_defaults
             .write()
             .expect("manifest run defaults lock poisoned") = manifest_run_defaults;
-        // After the file defaults are in place, so the resolved settings
-        // carry the stored default run agent over the reloaded file.
+        // After the file defaults and reconciled refs are in place, so the
+        // resolved settings carry both reconciled and stored defaults over the
+        // reloaded file.
         self.refresh_manifest_run_settings_from_catalogs();
         *self
             .server_settings
@@ -2208,6 +2263,84 @@ impl AppState {
             .write()
             .expect("effective web url lock poisoned") = effective_web_url;
         *self.catalog.write().expect("catalog lock poisoned") = catalog;
+        Ok(())
+    }
+
+    pub(crate) async fn replace_runtime_settings_async(
+        self: &Arc<Self>,
+        resolved_settings: ResolvedAppStateSettings,
+    ) -> anyhow::Result<()> {
+        let ResolvedAppStateSettings {
+            server_settings,
+            manifest_run_defaults,
+            manifest_environment_defaults,
+            llm_overlay,
+        } = resolved_settings;
+        let server_settings = Arc::new(server_settings);
+        let manifest_run_defaults = Arc::new(manifest_run_defaults);
+        let effective_web_url =
+            effective_web_url(&server_settings.server, |name| (self.env_lookup)(name));
+        let catalog = Arc::new(
+            fabro_llm::build_catalog(&llm_overlay, &|name| (self.env_lookup)(name))
+                .context("building LLM model catalog")?,
+        );
+        canonical_origin_from_effective_web_url(&effective_web_url).map_err(anyhow::Error::msg)?;
+
+        let stores = settings_reconcile::ReconciliationStores {
+            pool:                 &self.db_pool,
+            acp_agents:           &self.stores.acp_agents,
+            mcp_servers:          &self.stores.mcp_servers,
+            environments:         &self.stores.environments,
+            integration_settings: &self.stores.integration_settings,
+        };
+        let outcome = settings_reconcile::reconcile_settings_file(
+            &stores,
+            server_settings.as_ref(),
+            manifest_run_defaults.as_ref(),
+            &manifest_environment_defaults,
+        )
+        .await
+        .context("reconciling settings.toml into SQLite stores")?;
+
+        *self
+            .reconciled_settings
+            .write()
+            .expect("reconciled settings lock poisoned") = outcome.refs;
+        *self
+            .manifest_run_file_defaults
+            .write()
+            .expect("manifest run defaults lock poisoned") = manifest_run_defaults;
+        self.refresh_manifest_run_settings_from_catalogs();
+        *self
+            .server_settings
+            .write()
+            .expect("server settings lock poisoned") = server_settings;
+        *self
+            .effective_web_url
+            .write()
+            .expect("effective web url lock poisoned") = effective_web_url;
+        *self.catalog.write().expect("catalog lock poisoned") = catalog;
+
+        if outcome.slack_changed && self.slack.is_started() {
+            match slack_supervisor::effective_settings(self).await {
+                Ok(slack_settings) => {
+                    if let Err(err) =
+                        slack_supervisor::SlackSupervisor::apply(self, &slack_settings).await
+                    {
+                        warn!(
+                            error = %err,
+                            "Restarting Slack after settings.toml reload failed"
+                        );
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        error = %err,
+                        "Reading Slack settings after settings.toml reload failed"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -2783,6 +2916,27 @@ fn build_prune_plan(
     })
 }
 
+fn effective_manifest_run_defaults(
+    file: &RunLayer,
+    reconciled: &settings_reconcile::ReconciledSettingsRefs,
+    acp_agents: &AcpAgentStore,
+    mcp_servers: &McpServerStore,
+) -> RunLayer {
+    let mut effective = match acp_agents.default_run_agent() {
+        Some(stored) => run_agent_default::overlay(file, &stored),
+        None => match &reconciled.acp_agent_id {
+            Some(id) if acp_agents.get(id).is_some() => {
+                run_agent_default::overlay_reconciled_acp_id(file, id)
+            }
+            _ => file.clone(),
+        },
+    };
+    run_agent_default::overlay_reconciled_mcps(&mut effective, &reconciled.mcp_server_ids, |id| {
+        mcp_servers.get(id).is_some()
+    });
+    effective
+}
+
 fn resolve_manifest_run_settings_with_catalog(
     manifest_run_defaults: &RunLayer,
     environment_store: &EnvironmentStore,
@@ -3021,14 +3175,40 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let current_effective_web_url =
         effective_web_url(&current_server_settings.server, |name| env_lookup(name));
     let current_manifest_run_defaults = Arc::new(resolved_settings.manifest_run_defaults);
+    let startup_reconciliation = {
+        let reconcile_pool = store_pool.clone();
+        let reconcile_acp_agents = Arc::clone(&acp_agent_store);
+        let reconcile_mcp_servers = Arc::clone(&mcp_server_store);
+        let reconcile_environments = Arc::clone(&environment_store);
+        let reconcile_integrations = Arc::clone(&integration_settings_store);
+        let reconcile_server = Arc::clone(&current_server_settings);
+        let reconcile_run = Arc::clone(&current_manifest_run_defaults);
+        let reconcile_envs = resolved_settings.manifest_environment_defaults;
+        load_store_blocking("settings.toml reconciliation", move || async move {
+            let stores = settings_reconcile::ReconciliationStores {
+                pool:                 &reconcile_pool,
+                acp_agents:           &reconcile_acp_agents,
+                mcp_servers:          &reconcile_mcp_servers,
+                environments:         &reconcile_environments,
+                integration_settings: &reconcile_integrations,
+            };
+            settings_reconcile::reconcile_settings_file(
+                &stores,
+                reconcile_server.as_ref(),
+                reconcile_run.as_ref(),
+                &reconcile_envs,
+            )
+            .await
+        })
+        .context("reconciling settings.toml into SQLite stores")?
+    };
     let current_manifest_run_settings = {
-        // The stored default run agent applies from startup.
-        let effective = match acp_agent_store.default_run_agent() {
-            Some(stored) => {
-                run_agent_default::overlay(current_manifest_run_defaults.as_ref(), &stored)
-            }
-            None => current_manifest_run_defaults.as_ref().clone(),
-        };
+        let effective = effective_manifest_run_defaults(
+            current_manifest_run_defaults.as_ref(),
+            &startup_reconciliation.refs,
+            &acp_agent_store,
+            &mcp_server_store,
+        );
         resolve_manifest_run_settings_with_catalog(
             &effective,
             &environment_store,
@@ -3192,6 +3372,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         llm_source,
         db_pool: store_pool,
         manifest_run_file_defaults: RwLock::new(current_manifest_run_defaults),
+        reconciled_settings: RwLock::new(startup_reconciliation.refs),
         manifest_run_settings: RwLock::new(current_manifest_run_settings),
         server_settings: RwLock::new(current_server_settings),
         effective_web_url: RwLock::new(current_effective_web_url),

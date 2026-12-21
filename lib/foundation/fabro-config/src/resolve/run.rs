@@ -566,7 +566,7 @@ pub(crate) fn resolve_enabled_mcps(
               fail at the run boundary in \
               fabro_workflow::operations::start::runtime_mcp_server"
 )]
-pub(crate) fn resolve_mcp_entry(name: &str, entry: &McpEntryLayer) -> McpServerSettings {
+pub fn resolve_mcp_entry(name: &str, entry: &McpEntryLayer) -> McpServerSettings {
     let transport = match entry {
         McpEntryLayer::Stdio {
             script,

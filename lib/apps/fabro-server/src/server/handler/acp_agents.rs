@@ -219,7 +219,9 @@ async fn reset_run_agent_default(
 }
 
 /// The default run agent: the stored one (`web`), else what `settings.toml`
-/// and the built-in default give (`settings_file`).
+/// and the built-in default give (`settings_file`). When `settings.toml`
+/// declared an inline command that was reconciled into the SQLite catalog,
+/// `acp_agent_id` points at that catalog record as well.
 fn run_agent_default_view(state: &AppState) -> RunAgentDefault {
     if let Some(stored) = state.acp_agent_store().default_run_agent() {
         return RunAgentDefault {
@@ -230,11 +232,14 @@ fn run_agent_default_view(state: &AppState) -> RunAgentDefault {
         };
     }
     let file = run_agent_default::file_default(&state.manifest_run_file_defaults());
+    let acp_agent_id = file
+        .acp_agent_id
+        .or_else(|| state.reconciled_acp_agent_id_if_present());
     RunAgentDefault {
-        backend:      file.backend,
-        acp_agent_id: file.acp_agent_id,
-        acp_command:  file.acp_command,
-        source:       RunAgentDefaultSource::SettingsFile,
+        backend: file.backend,
+        acp_agent_id,
+        acp_command: file.acp_command,
+        source: RunAgentDefaultSource::SettingsFile,
     }
 }
 

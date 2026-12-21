@@ -173,6 +173,47 @@ impl McpServerStore {
         self.write_defs().remove(id);
         Ok(())
     }
+
+    /// Insert or replace an MCP server definition managed by `settings.toml`
+    /// reconciliation.
+    pub async fn upsert_reconciled(
+        &self,
+        draft: McpServerDraft,
+    ) -> Result<McpServerDefinition, McpServerStoreError> {
+        let (id, replace) = draft.into();
+        let (definition, _) = model::definition_from_replace(id.clone(), replace)?;
+        let _mutation = self.mutations.lock().await;
+        let row = McpServerSqlRow::from_definition(&definition)?;
+        let mut transaction = self.pool.begin().await?;
+        bind_definition(sqlx::query(UPSERT_DEFINITION_SQL), row)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        self.write_defs().insert(id, definition.clone());
+        Ok(definition)
+    }
+
+    /// Delete `id` only when its revision still matches `expected`. Returns
+    /// `true` if the row was deleted.
+    pub async fn delete_if_revision(
+        &self,
+        id: &McpServerId,
+        expected: &McpServerRevision,
+    ) -> Result<bool, McpServerStoreError> {
+        let _mutation = self.mutations.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let result = sqlx::query("DELETE FROM mcp_servers WHERE id = ? AND revision = ?")
+            .bind(id.as_str())
+            .bind(expected.as_str())
+            .execute(&mut *transaction)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        transaction.commit().await?;
+        self.write_defs().remove(id);
+        Ok(true)
+    }
 }
 
 async fn load_definitions(
@@ -604,6 +645,38 @@ UPDATE mcp_servers SET
     startup_timeout_secs = ?,
     tool_timeout_secs = ?
 WHERE id = ? AND revision = ?
+";
+
+const UPSERT_DEFINITION_SQL: &str = r"
+INSERT INTO mcp_servers (
+    revision,
+    display_name,
+    description,
+    transport_type,
+    protocol,
+    command_json,
+    url,
+    port,
+    env_json,
+    headers_json,
+    startup_timeout_secs,
+    tool_timeout_secs,
+    id
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    revision = excluded.revision,
+    display_name = excluded.display_name,
+    description = excluded.description,
+    transport_type = excluded.transport_type,
+    protocol = excluded.protocol,
+    command_json = excluded.command_json,
+    url = excluded.url,
+    port = excluded.port,
+    env_json = excluded.env_json,
+    headers_json = excluded.headers_json,
+    startup_timeout_secs = excluded.startup_timeout_secs,
+    tool_timeout_secs = excluded.tool_timeout_secs
 ";
 
 pub async fn import_legacy_directory_once(

@@ -91,6 +91,14 @@ impl IntegrationSettingsStore {
         .await?;
         Ok(())
     }
+
+    pub(crate) async fn clear_slack(&self) -> Result<(), IntegrationSettingsError> {
+        sqlx::query("DELETE FROM integration_settings WHERE integration = ?")
+            .bind(SLACK)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -1062,14 +1062,18 @@ fabro_mcp = "http"
             .expect("the agent is stored");
         state.refresh_manifest_run_settings_from_catalogs();
 
-        // Nothing stored: the file's inline agent, on both paths.
+        // Nothing stored: the file's inline agent is reconciled into the
+        // catalog and resolves identically on both paths.
         let resolved = state.manifest_run_settings().expect("settings resolve");
-        let acp = resolved.agent.acp.expect("the file's agent");
-        assert_eq!(acp.command.as_deref(), Some("file-agent --acp"));
+        let acp = resolved.agent.acp.expect("the file's reconciled agent");
+        assert_eq!(acp.id, None);
+        let config = acp.config.expect("the reconciled agent's launch");
+        assert_eq!(config.command, "file-agent");
+        assert_eq!(config.args, ["--acp"]);
         assert_eq!(acp.model.as_deref(), Some("file-model"));
         assert_eq!(
-            petri_run_agent(&state)["acp"]["command"].as_str(),
-            Some("file-agent --acp")
+            petri_run_agent(&state)["acp"]["id"].as_str(),
+            Some("file-agent")
         );
 
         // A stored catalog agent replaces the file's agent and its model
@@ -1109,7 +1113,33 @@ fabro_mcp = "http"
         };
         assert_overlaid(&state);
 
-        // A settings reload changes the file; the stored default still wins.
+        // An unrelated settings reload leaves [run.agent] unchanged; the
+        // stored default still wins.
+        let unrelated_reload = r#"
+[run.execution]
+mode = "dry_run"
+
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "file-agent --acp"
+model = "file-model"
+reasoning_effort = "low"
+fabro_mcp = "http"
+"#;
+        state
+            .replace_runtime_settings(resolved_runtime_settings_for_tests(
+                default_test_server_settings(),
+                run_defaults(unrelated_reload),
+                fabro_config::LlmLayer::default(),
+            ))
+            .expect("the unrelated settings reload");
+        assert_overlaid(&state);
+
+        // When an administrator changes [run.agent] in settings.toml,
+        // reconciliation updates the catalog and clears the stale web override
+        // so the file's change takes effect immediately.
         let reloaded = r#"
 [run.agent]
 backend = "api"
@@ -1125,9 +1155,19 @@ fabro_mcp = "http"
                 fabro_config::LlmLayer::default(),
             ))
             .expect("the settings reload");
-        assert_overlaid(&state);
+        assert_eq!(store.default_run_agent(), None);
+        assert!(
+            store
+                .get(&fabro_types::AcpAgentId::new("another-agent").unwrap())
+                .is_some()
+        );
+        assert!(
+            store
+                .get(&fabro_types::AcpAgentId::new("file-agent").unwrap())
+                .is_none()
+        );
 
-        // The API backend stored: the file's inline agent stays for nodes
+        // The API backend stored: the file's reconciled agent stays for nodes
         // that name ACP themselves.
         store
             .set_default_run_agent(
@@ -1144,13 +1184,18 @@ fabro_mcp = "http"
         assert_eq!(agent["backend"].as_str(), Some("api"));
         assert_eq!(agent["acp"]["command"].as_str(), Some("another-agent"));
 
-        // Reset: the file again.
+        // Reset: the file again, resolved through the reconciled catalog agent.
         store.clear_default_run_agent().await.expect("reset");
         state.refresh_manifest_run_settings_from_catalogs();
         let resolved = state.manifest_run_settings().expect("settings resolve");
         assert_eq!(resolved.agent.backend, Some(fabro_types::AgentBackend::Api));
         assert_eq!(
-            resolved.agent.acp.and_then(|acp| acp.command).as_deref(),
+            resolved
+                .agent
+                .acp
+                .and_then(|acp| acp.config)
+                .map(|cfg| cfg.command)
+                .as_deref(),
             Some("another-agent")
         );
     }

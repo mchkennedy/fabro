@@ -170,7 +170,29 @@ describe("SettingsAcpAgents route", () => {
     expect(text).toContain("The command must exist in the sandbox image.");
   });
 
-  test("loads the default from settings.toml and shows an inline agent command read-only", () => {
+  test("loads a reconciled settings.toml default with its catalog agent selected", () => {
+    runDefault = {
+      backend:      "acp",
+      acp_agent_id: "claude",
+      acp_command:  "claude-agent-acp --verbose",
+      source:       "settings_file",
+    };
+    const text = render();
+
+    expect(select("Default backend").props.value).toBe("acp");
+    expect(select("Default ACP agent").props.value).toBe("claude");
+    expect(text).toContain("This value comes from settings.toml");
+    expect(text).toContain("Synced from settings.toml into the ACP agents catalog below.");
+    expect(text).toContain("claude-agent-acp --verbose");
+    expect(buttons("Reset to settings file")).toHaveLength(0);
+    // Reconciled catalog agent is selected, so it can be pinned as a web override.
+    expect(button("Save").props.disabled).toBe(false);
+    expect(text).not.toContain("Choose an agent to use the ACP agent backend.");
+    expect(text).not.toContain("Create an ACP agent below before choosing");
+  });
+
+  test("loads an inline-only settings.toml default without a misleading missing-agent error", () => {
+    agents = { data: [], meta: { total: 0 } };
     runDefault = {
       backend:      "acp",
       acp_agent_id: null,
@@ -183,10 +205,22 @@ describe("SettingsAcpAgents route", () => {
     expect(select("Default ACP agent").props.value).toBe("");
     expect(text).toContain("This value comes from settings.toml");
     expect(text).toContain("claude-agent-acp --verbose");
+    expect(text).toContain("Active via inline command in settings.toml.");
+    expect(text).not.toContain("Create an ACP agent below before choosing the ACP agent backend.");
     expect(buttons("Reset to settings file")).toHaveLength(0);
-    // `acp` needs a catalog agent before it can be saved.
+    // `acp` still needs a catalog agent before a web override can be saved.
     expect(button("Save").props.disabled).toBe(true);
-    expect(text).toContain("Choose an agent to use the ACP agent backend.");
+  });
+
+  test("warns when switching to ACP with no catalog agents and no inline settings command", async () => {
+    agents = { data: [], meta: { total: 0 } };
+    render();
+    await choose("Default backend", "acp");
+
+    expect(textContent(renderer.root)).toContain(
+      "Create an ACP agent below before choosing the ACP agent backend.",
+    );
+    expect(button("Save").props.disabled).toBe(true);
   });
 
   test("saves the chosen backend and agent, then stores the response", async () => {

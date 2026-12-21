@@ -101,7 +101,12 @@ function NewAgentButton() {
 // The panel's selects start from the server's value; a new server value (after
 // a save, a reset, or a revalidation) remounts the panel instead of syncing.
 function runDefaultKey(current: RunAgentDefault): string {
-  return [current.source, current.backend, current.acp_agent_id ?? ""].join("|");
+  return [
+    current.source,
+    current.backend,
+    current.acp_agent_id ?? "",
+    current.acp_command ?? "",
+  ].join("|");
 }
 
 function RunAgentDefaultPanel({
@@ -123,6 +128,11 @@ function RunAgentDefaultPanel({
 
   const fromFile = current.source === "settings_file";
   const missingAgent = backend === RunAgentBackend.ACP && agentId === "";
+  // When settings.toml already satisfies `backend = "acp"` with an inline
+  // command (for example if its catalog entry was deleted), runs are not
+  // broken; only saving a web override requires picking a catalog agent.
+  const activeFromInlineCommand =
+    fromFile && missingAgent && Boolean(current.acp_command);
   const unchanged = backend === current.backend && agentId === (current.acp_agent_id ?? "");
   // A value from settings.toml can be saved as is: that pins it on the server.
   const canSave = pending === null && !missingAgent && (fromFile || !unchanged);
@@ -210,7 +220,14 @@ function RunAgentDefaultPanel({
               </option>
             ))}
           </select>
-          {missingAgent ? (
+          {activeFromInlineCommand ? (
+            <p className="ml-0.5 text-xs/5 text-fg-3">
+              Active via inline command in settings.toml.{" "}
+              {agents.length === 0
+                ? "Create an ACP agent below to manage it or save an override here."
+                : "Choose an agent to save an override here."}
+            </p>
+          ) : missingAgent ? (
             <p className="ml-0.5 text-xs/5 text-amber">
               {agents.length === 0
                 ? "Create an ACP agent below before choosing the ACP agent backend."
@@ -222,7 +239,11 @@ function RunAgentDefaultPanel({
       {fromFile && current.acp_command ? (
         <Row
           title="Agent command in settings.toml"
-          help="settings.toml names this agent command inline instead of a catalog agent. Saving a default here replaces it."
+          help={
+            current.acp_agent_id
+              ? "Synced from settings.toml into the ACP agents catalog below. Saving here pins a server override; editing settings.toml updates it automatically."
+              : "settings.toml names this agent command inline instead of a catalog agent. Saving a default here replaces it."
+          }
         >
           <Mono title={current.acp_command}>{current.acp_command}</Mono>
         </Row>
