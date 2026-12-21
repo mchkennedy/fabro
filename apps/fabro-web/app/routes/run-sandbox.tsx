@@ -1,10 +1,12 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ArrowTopRightOnSquareIcon } from "@heroicons/react/20/solid";
 
 import TerminalView from "../components/terminal-view";
 import { TERMINAL_DOCK_CLEARANCE_CLASS } from "../components/terminal-view-helpers";
 import { EmptyState, ErrorState } from "../components/state";
+import { PRIMARY_BUTTON_CLASS } from "../components/ui";
+import { apiData, humanInTheLoopApi } from "../lib/api-client";
 import {
   formatAbsoluteTs,
   formatBytesAsMemory,
@@ -12,6 +14,7 @@ import {
   formatDurationMs,
 } from "../lib/format";
 import { useRun, useRunSandboxDetails, useRunState } from "../lib/queries";
+import { isTerminalRunStatus } from "../lib/run-actions";
 import {
   SANDBOX_LIFECYCLE_DISPLAY,
   sandboxInstance,
@@ -25,6 +28,7 @@ import type {
   SandboxDetails,
   SandboxNetworkPolicy,
   SandboxResources,
+  SandboxState,
 } from "@qltysh/fabro-api-client";
 import FilesystemPanel from "./run-sandbox/filesystem-panel";
 import ServicesPanel from "./run-sandbox/services-panel";
@@ -330,6 +334,99 @@ function SandboxLifecycleStateView({
   return <EmptyState title={title} description={description} action={action} />;
 }
 
+/**
+ * Whether the panels may reach into the sandbox: `open` mounts them, `closed`
+ * asks for an explicit start first, and `loading` waits for the sandbox's
+ * state. A local sandbox is the host itself, which nothing starts.
+ */
+export function sandboxPanelAccess({
+  provider,
+  state,
+  loading,
+  runEnded,
+}: {
+  provider: string | null;
+  state: SandboxState | null;
+  loading: boolean;
+  runEnded: boolean;
+}): "open" | "closed" | "loading" {
+  if (provider === "local" || state === "running") return "open";
+  if (state === null && loading) return "loading";
+  if (state === null || state === "unknown") return runEnded ? "closed" : "open";
+  return "closed";
+}
+
+function StartSandboxPrompt({
+  runId,
+  mode,
+  state,
+  leading,
+  onStarted,
+}: {
+  runId: string;
+  mode: SandboxMode;
+  state: SandboxState | null;
+  leading: React.ReactNode;
+  onStarted: (details: SandboxDetails) => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const gone = state === "deleting" || state === "deleted";
+
+  const start = async () => {
+    setPending(true);
+    setError(null);
+    try {
+      onStarted(await apiData(() => humanInTheLoopApi.startRunSandbox(runId)));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not start the sandbox.");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const label = mode === "terminal" ? "Start & connect terminal" : "Start sandbox";
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mb-2 flex shrink-0 flex-wrap items-center gap-3">{leading}</div>
+      <div className="flex min-h-0 flex-1 items-center justify-center">
+        {gone ? (
+          <EmptyState
+            title="Sandbox deleted"
+            description="This run's sandbox no longer exists, so it can't be started."
+          />
+        ) : (
+          <EmptyState
+            title={
+              state === null || state === "unknown"
+                ? "Sandbox is not running"
+                : `Sandbox is ${SANDBOX_STATE_DISPLAY[state].label.toLowerCase()}`
+            }
+            description="Start it to open a terminal, browse its files or reach its services. After the run has ended, it stops again on its own once it is idle."
+            action={
+              <>
+                <button
+                  type="button"
+                  className={PRIMARY_BUTTON_CLASS}
+                  disabled={pending}
+                  onClick={() => void start()}
+                >
+                  {pending ? "Starting…" : label}
+                </button>
+                {error ? (
+                  <p role="alert" className="mt-3 max-w-[48ch] text-sm/6 text-coral">
+                    {error}
+                  </p>
+                ) : null}
+              </>
+            }
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function RunSandbox({ params }: { params: { id: string } }) {
   const runStateQuery = useRunState(params.id);
   const runQuery = useRun(params.id);
@@ -345,6 +442,15 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
     ?? sandboxInstance(lifecycleSandbox)?.provider
     ?? null;
   const ready = lifecycleReady || !!details;
+  const sandboxState = details?.status.state ?? null;
+  const access = sandboxPanelAccess({
+    provider,
+    state:    sandboxState,
+    loading:  sandboxQuery.isLoading || lifecycleSourcesLoading,
+    runEnded: isTerminalRunStatus(
+      runQuery.data?.lifecycle.status.kind ?? runStateQuery.data?.status?.kind,
+    ),
+  });
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedMode = useMemo(
     () => normalizeSandboxMode(searchParams.get("mode")),
@@ -413,6 +519,16 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
             <div className="flex min-h-0 flex-1 items-center justify-center">
               <SandboxLifecycleStateView sandbox={lifecycleSandbox} />
             </div>
+          ) : access === "loading" ? null : access === "closed" ? (
+            <StartSandboxPrompt
+              key={params.id}
+              runId={params.id}
+              mode={mode}
+              state={sandboxState}
+              leading={modeToggle}
+              onStarted={(started) =>
+                void sandboxQuery.mutate(started, { revalidate: false })}
+            />
           ) : (() => {
             if (mode === "terminal") {
               return <TerminalView runId={params.id} leading={modeToggle} />;

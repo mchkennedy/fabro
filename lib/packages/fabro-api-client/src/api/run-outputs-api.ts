@@ -35,7 +35,7 @@ import type { RunUsage } from '../models';
 export const RunOutputsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
-         * Returns commits on the run branch since the run\'s base SHA, sourced directly from sandbox Git.  The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
+         * Returns commits on the run branch since the run\'s base SHA, sourced from the sandbox\'s Git while it runs, else from the run\'s recorded checkpoints (see `meta.source`). A stopped sandbox is not started.  The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
          * @summary List Run Commits
          * @param {string} id Unique run identifier (ULID).
          * @param {number} [limit] Maximum number of commits to return. Defaults to 100 and is capped at 100.
@@ -194,7 +194,7 @@ export const RunOutputsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = RunOutputsApiAxiosParamCreator(configuration)
     return {
         /**
-         * Returns commits on the run branch since the run\'s base SHA, sourced directly from sandbox Git.  The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
+         * Returns commits on the run branch since the run\'s base SHA, sourced from the sandbox\'s Git while it runs, else from the run\'s recorded checkpoints (see `meta.source`). A stopped sandbox is not started.  The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
          * @summary List Run Commits
          * @param {string} id Unique run identifier (ULID).
          * @param {number} [limit] Maximum number of commits to return. Defaults to 100 and is capped at 100.
@@ -248,7 +248,7 @@ export const RunOutputsApiFactory = function (configuration?: Configuration, bas
     const localVarFp = RunOutputsApiFp(configuration)
     return {
         /**
-         * Returns commits on the run branch since the run\'s base SHA, sourced directly from sandbox Git.  The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
+         * Returns commits on the run branch since the run\'s base SHA, sourced from the sandbox\'s Git while it runs, else from the run\'s recorded checkpoints (see `meta.source`). A stopped sandbox is not started.  The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
          * @summary List Run Commits
          * @param {string} id Unique run identifier (ULID).
          * @param {number} [limit] Maximum number of commits to return. Defaults to 100 and is capped at 100.
@@ -291,7 +291,7 @@ export const RunOutputsApiFactory = function (configuration?: Configuration, bas
  */
 export class RunOutputsApi extends BaseAPI {
     /**
-     * Returns commits on the run branch since the run\'s base SHA, sourced directly from sandbox Git.  The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
+     * Returns commits on the run branch since the run\'s base SHA, sourced from the sandbox\'s Git while it runs, else from the run\'s recorded checkpoints (see `meta.source`). A stopped sandbox is not started.  The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
      * @summary List Run Commits
      * @param {string} id Unique run identifier (ULID).
      * @param {number} [limit] Maximum number of commits to return. Defaults to 100 and is capped at 100.

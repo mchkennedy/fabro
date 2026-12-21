@@ -28,11 +28,11 @@ mock.module("../../components/ui", () => ({
 }));
 mock.module("../../lib/queries", () => ({ useRunPullRequest: () => ({ data: undefined }) }));
 
-const { RunDetailHeader, runHeaderStatusLabel } = await import("./header");
+const { RunDetailHeader, liveRunElapsed, runHeaderStatusLabel } = await import("./header");
 const { buildRunDetailRun } = await import("./model");
 mock.restore();
 
-function render(summary: Run) {
+function render(summary: Run, now = Date.parse("2026-12-01T12:05:00Z")) {
   act(() => {
     renderer = TestRenderer.create(
       <MemoryRouter>
@@ -41,7 +41,7 @@ function render(summary: Run) {
           run={buildRunDetailRun(summary)}
           summary={summary}
           fullHeight={false}
-          now={Date.parse("2026-12-01T12:05:00Z")}
+          now={now}
           actions={{
             approval: { visible: false, pending: false, onApprove: () => {} },
             menu: {} as any,
@@ -110,5 +110,38 @@ describe("RunDetailHeader", () => {
     render(blocked);
     expect(textContent(renderer.root)).toContain("Blocked · Awaiting input");
     expect(runHeaderStatusLabel(makeProjectRun("run-2"), "Running")).toBe("Running");
+  });
+
+  const startedAt = "2026-12-01T12:01:00Z";
+  const at = (secs: number) => Date.parse(startedAt) + secs * 1000;
+  function runWithStatus(status: Run["lifecycle"]["status"], completedAt: string | null = null) {
+    const run = makeProjectRun("run-1");
+    return {
+      ...run,
+      lifecycle: { ...run.lifecycle, status },
+      timestamps: { ...run.timestamps, started_at: startedAt, completed_at: completedAt },
+      timing: { wall_time_ms: 90_000, active_time_ms: 0, inference_time_ms: 0, tool_time_ms: 0 },
+    } as Run;
+  }
+
+  test("counts a live run's duration up from its start", () => {
+    for (const status of [
+      { kind: "starting" },
+      { kind: "running" },
+      { kind: "blocked", blocked_reason: "human_input_required" },
+    ] as Run["lifecycle"]["status"][]) {
+      const run = runWithStatus(status);
+      expect(liveRunElapsed(run, at(241))).toBe("4m 1s");
+      expect(liveRunElapsed(run, at(242))).toBe("4m 2s");
+    }
+    render(runWithStatus({ kind: "running" }), at(242));
+    expect(textContent(renderer.root)).toContain("4m 2s");
+  });
+
+  test("a finished run keeps its recorded duration", () => {
+    const run = runWithStatus({ kind: "succeeded", reason: "completed" }, "2026-12-01T12:02:30Z");
+    expect(liveRunElapsed(run, at(9_999))).toBeNull();
+    render(run, at(9_999));
+    expect(textContent(renderer.root)).toContain("1m 30s");
   });
 });

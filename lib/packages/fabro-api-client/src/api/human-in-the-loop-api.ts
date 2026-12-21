@@ -797,6 +797,46 @@ export const HumanInTheLoopApiAxiosParamCreator = function (configuration?: Conf
             };
         },
         /**
+         * Starts the run\'s retained sandbox when it is stopped and returns its details. A sandbox that is already running is left as it is. The read endpoints of a run\'s sandbox never start it; they answer `409` with the code `sandbox_stopped` until this is called. Once the run has ended, a sandbox started here is stopped again after 20 minutes without terminal or API activity.
+         * @summary Start Run Sandbox
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        startRunSandbox: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('startRunSandbox', 'id', id)
+            const localVarPath = `/api/v1/runs/{id}/sandbox/start`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Send a mid-run steering message to a live agent stage of a running run: the stage `stage` names, or the run\'s one live agent stage. Without `interrupt`, the text is guidance for the stage\'s session, run as a follow-up turn once its current answer is reached. With `interrupt=true`, the stage\'s current model turn (the model request and the tool calls it is running) is stopped first, the session is kept, and the text is the stage\'s next input. The control is forwarded to the run\'s worker, and the worker\'s answer is this response: `202` with `outcome: delivered` (and the stage\'s label) once the worker delivered it, `409` with the refusal\'s code when the worker or Petri refused it, and `202` with `outcome: pending` when the worker gave no answer within the wait (5 s). A refused control is also a `run.notice` record on the run\'s event stream under the same code (`steer_refused`, `no_live_turn`, `no_such_stage`, `interrupt_refused`).
          * @summary Steer Run
          * @param {string} id Unique run identifier (ULID).
@@ -1126,6 +1166,19 @@ export const HumanInTheLoopApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Starts the run\'s retained sandbox when it is stopped and returns its details. A sandbox that is already running is left as it is. The read endpoints of a run\'s sandbox never start it; they answer `409` with the code `sandbox_stopped` until this is called. Once the run has ended, a sandbox started here is stopped again after 20 minutes without terminal or API activity.
+         * @summary Start Run Sandbox
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async startRunSandbox(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SandboxDetails>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.startRunSandbox(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['HumanInTheLoopApi.startRunSandbox']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Send a mid-run steering message to a live agent stage of a running run: the stage `stage` names, or the run\'s one live agent stage. Without `interrupt`, the text is guidance for the stage\'s session, run as a follow-up turn once its current answer is reached. With `interrupt=true`, the stage\'s current model turn (the model request and the tool calls it is running) is stopped first, the session is kept, and the text is the stage\'s next input. The control is forwarded to the run\'s worker, and the worker\'s answer is this response: `202` with `outcome: delivered` (and the stage\'s label) once the worker delivered it, `409` with the refusal\'s code when the worker or Petri refused it, and `202` with `outcome: pending` when the worker gave no answer within the wait (5 s). A refused control is also a `run.notice` record on the run\'s event stream under the same code (`steer_refused`, `no_live_turn`, `no_such_stage`, `interrupt_refused`).
          * @summary Steer Run
          * @param {string} id Unique run identifier (ULID).
@@ -1340,6 +1393,16 @@ export const HumanInTheLoopApiFactory = function (configuration?: Configuration,
          */
         startRunPair(id: string, pairStartRequest: PairStartRequest, options?: RawAxiosRequestConfig): AxiosPromise<PairRecord> {
             return localVarFp.startRunPair(id, pairStartRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Starts the run\'s retained sandbox when it is stopped and returns its details. A sandbox that is already running is left as it is. The read endpoints of a run\'s sandbox never start it; they answer `409` with the code `sandbox_stopped` until this is called. Once the run has ended, a sandbox started here is stopped again after 20 minutes without terminal or API activity.
+         * @summary Start Run Sandbox
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        startRunSandbox(id: string, options?: RawAxiosRequestConfig): AxiosPromise<SandboxDetails> {
+            return localVarFp.startRunSandbox(id, options).then((request) => request(axios, basePath));
         },
         /**
          * Send a mid-run steering message to a live agent stage of a running run: the stage `stage` names, or the run\'s one live agent stage. Without `interrupt`, the text is guidance for the stage\'s session, run as a follow-up turn once its current answer is reached. With `interrupt=true`, the stage\'s current model turn (the model request and the tool calls it is running) is stopped first, the session is kept, and the text is the stage\'s next input. The control is forwarded to the run\'s worker, and the worker\'s answer is this response: `202` with `outcome: delivered` (and the stage\'s label) once the worker delivered it, `409` with the refusal\'s code when the worker or Petri refused it, and `202` with `outcome: pending` when the worker gave no answer within the wait (5 s). A refused control is also a `run.notice` record on the run\'s event stream under the same code (`steer_refused`, `no_live_turn`, `no_such_stage`, `interrupt_refused`).
@@ -1563,6 +1626,17 @@ export class HumanInTheLoopApi extends BaseAPI {
      */
     public startRunPair(id: string, pairStartRequest: PairStartRequest, options?: RawAxiosRequestConfig) {
         return HumanInTheLoopApiFp(this.configuration).startRunPair(id, pairStartRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Starts the run\'s retained sandbox when it is stopped and returns its details. A sandbox that is already running is left as it is. The read endpoints of a run\'s sandbox never start it; they answer `409` with the code `sandbox_stopped` until this is called. Once the run has ended, a sandbox started here is stopped again after 20 minutes without terminal or API activity.
+     * @summary Start Run Sandbox
+     * @param {string} id Unique run identifier (ULID).
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public startRunSandbox(id: string, options?: RawAxiosRequestConfig) {
+        return HumanInTheLoopApiFp(this.configuration).startRunSandbox(id, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

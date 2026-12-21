@@ -33,12 +33,14 @@ import type { Run } from "../../data/runs";
 import {
   formatAbsoluteTs,
   formatDurationMs,
+  formatDurationSecs,
   formatRelativeTime,
 } from "../../lib/format";
 import { classNames } from "../../lib/class-names";
 import { pullRequestStatus } from "../../lib/pull-request-status";
 import { useRunPullRequest } from "../../lib/queries";
 import { sandboxRuntime } from "../../lib/run-sandbox-lifecycle";
+import { elapsedSecsSince } from "../../lib/time";
 import { ActionsMenu, type ActionsMenuProps } from "./actions";
 import type { RunDetailRun } from "./model";
 
@@ -60,6 +62,27 @@ export function runHeaderStatusLabel(summary: Pick<Run, "lifecycle">, label: str
     return "Blocked · Awaiting input";
   }
   return label;
+}
+
+const LIVE_CLOCK_STATUSES: ReadonlySet<string> = new Set(["starting", "running", "blocked"]);
+
+/** Whether the run's duration is still growing, so the header counts it up. */
+export function runClockIsLive(summary: Pick<Run, "lifecycle" | "timestamps">): boolean {
+  return (
+    summary.timestamps.completed_at == null &&
+    LIVE_CLOCK_STATUSES.has(summary.lifecycle.status.kind)
+  );
+}
+
+/** The run's duration as of `now`, in the stage sidebar's format, while it is
+ * live; `null` once it is settled or when the run has not started. */
+export function liveRunElapsed(
+  summary: Pick<Run, "lifecycle" | "timestamps">,
+  now: number,
+): string | null {
+  if (!runClockIsLive(summary)) return null;
+  const secs = elapsedSecsSince(summary.timestamps.started_at, now);
+  return secs === null ? null : formatDurationSecs(secs);
 }
 
 export function RunDetailHeader({
@@ -85,6 +108,13 @@ export function RunDetailHeader({
     summary.workflow.node_count > 0 ||
     summary.workflow.edge_count > 0 ||
     Object.keys(summary.labels).length > 0;
+  const elapsed = liveRunElapsed(summary, now) ?? run.elapsed;
+  const durationChip = elapsed ? (
+    <span className="flex items-center gap-1.5 font-mono text-xs text-fg-muted tabular-nums">
+      <ClockIcon className="size-3.5" aria-hidden="true" />
+      {elapsed}
+    </span>
+  ) : null;
   const statusBadge = (
     <span className="flex items-center gap-1.5">
       <span className={`size-2 rounded-full ${run.statusDot}`} />
@@ -195,7 +225,7 @@ export function RunDetailHeader({
             ) : (
               workflowChip
             )}
-            {run.elapsed && summary.timing && (
+            {durationChip && summary.timing ? (
               <HoverCard
                 content={
                   <DurationPopover
@@ -206,11 +236,10 @@ export function RunDetailHeader({
                   />
                 }
               >
-                <span className="flex items-center gap-1.5 font-mono text-xs text-fg-muted">
-                  <ClockIcon className="size-3.5" aria-hidden="true" />
-                  {run.elapsed}
-                </span>
+                {durationChip}
               </HoverCard>
+            ) : (
+              durationChip
             )}
             {run.lastEventAt && (
               <Tooltip label={`Last event ${formatAbsoluteTs(run.lastEventAt)}`}>
