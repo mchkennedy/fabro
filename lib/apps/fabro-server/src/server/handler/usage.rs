@@ -38,7 +38,7 @@ fn run_stage_from_projection(
         .unzip();
     RunStage {
         id: stage_id.clone(),
-        name: stage_id.node_id().to_owned(),
+        name: stage_display_name(graph, stage_id.node_id()),
         handler,
         usage: stage.usage,
         status: stage.effective_state(),
@@ -52,6 +52,44 @@ fn run_stage_from_projection(
         resumed_from_stage_id: stage.resumed_from_stage_id.clone(),
         parallel_group_id,
         parallel_branch_index,
+    }
+}
+
+/// The longest node label a stage shows as its name; a longer one is a
+/// prompt or question, not a name.
+const MAX_STAGE_NAME_CHARS: usize = 32;
+
+/// The name a stage shows: its node's label, or the last segment of the
+/// node id, humanized (`spec.gate` is `Gate`), when the label is no name:
+/// a human gate's is its question, one over [`MAX_STAGE_NAME_CHARS`] is a
+/// prompt, and an unlabelled imported stage's is its whole dotted id.
+fn stage_display_name(graph: &RunGraph, node_id: &str) -> String {
+    let Some(node) = graph.node(node_id) else {
+        return node_id.to_owned();
+    };
+    let label_is_name = node.kind != StageHandler::Human
+        && !node.label.trim().is_empty()
+        && node.label.chars().count() <= MAX_STAGE_NAME_CHARS
+        && !(node.label == node_id && node_id.contains('.'));
+    if label_is_name {
+        node.label.clone()
+    } else {
+        humanize_segment(node_id.rsplit('.').next().unwrap_or(node_id))
+    }
+}
+
+/// `gaps_review` as `Gaps review`: separators to spaces, the first letter
+/// capitalized.
+fn humanize_segment(segment: &str) -> String {
+    let spaced = segment
+        .split(['_', '-'])
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => segment.to_owned(),
     }
 }
 
@@ -92,6 +130,7 @@ async fn get_run_usage(
     };
 
     let rollup = usage_rollup_from_projection(&projection);
+    let graph = projection.spec().graph();
     let by_model = rollup
         .by_model
         .iter()
@@ -120,8 +159,8 @@ async fn get_run_usage(
                 model:      rollup_stage.and_then(|stage| stage.model.as_ref()).cloned(),
                 timing:     row.timing,
                 stage:      UsageStageRef {
-                    id:   row.node_id.clone(),
-                    name: row.node_id,
+                    name: stage_display_name(graph, &row.node_id),
+                    id:   row.node_id,
                 },
                 started_at: row.started_at,
                 state:      row.state,
@@ -189,4 +228,68 @@ fn stage_has_usage_row(stage: &StageProjection) -> bool {
         || stage.timing.is_some()
         || !usage_is_empty(&stage.usage)
         || stage.started_at.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use fabro_types::{RunGraph, RunGraphNode, StageHandler};
+
+    use super::{humanize_segment, stage_display_name};
+
+    fn graph(nodes: &[(&str, &str, StageHandler)]) -> RunGraph {
+        let mut graph = RunGraph::new("deliver");
+        for (id, label, kind) in nodes {
+            graph.nodes.insert((*id).to_string(), RunGraphNode {
+                label: (*label).to_string(),
+                kind:  *kind,
+            });
+        }
+        graph
+    }
+
+    #[test]
+    fn stage_names_use_short_labels_and_humanize_gates_and_long_prompts() {
+        let graph = graph(&[
+            ("plan", "Plan rollout", StageHandler::Agent),
+            ("implement.code", "implement.code", StageHandler::Agent),
+            ("spec.gate", "Approve the spec?", StageHandler::Human),
+            (
+                "architecture.gaps_review",
+                "Review the architecture for gaps and list each one",
+                StageHandler::Agent,
+            ),
+            (
+                "implement.inputs_ok",
+                "implement.inputs_ok",
+                StageHandler::Command,
+            ),
+            ("spec.inputs_ok", "Check inputs", StageHandler::Command),
+            ("blank", "   ", StageHandler::Command),
+            ("fan_out", "fan_out", StageHandler::Parallel),
+        ]);
+
+        assert_eq!(stage_display_name(&graph, "plan"), "Plan rollout");
+        assert_eq!(stage_display_name(&graph, "implement.code"), "Code");
+        assert_eq!(stage_display_name(&graph, "spec.gate"), "Gate");
+        assert_eq!(
+            stage_display_name(&graph, "architecture.gaps_review"),
+            "Gaps review"
+        );
+        assert_eq!(
+            stage_display_name(&graph, "implement.inputs_ok"),
+            "Inputs ok"
+        );
+        assert_eq!(stage_display_name(&graph, "spec.inputs_ok"), "Check inputs");
+        assert_eq!(stage_display_name(&graph, "blank"), "Blank");
+        assert_eq!(stage_display_name(&graph, "fan_out"), "fan_out");
+        assert_eq!(stage_display_name(&graph, "missing.node"), "missing.node");
+    }
+
+    #[test]
+    fn humanize_segment_spaces_separators_and_capitalizes() {
+        assert_eq!(humanize_segment("gaps_review"), "Gaps review");
+        assert_eq!(humanize_segment("fix-up"), "Fix up");
+        assert_eq!(humanize_segment("gate"), "Gate");
+        assert_eq!(humanize_segment("_"), "_");
+    }
 }
