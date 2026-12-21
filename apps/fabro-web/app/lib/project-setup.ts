@@ -45,6 +45,15 @@ export const DEFAULT_GATES: ProjectGates = {
   pre_pr:       "off",
 };
 
+/** Where the changelog can be kept beside the GitHub Releases, with the path to start from. */
+export const CHANGELOG_MODES = [
+  { id: "releases", label: "GitHub Releases only", path: null },
+  { id: "file", label: "One file in the repository", path: "CHANGELOG.md" },
+  { id: "files", label: "A file for each release", path: "docs/changelog/{version}.md" },
+] as const;
+
+export type ChangelogMode = (typeof CHANGELOG_MODES)[number]["id"];
+
 /** How each workflow leaves the pull request it opens, unless told otherwise. */
 export const DEFAULT_PULL_REQUESTS: ProjectPullRequests = "auto_merge";
 
@@ -67,6 +76,8 @@ export interface SetupState {
   pack:             ProjectPack;
   gates:            ProjectGates;
   pullRequests:     ProjectPullRequests;
+  /** Where the changelog is also kept; null keeps it in the GitHub Releases alone. */
+  changelogPath:    string | null;
   /** Edited command text by `commandKey`. */
   commandEdits:     Record<string, string>;
   overwrite:        boolean;
@@ -83,6 +94,7 @@ export type SetupAction =
   | { type: "set_pack"; pack: ProjectPack }
   | { type: "set_gates"; gates: ProjectGates }
   | { type: "set_pull_requests"; pullRequests: ProjectPullRequests }
+  | { type: "set_changelog_path"; path: string | null }
   | { type: "edit_command"; key: string; run: string }
   | { type: "reset_command"; key: string }
   | { type: "set_overwrite"; overwrite: boolean }
@@ -101,6 +113,7 @@ export function initialSetupState(): SetupState {
     pack:             "sdlc",
     gates:            DEFAULT_GATES,
     pullRequests:     DEFAULT_PULL_REQUESTS,
+    changelogPath:    null,
     commandEdits:     {},
     overwrite:        false,
     completed:        [],
@@ -181,6 +194,13 @@ export function setupReducer(state: SetupState, action: SetupAction): SetupState
         result:       null,
         pullRequests: action.pullRequests,
         completed:    uncompleteFrom(state.completed, "options"),
+      };
+    case "set_changelog_path":
+      return {
+        ...state,
+        result:        null,
+        changelogPath: action.path,
+        completed:     uncompleteFrom(state.completed, "options"),
       };
     case "edit_command":
       return {
@@ -318,6 +338,29 @@ export function commandTextProblem(text: string): string | null {
   return null;
 }
 
+/** A path with a placeholder in it names a file for each release. */
+export function changelogMode(path: string | null): ChangelogMode {
+  if (path === null) return "releases";
+  return path.includes("{") ? "files" : "file";
+}
+
+/** Why a changelog path would be refused, matching the server's rules. */
+export function changelogPathProblem(path: string | null): string | null {
+  if (path === null) return null;
+  const trimmed = path.trim();
+  if (!trimmed) return "Enter the path of the changelog.";
+  if (/[{}]/.test(trimmed.replaceAll("{date}", "").replaceAll("{version}", ""))) {
+    return "The only placeholders are {date} and {version}.";
+  }
+  const outside = trimmed
+    .split("/")
+    .some((part) => ["", ".", "..", ".git"].includes(part.toLowerCase()));
+  if (outside || /["\\\u0000-\u001f\u007f]/.test(trimmed)) {
+    return "Enter the path of a file inside the repository, such as CHANGELOG.md.";
+  }
+  return null;
+}
+
 /** The mode the analysis implies. */
 export function setupMode(state: SetupState): ProjectSetupMode {
   return state.analysis?.empty ? "initial_commit" : "pull_request";
@@ -340,6 +383,7 @@ export function baseRequest(state: SetupState): ProjectSetupPreviewRequest | nul
     stack:             detected && state.stack === "generic" ? null : state.stack,
     gates:             state.gates,
     pull_requests:     state.pullRequests,
+    changelog_path:    state.pack === "sdlc" ? state.changelogPath?.trim() || null : null,
     command_overrides: [],
     overwrite:         state.overwrite,
   };
@@ -442,6 +486,7 @@ export function parseSetupState(raw: string | null): SetupState {
       pullRequests:     isPullRequests(stored.pullRequests)
         ? stored.pullRequests
         : initial.pullRequests,
+      changelogPath:    typeof stored.changelogPath === "string" ? stored.changelogPath : null,
       commandEdits:     isStringRecord(stored.commandEdits) ? stored.commandEdits : {},
       overwrite:        stored.overwrite === true,
       completed:        Array.isArray(stored.completed)

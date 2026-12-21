@@ -276,6 +276,37 @@ describe("repository setup wizard", () => {
     expect(text(renderer)).toContain("Review the files");
   });
 
+  test("the changelog question offers the repository and needs a path in it", async () => {
+    const requests: ProjectSetupPreviewRequest[] = [];
+    previewFor = (request) => {
+      requests.push(request);
+      return preview();
+    };
+    seed(brownfield([{ type: "complete_step", step: "analysis" }]));
+    const renderer = render("/repositories/setup/options");
+    const paths = () =>
+      renderer.root.findAll((node) => node.type === "input" && node.props.type === "text");
+    expect(text(renderer)).toContain("GitHub Releases only");
+    expect(paths()).toHaveLength(0);
+
+    act(() => setupStore.write(
+      setupReducer(setupStore.read(), { type: "set_changelog_path", path: "CHANGELOG.md" }),
+    ));
+    act(() => paths()[0].props.onChange({ target: { value: "../CHANGELOG.md" } }));
+    expect(text(renderer)).toContain("inside the repository");
+    await submit(renderer);
+    expect(text(renderer)).not.toContain("Review the files");
+
+    act(() => paths()[0].props.onChange({ target: { value: "docs/{version}.md" } }));
+    await submit(renderer);
+    expect(setupStore.read().completed).toContain("options");
+    act(() => setupStore.write(
+      setupReducer(setupStore.read(), { type: "complete_step", step: "commands" }),
+    ));
+    render("/repositories/setup/review");
+    expect(requests.at(-1)?.changelog_path).toBe("docs/{version}.md");
+  });
+
   test("command edits are sent as overrides in the review request", () => {
     const requests: ProjectSetupPreviewRequest[] = [];
     previewFor = (request) => {
