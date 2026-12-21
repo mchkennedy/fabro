@@ -1134,6 +1134,95 @@ Known limits:
 - **`promotes_from` is recorded and orders nothing** until promotion (phase 3).
 - **`PlannedItemProgress::Merged` is never reported**; only a release is.
 
+### Phase 2 (release pull request mode)
+
+A project can keep its changelog, its version, or both in the repository. An
+approved release is then a commit and a pull request, and the tag and the GitHub
+Release follow the merge. With neither configured, the `release` workflow
+commits nothing and publishes as before.
+
+| Input in `workflow.toml` | What it does |
+|---|---|
+| `changelog_path` | Where the entry also goes. Empty by default. `{date}` and `{version}` are filled in. |
+| `changelog_mode` | `prepend` (one file) or `file_per_release`. |
+| `bump_command` | A shell command that writes the version, given as `$VERSION` and `$TAG`. Empty by default. |
+| `branch` | The base of the pull request. The server fills in the track's branch. |
+
+**How a release goes, end to end:**
+
+1. After the checks, `earlier` looks for an approval of this tag that a previous
+   run left on GitHub, and `prepare` runs the bump in a clean copy of the
+   candidate. A bump that fails therefore fails before anyone is asked.
+2. After the approval, `propose` makes one commit on the pinned `head_sha`: the
+   verified files, the bump and the entry. It pushes the commit to
+   `fabro/release/<tag>` and opens the pull request, and the run ends. The
+   commit's last line is `Fabro-Release: <tag>`.
+3. The release is `approved`. Its `pull_request` says where the pull request is
+   and what is in the way.
+4. After the merge **the server creates the tag and the GitHub Release**
+   (`releases/publish.rs`), and then settles the release as any other.
+
+**Which commit gets the tag.** The approved commit, when it is in the history of
+the merge: a merge commit or a fast-forward, also after the branch moved.
+Otherwise the commit the merge left, if its tree is the approved tree.
+Otherwise nothing is published, and the release fails with what to do. The server
+also refuses when the pull request no longer ends with the commit the run
+reported, when it merges into another branch than the track's, and when the
+commit is not a release commit on top of the `head_sha` that was cut.
+
+Choices the plan left open:
+
+- **The server learns the approved commit from the run**, from the context update
+  `release_pull_request` in its projection, and not from the pull request, which
+  anyone with write access can push to.
+- **When the server looks.** After a push webhook for the repository, when someone
+  opens the releases, and else every five minutes for as long as the pull request
+  is open. A failed try is repeated after ten minutes, a refused or closed one
+  after an hour. A refusal is remembered in memory only, so a restart looks again.
+- **A release that was cut without the server** (`fabro run release`) has no
+  record. Running the workflow again after the merge publishes it, under the same
+  rules for the tag, and asks nobody. The checks run again first: they are a goal
+  gate, and no run ends well without them.
+- **Closed without merging: `failed`**, with "reopen and merge it, or cut the
+  release again" as its failure. Reopening makes it `approved` again.
+  Cancelling an approved release keeps a later merge from publishing it.
+- **An automatic cut waits** while an approved release of the same track is not
+  merged (`release_track_busy`).
+- **The mode follows from the path at init**: a path with a placeholder is
+  `file_per_release`. The question has three answers: the GitHub Releases only,
+  one file, a file per release. `fabro repo init --changelog <path>` answers it
+  without a terminal, and `changelog_path` does in the setup API.
+- **The date is the day of the cut**, in UTC, so a second try writes the same file.
+- **An entry replaces what the file already says about its version**, and front
+  matter goes only into a file of its own.
+- **A release's own commit and the merge of its pull request are not changes**, in
+  the inventory and in the ledger.
+
+Tests: `workflow::release_pack` runs each stage against a throwaway repository,
+with both modes, the bump, a merge commit, a fast-forward, a rebase, a squash
+with and without the branch having moved, a closed pull request, and everything
+twice. `scenario::release` runs the workflow twice in the engine, before and
+after the merge. The server's tests do the same for its half against a fake
+GitHub, with the status at each step and publications that were cut short.
+Nothing has run against the real GitHub, and no single test has both halves.
+
+Known limits:
+
+- **GitHub's "Rebase and merge" always writes a new commit**, so it behaves as a
+  squash does. The pull request's text asks for a merge commit; the repository's
+  settings have to allow one.
+- **Nothing merges the release pull request by itself**, and its checks are the
+  repository's own.
+- **The release commit is not signed**, so a branch rule that requires signatures
+  blocks its merge.
+- **Stages that a project adds after `publish`** do not run when the server
+  publishes. A build that starts from the tag does.
+- **An approved release is not on the attention list.** It waits on GitHub.
+- **The approval is lost with the run.** Deleting the run of an approved release
+  makes it planned again, and the server no longer publishes its merge.
+- **A project that already has the workflow** has to take the new one, with
+  `fabro repo init --pack sdlc --force` or by hand.
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
@@ -1206,3 +1295,20 @@ Where the implementation differs from the decisions above, and why.
   are. The settings panel of phase 1 sends the old fields and must not clear them.
 - **The approver's choice needs `releases.plan`, not `releases.approve`**: it moves
   an item, as planning does.
+
+### Phase 2 (release pull request mode)
+
+- **D2 has one more status, `approved`.** The run has ended well and there is no
+  tag, which D2 calls failed. "In progress" and "waiting for approval" are not
+  true either: nothing runs, and the person has answered.
+- **The workflow opens the pull request itself**, and `[run.pull_request]` stays
+  off. The run's own branch has a commit for each stage and whatever the checks
+  left behind, and its pull request text is written by a model. This commit may
+  hold nothing that was not approved.
+- **`release.pull_request` and the approval are not stored.** They are read from
+  the run and from GitHub, as D2 has it for the rest.
+- **The bump is an input, not a stage a project adds.** A stage could change
+  files, but only `prepare` can put them on the candidate without moving a branch.
+- **Two parts create tags.** The server does it for the releases it cut, and the
+  workflow's `tag` stage does it when nothing is committed and for a release that
+  was cut from the command line, which the server does not know.
