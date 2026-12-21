@@ -91,6 +91,21 @@ describe("RunDetailHeader", () => {
     expect(textContent(chip)).toBe("RegCom");
   });
 
+  test("omits duplicate repo chip when project name matches repository name", () => {
+    render(
+      makeProjectRun("run-1", {
+        title: "Ship dark mode",
+        workflow: deliverWorkflow,
+        repository: { name: "mchkennedy/regcom", owner: "mchkennedy", provider: "github", url: null, branch: null },
+        project: { id: "regcom", name: "regcom" },
+      }),
+    );
+
+    const metadataMatches = textContent(renderer.root).match(/regcom/gi) ?? [];
+    // Once in the breadcrumb and once as the clickable project chip (not duplicated by repoChip).
+    expect(metadataMatches).toHaveLength(2);
+  });
+
   test("falls back to the runs list when the run is on no project", () => {
     render(makeProjectRun("run-1", { title: "Ship dark mode", workflow: deliverWorkflow }));
 

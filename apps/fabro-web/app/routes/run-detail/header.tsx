@@ -131,6 +131,8 @@ export function RunDetailHeader({
   );
   const project = summary.project;
   const projectHref = project ? `/projects/${encodeURIComponent(project.id)}` : null;
+  const projectMatchesRepo =
+    project != null && project.name.toLowerCase() === run.repo.toLowerCase();
   const projectChip =
     project && projectHref ? (
       <Link
@@ -199,20 +201,39 @@ export function RunDetailHeader({
             ) : (
               statusBadge
             )}
-            {projectChip}
-            {summary.repository ? (
-              <HoverCard
-                content={
-                  <RepositoryPopover
-                    repository={summary.repository}
-                    cloneBranch={sandboxRuntime(summary.sandbox)?.clone_branch}
-                  />
-                }
-              >
-                {repoChip}
-              </HoverCard>
+            {projectMatchesRepo ? (
+              summary.repository ? (
+                <HoverCard
+                  content={
+                    <RepositoryPopover
+                      repository={summary.repository}
+                      cloneBranch={sandboxRuntime(summary.sandbox)?.clone_branch}
+                    />
+                  }
+                >
+                  {projectChip}
+                </HoverCard>
+              ) : (
+                projectChip
+              )
             ) : (
-              repoChip
+              <>
+                {projectChip}
+                {summary.repository ? (
+                  <HoverCard
+                    content={
+                      <RepositoryPopover
+                        repository={summary.repository}
+                        cloneBranch={sandboxRuntime(summary.sandbox)?.clone_branch}
+                      />
+                    }
+                  >
+                    {repoChip}
+                  </HoverCard>
+                ) : (
+                  repoChip
+                )}
+              </>
             )}
             {showWorkflowPopover ? (
               <HoverCard
