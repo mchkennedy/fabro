@@ -1,7 +1,8 @@
 //! What happens to releases without anyone asking: a dated release is cut
 //! when it is due, an approved one is published when its pull request has
 //! merged, and once a release is published the next one is planned and what it
-//! does not have is moved there.
+//! does not have is moved there. At its end a round tells the projects'
+//! channels what is new.
 //!
 //! The automation scheduler calls [`run_round`] with the time, at least every
 //! half minute. Everything a round decides from is stored, so a round after a
@@ -27,7 +28,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::planning::Planning;
 use super::publish::{Problem, Problems};
-use super::{Board, CutRequest, attention, collect, cut_runs, find_track, hold};
+use super::{Board, CutRequest, CutSource, attention, collect, cut_runs, find_track, hold, notify};
 use crate::server::{ApiError, AppState, StatusCode};
 
 /// How long after a refused cut the next one is tried. A refusal needs a
@@ -155,6 +156,7 @@ pub(in crate::server) async fn run_round(state: Arc<AppState>, now: DateTime<Utc
         Ok(cuts) => settle_published(&state, cuts, now).await,
         Err(err) => failed(&err),
     }
+    notify::tell_news(&state, now).await;
 }
 
 // -- Cutting ----------------------------------------------------------------
@@ -269,6 +271,7 @@ async fn cut_now(
         });
     }
     let request = CutRequest {
+        source:   CutSource::NewestCandidate,
         base_tag: None,
         trigger:  "schedule",
     };

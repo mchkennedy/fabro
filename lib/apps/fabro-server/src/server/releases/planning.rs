@@ -20,8 +20,8 @@ use fabro_release::{
     PlannedItemQuery, PlannedItemRun, PlannedItemRunLink, PlannedItemShipment, PlannedItemState,
     PlanningCapabilities, PlanningError, PlanningProvider, PullRequestState, ReconciledItem,
     Release, ReleaseCarryOver, ReleaseId, ReleasePlan, ReleaseReconciliation, ReleaseRecord,
-    ReleaseStatus, ReleaseTrack, ReleaseTrackId, ReleaseVersion, RunLink, StoredCarryOver,
-    derive_item_state, is_shaping_workflow,
+    ReleaseTrack, ReleaseTrackId, ReleaseVersion, RunLink, StoredCarryOver, derive_item_state,
+    is_shaping_workflow,
 };
 use fabro_types::{Run, RunId};
 use serde_json::{Value, json};
@@ -339,7 +339,7 @@ impl Board<'_> {
             let published = self
                 .releases(Some(track))?
                 .into_iter()
-                .filter(|release| release.status == ReleaseStatus::Published);
+                .filter(|release| release.status.is_published());
             for release in published {
                 let Some(earliest) = remaining.values().min() else {
                     break;

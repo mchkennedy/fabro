@@ -691,10 +691,11 @@ async fn a_release_follows_its_run_to_the_question_and_to_a_retry() {
             &id.parse().unwrap(),
             &text(&planned["revision"]).parse().unwrap(),
             fabro_release::ReleaseCut {
-                run_id:   run.spec.run_id,
-                tag_name: "v0.1.0".to_string(),
-                base_tag: None,
-                head_sha: first,
+                run_id:        run.spec.run_id,
+                tag_name:      "v0.1.0".to_string(),
+                base_tag:      None,
+                head_sha:      first,
+                promoted_from: None,
             },
             Utc::now(),
         )
@@ -1625,10 +1626,12 @@ async fn the_demo_has_a_release_in_every_status() {
         "planned",
         "failed",
         "approved",
+        "deployed",
         "published",
         "published",
-        "published",
+        "deployed",
         "cancelled",
+        "published",
         "published",
     ]);
     for release in releases["data"].as_array().unwrap() {
@@ -1736,6 +1739,7 @@ async fn the_demo_has_items_in_every_state_and_a_release_that_is_due() {
     let betas = get("/projects/api-server/releases?track=beta").await;
     assert_eq!(list_of(&betas, "status"), [
         "planned",
+        "deployed",
         "published",
         "published"
     ]);

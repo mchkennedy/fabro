@@ -6,8 +6,9 @@ use fabro_types::{InterviewQuestionRecord, Principal, RunId, RunStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PullRequestState, ReleaseChangeList, ReleaseId, ReleasePlan, ReleaseRevision, ReleaseStatus,
-    ReleaseStoreError, ReleaseTrackId, ReleaseValidationError,
+    PullRequestState, ReleaseChangeList, ReleaseDeployments, ReleaseId, ReleasePlan,
+    ReleaseReference, ReleaseRevision, ReleaseRollback, ReleaseStatus, ReleaseStoreError,
+    ReleaseTrackId, ReleaseValidationError,
 };
 
 const MAX_NAME_CHARS: usize = 200;
@@ -37,10 +38,13 @@ pub struct ReleaseRecord {
 /// What a cut pinned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReleaseCut {
-    pub run_id:   RunId,
-    pub tag_name: String,
-    pub base_tag: Option<String>,
-    pub head_sha: String,
+    pub run_id:        RunId,
+    pub tag_name:      String,
+    pub base_tag:      Option<String>,
+    pub head_sha:      String,
+    /// The tag of the release of another track it was cut from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promoted_from: Option<String>,
 }
 
 /// A cut the server tried on a release's date and was refused.
@@ -130,33 +134,46 @@ pub struct ReleaseReplace {
 #[serde(deny_unknown_fields)]
 pub struct Release {
     /// The record's id, or the tag of a release without a record.
-    pub id:           String,
-    pub recorded:     bool,
-    pub revision:     Option<ReleaseRevision>,
-    pub project_id:   ProjectId,
-    pub track_id:     ReleaseTrackId,
-    pub name:         Option<String>,
-    pub version:      String,
-    pub tag:          String,
-    pub prerelease:   bool,
-    pub target_date:  Option<NaiveDate>,
-    pub status:       ReleaseStatus,
-    pub run:          Option<ReleaseRun>,
+    pub id:             String,
+    pub recorded:       bool,
+    pub revision:       Option<ReleaseRevision>,
+    pub project_id:     ProjectId,
+    pub track_id:       ReleaseTrackId,
+    pub name:           Option<String>,
+    pub version:        String,
+    pub tag:            String,
+    pub prerelease:     bool,
+    pub target_date:    Option<NaiveDate>,
+    pub status:         ReleaseStatus,
+    pub run:            Option<ReleaseRun>,
     /// The pull request whose merge publishes it, until it is published.
-    pub pull_request: Option<ReleasePullRequest>,
-    pub base_tag:     Option<String>,
-    pub head_sha:     Option<String>,
-    pub publication:  Option<ReleasePublication>,
-    pub change_count: Option<u32>,
-    pub changes:      Option<ReleaseChangeList>,
+    pub pull_request:   Option<ReleasePullRequest>,
+    pub base_tag:       Option<String>,
+    pub head_sha:       Option<String>,
+    pub publication:    Option<ReleasePublication>,
+    /// The release of another track it was cut from.
+    pub promoted_from:  Option<ReleaseReference>,
+    /// The releases of other tracks that were cut from it.
+    pub promoted_to:    Vec<ReleaseReference>,
+    /// The tracks it can be promoted to now.
+    pub can_promote_to: Vec<ReleaseTrackId>,
+    /// The release it would be cut from, on a track that promotes: the newest
+    /// published one with its base version. `None` once it is published.
+    pub candidate:      Option<ReleaseReference>,
+    /// Where it is or was deployed: the last deployment to each target.
+    pub deployments:    ReleaseDeployments,
+    /// The runs that rolled it back, newest first.
+    pub rollbacks:      Vec<ReleaseRollback>,
+    pub change_count:   Option<u32>,
+    pub changes:        Option<ReleaseChangeList>,
     /// When it is due; `None` without a date, and once it was cut.
-    pub schedule:     Option<ReleaseSchedule>,
+    pub schedule:       Option<ReleaseSchedule>,
     /// The items planned into it. `None` in a list.
-    pub plan:         Option<ReleasePlan>,
-    pub cancelled_at: Option<DateTime<Utc>>,
-    pub created_by:   Option<Principal>,
-    pub created_at:   Option<DateTime<Utc>>,
-    pub updated_at:   Option<DateTime<Utc>>,
+    pub plan:           Option<ReleasePlan>,
+    pub cancelled_at:   Option<DateTime<Utc>>,
+    pub created_by:     Option<Principal>,
+    pub created_at:     Option<DateTime<Utc>>,
+    pub updated_at:     Option<DateTime<Utc>>,
 }
 
 /// When a planned release is cut, and by whom.

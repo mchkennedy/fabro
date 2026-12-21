@@ -25,7 +25,7 @@ macro_rules! select_tracks_sql {
         concat!(
             "SELECT project_id, id, revision, name, is_default, tag_prefix, suffix,
                     version_scheme, branch, workflow, cadence, cut, promotes_from,
-                    created_at_ms, updated_at_ms
+                    deploy_target, created_at_ms, updated_at_ms
              FROM release_tracks ",
             $suffix
         )
@@ -36,8 +36,8 @@ macro_rules! select_releases_sql {
     ($suffix:expr) => {
         concat!(
             "SELECT id, revision, project_id, track_id, name, version, tag_name,
-                    target_date, base_tag, head_sha, run_id, cancelled_at_ms,
-                    cut_refused_at_ms, cut_refusal_code, cut_refusal, settled_at_ms,
+                    target_date, base_tag, head_sha, run_id, promoted_from,
+                    cancelled_at_ms, cut_refused_at_ms, cut_refusal_code, cut_refusal, settled_at_ms,
                     created_by, created_at_ms, updated_at_ms
              FROM releases ",
             $suffix
@@ -87,6 +87,20 @@ pub struct StoredCarryOver {
     pub to:       Option<ReleaseId>,
     pub chosen:   bool,
     pub moved_at: Option<DateTime<Utc>>,
+}
+
+/// A run that rolls a release back, as it was started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredRollback {
+    pub run_id:        RunId,
+    pub track_id:      ReleaseTrackId,
+    pub from_tag:      String,
+    pub from_sha:      String,
+    pub to_tag:        String,
+    pub to_sha:        String,
+    pub deploy_target: Option<String>,
+    pub started_by:    Principal,
+    pub created_at:    DateTime<Utc>,
 }
 
 /// The release tracks, releases and release contents of this server's
@@ -190,8 +204,8 @@ impl ReleaseStore {
             INSERT INTO release_tracks (
                 project_id, id, revision, name, is_default, tag_prefix, suffix,
                 version_scheme, branch, workflow, cadence, cut, promotes_from,
-                created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                deploy_target, created_at_ms, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ",
         )
         .bind(project.as_str())
@@ -207,6 +221,7 @@ impl ReleaseStore {
         .bind(&track.cadence)
         .bind(track.cut.to_string())
         .bind(track.promotes_from.as_ref().map(ReleaseTrackId::as_str))
+        .bind(&track.deploy_target)
         .bind(track.created_at.timestamp_millis())
         .bind(track.updated_at.timestamp_millis())
         .execute(&mut *transaction)
@@ -317,7 +332,7 @@ impl ReleaseStore {
             UPDATE release_tracks SET
                 revision = ?, name = ?, is_default = ?, tag_prefix = ?,
                 version_scheme = ?, branch = ?, workflow = ?, cadence = ?,
-                cut = ?, promotes_from = ?, updated_at_ms = ?
+                cut = ?, promotes_from = ?, deploy_target = ?, updated_at_ms = ?
             WHERE project_id = ? AND id = ?
             ",
         )
@@ -331,6 +346,7 @@ impl ReleaseStore {
         .bind(&track.cadence)
         .bind(track.cut.to_string())
         .bind(track.promotes_from.as_ref().map(ReleaseTrackId::as_str))
+        .bind(&track.deploy_target)
         .bind(track.updated_at.timestamp_millis())
         .bind(project.as_str())
         .bind(id.as_str())
@@ -730,6 +746,177 @@ impl ReleaseStore {
         Ok(())
     }
 
+    // -- Rollbacks ----------------------------------------------------------
+
+    /// The project's rollbacks, newest first.
+    pub async fn rollbacks(
+        &self,
+        project: &ProjectId,
+    ) -> Result<Vec<StoredRollback>, ReleaseStoreError> {
+        const RESOURCE: &str = "release rollback";
+        let rows = sqlx::query(
+            "SELECT run_id, track_id, from_tag, from_sha, to_tag, to_sha, deploy_target,
+                    started_by, created_at_ms
+             FROM release_rollbacks WHERE project_id = ? ORDER BY created_at_ms DESC, run_id DESC",
+        )
+        .bind(project.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("run_id")?;
+                Ok(StoredRollback {
+                    run_id:        parsed(&id, RESOURCE, &id, "run_id")?,
+                    track_id:      parsed(
+                        &row.try_get::<String, _>("track_id")?,
+                        RESOURCE,
+                        &id,
+                        "track_id",
+                    )?,
+                    from_tag:      row.try_get("from_tag")?,
+                    from_sha:      row.try_get("from_sha")?,
+                    to_tag:        row.try_get("to_tag")?,
+                    to_sha:        row.try_get("to_sha")?,
+                    deploy_target: row.try_get("deploy_target")?,
+                    started_by:    json_column(row, RESOURCE, &id, "started_by")?,
+                    created_at:    time_from_millis(
+                        row.try_get("created_at_ms")?,
+                        RESOURCE,
+                        &id,
+                        "created_at_ms",
+                    )?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn record_rollback(
+        &self,
+        project: &ProjectId,
+        rollback: &StoredRollback,
+    ) -> Result<(), ReleaseStoreError> {
+        sqlx::query(
+            r"
+            INSERT INTO release_rollbacks (
+                run_id, project_id, track_id, from_tag, from_sha, to_tag, to_sha,
+                deploy_target, started_by, created_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ",
+        )
+        .bind(rollback.run_id.to_string())
+        .bind(project.as_str())
+        .bind(rollback.track_id.as_str())
+        .bind(&rollback.from_tag)
+        .bind(&rollback.from_sha)
+        .bind(&rollback.to_tag)
+        .bind(&rollback.to_sha)
+        .bind(&rollback.deploy_target)
+        .bind(to_json(&rollback.started_by)?)
+        .bind(rollback.created_at.timestamp_millis())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    // -- Notifications ------------------------------------------------------
+
+    /// Since when each of `events` is told to the project's channel. One that
+    /// is new starts at `now`, and one that is not among them is forgotten, so
+    /// that it starts anew when it comes back.
+    pub async fn notification_starts(
+        &self,
+        project: &ProjectId,
+        events: &[&str],
+        now: DateTime<Utc>,
+    ) -> Result<HashMap<String, DateTime<Utc>>, ReleaseStoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let rows = sqlx::query(
+            "SELECT event, since_ms FROM release_notification_starts WHERE project_id = ?",
+        )
+        .bind(project.as_str())
+        .fetch_all(&mut *transaction)
+        .await?;
+        let mut starts = HashMap::new();
+        for row in &rows {
+            let event: String = row.try_get("event")?;
+            if events.contains(&event.as_str()) {
+                let since = time_from_millis(
+                    row.try_get("since_ms")?,
+                    "release notification",
+                    &event,
+                    "since_ms",
+                )?;
+                starts.insert(event, since);
+            } else {
+                sqlx::query(
+                    "DELETE FROM release_notification_starts WHERE project_id = ? AND event = ?",
+                )
+                .bind(project.as_str())
+                .bind(&event)
+                .execute(&mut *transaction)
+                .await?;
+            }
+        }
+        for event in events {
+            if !starts.contains_key(*event) {
+                sqlx::query(
+                    "INSERT INTO release_notification_starts (project_id, event, since_ms)
+                     VALUES (?, ?, ?)",
+                )
+                .bind(project.as_str())
+                .bind(event)
+                .bind(now.timestamp_millis())
+                .execute(&mut *transaction)
+                .await?;
+                starts.insert((*event).to_string(), now.trunc_subsecs(3));
+            }
+        }
+        transaction.commit().await?;
+        Ok(starts)
+    }
+
+    /// Record that a message is being sent. Returns whether it is this call's
+    /// to send: false when it was sent before.
+    pub async fn claim_notification(
+        &self,
+        project: &ProjectId,
+        event: &str,
+        subject: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, ReleaseStoreError> {
+        let done = sqlx::query(
+            "INSERT INTO release_notifications (project_id, event, subject, sent_at_ms)
+             VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        )
+        .bind(project.as_str())
+        .bind(event)
+        .bind(subject)
+        .bind(now.timestamp_millis())
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Take back a claim whose message was not sent, so that it is tried
+    /// again.
+    pub async fn release_notification(
+        &self,
+        project: &ProjectId,
+        event: &str,
+        subject: &str,
+    ) -> Result<(), ReleaseStoreError> {
+        sqlx::query(
+            "DELETE FROM release_notifications
+             WHERE project_id = ? AND event = ? AND subject = ?",
+        )
+        .bind(project.as_str())
+        .bind(event)
+        .bind(subject)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     // -- Contents of published releases -------------------------------------
 
     pub async fn changes(
@@ -906,7 +1093,7 @@ async fn write_release(
         r"
         UPDATE releases SET
             revision = ?, name = ?, version = ?, target_date = ?, tag_name = ?,
-            base_tag = ?, head_sha = ?, run_id = ?, cancelled_at_ms = ?,
+            base_tag = ?, head_sha = ?, run_id = ?, promoted_from = ?, cancelled_at_ms = ?,
             cut_refused_at_ms = ?, cut_refusal_code = ?, cut_refusal = ?,
             updated_at_ms = ?
         WHERE id = ?
@@ -920,6 +1107,7 @@ async fn write_release(
     .bind(cut.and_then(|cut| cut.base_tag.as_ref()))
     .bind(cut.map(|cut| &cut.head_sha))
     .bind(cut.map(|cut| cut.run_id.to_string()))
+    .bind(cut.and_then(|cut| cut.promoted_from.as_ref()))
     .bind(record.cancelled_at.map(|at| at.timestamp_millis()))
     .bind(refusal.map(|refusal| refusal.at.timestamp_millis()))
     .bind(refusal.map(|refusal| &refusal.code))
@@ -1046,6 +1234,7 @@ fn track_from_row(row: &SqliteRow) -> Result<ReleaseTrack, ReleaseStoreError> {
             .try_get::<Option<String>, _>("promotes_from")?
             .map(|from| parsed(&from, RESOURCE, &id, "promotes_from"))
             .transpose()?,
+        deploy_target: row.try_get("deploy_target")?,
         created_at: time_from_millis(
             row.try_get("created_at_ms")?,
             RESOURCE,
@@ -1069,10 +1258,11 @@ fn release_from_row(row: &SqliteRow) -> Result<ReleaseRecord, ReleaseStoreError>
     let cut = match row.try_get::<Option<String>, _>("run_id")? {
         None => None,
         Some(run_id) => Some(ReleaseCut {
-            run_id:   parsed(&run_id, RESOURCE, &id, "run_id")?,
-            tag_name: row.try_get("tag_name")?,
-            base_tag: row.try_get("base_tag")?,
-            head_sha: row.try_get("head_sha")?,
+            run_id:        parsed(&run_id, RESOURCE, &id, "run_id")?,
+            tag_name:      row.try_get("tag_name")?,
+            base_tag:      row.try_get("base_tag")?,
+            head_sha:      row.try_get("head_sha")?,
+            promoted_from: row.try_get("promoted_from")?,
         }),
     };
     let refusal = match row.try_get::<Option<i64>, _>("cut_refused_at_ms")? {

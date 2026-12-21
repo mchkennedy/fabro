@@ -26,17 +26,20 @@ pub mod types {
         SlackProjectSettings, TriggerOutcome as GithubTriggerOutcome,
     };
     pub use fabro_release::{
-        PlannedItemChange as UpdatePlannedItemRequest, PlannedItemDetail as PlannedItem,
-        PlannedItemDraft as CreatePlannedItemRequest, PlannedItemPullRequest, PlannedItemRun,
-        PlannedItemRunLink, PlannedItemShipment, PlannedItemState, PlanningCapabilities,
-        PullRequestState, ReconciledItem, Release, ReleaseCarryOver, ReleaseChange,
-        ReleaseChangeAuthor, ReleaseChangeList, ReleaseChangePullRequest, ReleaseChangeRun,
-        ReleaseCutRefusal, ReleaseDraft as CreateReleaseRequest, ReleasePlan, ReleasePublication,
-        ReleasePullRequest, ReleaseReconciliation, ReleaseReplace as ReplaceReleaseRequest,
-        ReleaseRun, ReleaseRunStage, ReleaseSchedule, ReleaseStatus, ReleaseTrack,
+        DeployedRevision, DeploymentMatch, DeploymentState, DeploymentsUnavailable,
+        DeploymentsUnavailableCode, PlannedItemChange as UpdatePlannedItemRequest,
+        PlannedItemDetail as PlannedItem, PlannedItemDraft as CreatePlannedItemRequest,
+        PlannedItemPullRequest, PlannedItemRun, PlannedItemRunLink, PlannedItemShipment,
+        PlannedItemState, PlanningCapabilities, PullRequestState, ReconciledItem, Release,
+        ReleaseCarryOver, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList,
+        ReleaseChangePullRequest, ReleaseChangeRun, ReleaseCutRefusal, ReleaseDeployment,
+        ReleaseDeployments, ReleaseDraft as CreateReleaseRequest, ReleasePlan, ReleasePublication,
+        ReleasePullRequest, ReleaseReconciliation, ReleaseReference,
+        ReleaseReplace as ReplaceReleaseRequest, ReleaseRollback, ReleaseRun, ReleaseRunStage,
+        ReleaseSchedule, ReleaseStatus, ReleaseTrack,
         ReleaseTrackDraft as CreateReleaseTrackRequest,
-        ReleaseTrackReplace as ReplaceReleaseTrackRequest, ReleaseVersionScheme, TrackCut,
-        UnreleasedChanges, UntrackedTag,
+        ReleaseTrackReplace as ReplaceReleaseTrackRequest, ReleaseVersionScheme,
+        RollbackPullRequest, RollbackStatus, TrackCut, UnreleasedChanges, UntrackedTag,
     };
     /// Project setup reuses the scaffold crate's types under the schema
     /// names.

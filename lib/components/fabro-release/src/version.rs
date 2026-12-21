@@ -97,6 +97,14 @@ impl ReleaseVersion {
         }
     }
 
+    /// The version without its suffix, as it was written.
+    #[must_use]
+    pub fn base(&self) -> &str {
+        self.text
+            .split_once('-')
+            .map_or(self.text.as_str(), |(base, _)| base)
+    }
+
     /// Whether both have the same numbers before the suffix.
     #[must_use]
     pub fn same_base(&self, other: &Self) -> bool {

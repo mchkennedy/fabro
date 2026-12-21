@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use fabro_types::RunId;
 use serde::{Deserialize, Serialize};
 
-use crate::ReleaseTrack;
+use crate::{ReleaseReference, ReleaseTrack};
 
 /// One change in a release: a commit on the branch's first-parent line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +62,8 @@ pub struct UnreleasedChanges {
     pub base_commit:       Option<String>,
     pub head_commit:       Option<String>,
     pub suggested_version: String,
+    /// The release to promote next, on a track that promotes from another.
+    pub candidate:         Option<ReleaseReference>,
     pub changes:           ReleaseChangeList,
 }
 

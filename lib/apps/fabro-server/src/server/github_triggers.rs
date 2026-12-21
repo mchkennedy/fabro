@@ -70,6 +70,10 @@ pub(crate) enum WebhookEvent {
     TagPush {
         repository: String,
     },
+    /// A deployment of `repository` got a status.
+    DeploymentStatus {
+        repository: String,
+    },
     Other,
 }
 
@@ -96,6 +100,7 @@ pub(crate) fn normalize_webhook(event_type: &str, delivery_id: &str, body: &[u8]
             None if text("/ref").starts_with("refs/tags/") => WebhookEvent::TagPush { repository },
             None => WebhookEvent::Other,
         },
+        "deployment_status" => WebhookEvent::DeploymentStatus { repository },
         "issue_comment" if action == "created" => WebhookEvent::Trigger(TriggerEvent {
             key: format!("delivery:{delivery_id}"),
             kind: TriggerKind::Comment {
@@ -290,6 +295,15 @@ pub(crate) async fn handle_push(state: &AppState, repository: &str, branch: &str
             state.project_catalogs.forget(&project.id);
         }
         releases::publish::look_after_push(state, &project.id).await;
+    }
+}
+
+/// A tag was pushed, moved or deleted: forget the repository's tags, and have
+/// the next round tell of a release that came with it.
+pub(crate) async fn handle_tag_push(state: &AppState, repository: &str) {
+    state.releases.forget(repository);
+    if let Ok(Some(project)) = state.project_store().get_by_repository(repository).await {
+        releases::notify::look_for_news(state, &project.id);
     }
 }
 
@@ -684,6 +698,22 @@ pub(super) mod tests {
         );
         let edited =
             serde_json::json!({"action": "edited", "repository": {"full_name": "acme/app"}});
+        assert_eq!(
+            normalize_webhook(
+                "deployment_status",
+                "d-6",
+                serde_json::json!({
+                    "action": "created",
+                    "deployment_status": { "state": "success" },
+                    "repository": { "full_name": "acme/app" }
+                })
+                .to_string()
+                .as_bytes()
+            ),
+            WebhookEvent::DeploymentStatus {
+                repository: "acme/app".to_string(),
+            }
+        );
         assert_eq!(
             normalize_webhook("issue_comment", "d-4", edited.to_string().as_bytes()),
             WebhookEvent::Other

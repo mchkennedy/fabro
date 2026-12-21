@@ -85,6 +85,17 @@ fn release_api_types_are_the_domain_types() {
     assert_same::<types::PlannedItem, fabro_release::PlannedItemDetail>();
     assert_same::<types::CreatePlannedItemRequest, fabro_release::PlannedItemDraft>();
     assert_same::<types::UpdatePlannedItemRequest, fabro_release::PlannedItemChange>();
+    assert_same::<types::DeployedRevision, fabro_release::DeployedRevision>();
+    assert_same::<types::DeploymentMatch, fabro_release::DeploymentMatch>();
+    assert_same::<types::DeploymentState, fabro_release::DeploymentState>();
+    assert_same::<types::DeploymentsUnavailable, fabro_release::DeploymentsUnavailable>();
+    assert_same::<types::DeploymentsUnavailableCode, fabro_release::DeploymentsUnavailableCode>();
+    assert_same::<types::ReleaseDeployment, fabro_release::ReleaseDeployment>();
+    assert_same::<types::ReleaseDeployments, fabro_release::ReleaseDeployments>();
+    assert_same::<types::ReleaseReference, fabro_release::ReleaseReference>();
+    assert_same::<types::ReleaseRollback, fabro_release::ReleaseRollback>();
+    assert_same::<types::RollbackPullRequest, fabro_release::RollbackPullRequest>();
+    assert_same::<types::RollbackStatus, fabro_release::RollbackStatus>();
 }
 
 fn track() -> Value {
@@ -102,6 +113,7 @@ fn track() -> Value {
         "cadence": "0 9 * * 4",
         "cut": "ask",
         "promotes_from": null,
+        "deploy_target": "staging",
         "created_at": "2026-12-21T10:00:00Z",
         "updated_at": "2026-12-21T10:00:00Z"
     })
@@ -185,6 +197,12 @@ fn release() -> Value {
         "base_tag": "v1.3.0",
         "head_sha": SHA,
         "publication": publication(),
+        "promoted_from": reference(),
+        "promoted_to": [reference()],
+        "can_promote_to": ["production"],
+        "candidate": reference(),
+        "deployments": deployments(),
+        "rollbacks": [rollback()],
         "change_count": 2,
         "changes": { "data": [change(), bare_change()], "truncated": true },
         "schedule": schedule(),
@@ -272,6 +290,50 @@ fn plan() -> Value {
     })
 }
 
+fn reference() -> Value {
+    json!({
+        "id": ID, "track_id": "beta", "version": "1.4.0-beta.2", "tag": "v1.4.0-beta.2"
+    })
+}
+
+fn deployments() -> Value {
+    json!({
+        "unavailable": { "code": "github_error", "detail": "GitHub could not be read" },
+        "truncated": true,
+        "data": [{
+            "id": 2_541_889_301_u64,
+            "target": "production",
+            "state": "replaced",
+            "matched_by": "tag",
+            "commit": SHA,
+            "created_at": "2026-12-21T10:00:00Z",
+            "deployed_at": "2026-12-21T10:05:00Z",
+            "ended_at": "2026-12-22T10:05:00Z",
+            "replaced": {
+                "commit": SHA, "release": null, "deployed_at": "2026-12-20T10:05:00Z"
+            },
+            "replaced_by": {
+                "commit": SHA, "release": reference(), "deployed_at": "2026-12-22T10:05:00Z"
+            },
+            "url": "https://app.example.com",
+            "log_url": null
+        }]
+    })
+}
+
+fn rollback() -> Value {
+    json!({
+        "run_id": RUN,
+        "to": reference(),
+        "deploy_target": "production",
+        "status": "revert_proposed",
+        "pull_request": { "number": 151, "url": "https://github.com/acme/web-app/pull/151" },
+        "run": run(),
+        "started_by": { "kind": "system", "system_kind": "engine" },
+        "created_at": "2026-12-21T10:00:00Z"
+    })
+}
+
 fn outside_release() -> Value {
     json!({
         "id": "v1.3.0",
@@ -290,6 +352,12 @@ fn outside_release() -> Value {
         "base_tag": null,
         "head_sha": SHA,
         "publication": { "commit": SHA, "url": null, "published_at": null, "notes": null },
+        "promoted_from": null,
+        "promoted_to": [],
+        "can_promote_to": [],
+        "candidate": null,
+        "deployments": { "unavailable": null, "truncated": false, "data": [] },
+        "rollbacks": [],
         "change_count": null,
         "changes": null,
         "schedule": null,
@@ -319,6 +387,17 @@ fn release_types_and_schemas_agree() {
     assert_parity::<types::ReleaseChangeList>("ReleaseChangeList", &release()["changes"]);
     assert_parity::<types::Release>("Release", &release());
     assert_parity::<types::Release>("Release", &outside_release());
+    assert_parity::<types::ReleaseReference>("ReleaseReference", &reference());
+    assert_parity::<types::ReleaseDeployments>("ReleaseDeployments", &deployments());
+    assert_parity::<types::DeploymentsUnavailable>(
+        "DeploymentsUnavailable",
+        &deployments()["unavailable"],
+    );
+    let deployment = deployments()["data"][0].clone();
+    assert_parity::<types::ReleaseDeployment>("ReleaseDeployment", &deployment);
+    assert_parity::<types::DeployedRevision>("DeployedRevision", &deployment["replaced_by"]);
+    assert_parity::<types::ReleaseRollback>("ReleaseRollback", &rollback());
+    assert_parity::<types::RollbackPullRequest>("RollbackPullRequest", &rollback()["pull_request"]);
     assert_parity::<types::ReleaseSchedule>("ReleaseSchedule", &schedule());
     assert_parity::<types::ReleaseCutRefusal>("ReleaseCutRefusal", &schedule()["refusal"]);
     assert_parity::<types::ReleasePlan>("ReleasePlan", &plan());
@@ -350,6 +429,7 @@ fn release_types_and_schemas_agree() {
             "base_commit": SHA,
             "head_commit": SHA,
             "suggested_version": "1.4.0",
+            "candidate": reference(),
             "changes": release()["changes"]
         }),
     );
@@ -377,6 +457,7 @@ fn request_types_and_schemas_agree() {
             "cadence": null,
             "cut": "ask",
             "promotes_from": "beta",
+            "deploy_target": null,
             "is_default": true
         }),
     );
@@ -398,6 +479,7 @@ fn request_types_and_schemas_agree() {
             "cadence": "0 9 * * 4",
             "cut": "ask",
             "promotes_from": "production",
+            "deploy_target": "staging",
             "is_default": false
         }),
     );
@@ -457,6 +539,7 @@ fn enum_values_are_the_schema_ones() {
         "approved",
         "failed",
         "published",
+        "deployed",
         "cancelled",
     ] {
         assert_parity::<types::ReleaseStatus>("ReleaseStatus", &json!(status));
@@ -476,6 +559,39 @@ fn enum_values_are_the_schema_ones() {
     }
     for state in ["open", "merged", "closed", "unknown"] {
         assert_parity::<types::PullRequestState>("PullRequestState", &json!(state));
+    }
+    for state in ["in_progress", "current", "replaced", "inactive", "failed"] {
+        assert_parity::<types::DeploymentState>("DeploymentState", &json!(state));
+    }
+    for how in ["tag", "commit"] {
+        assert_parity::<types::DeploymentMatch>("DeploymentMatch", &json!(how));
+    }
+    for code in ["missing_permission", "github_error"] {
+        assert_parity::<types::DeploymentsUnavailableCode>(
+            "DeploymentsUnavailableCode",
+            &json!(code),
+        );
+    }
+    for status in [
+        "in_progress",
+        "waiting_for_approval",
+        "revert_proposed",
+        "rolled_back",
+        "failed",
+    ] {
+        assert_parity::<types::RollbackStatus>("RollbackStatus", &json!(status));
+    }
+    for event in [
+        "run.started",
+        "run.completed",
+        "run.failed",
+        "release.waiting",
+        "release.published",
+        "release.deployed",
+        "release.failed",
+        "release.rolled_back",
+    ] {
+        assert_parity::<types::ProjectNotifyEvent>("ProjectNotifyEvent", &json!(event));
     }
     for cut in ["automatic", "ask"] {
         assert_parity::<types::TrackCut>("TrackCut", &json!(cut));

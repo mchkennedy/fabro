@@ -8,6 +8,7 @@
 
 mod access;
 mod change;
+mod deployment;
 mod error;
 mod id;
 mod planning;
@@ -24,6 +25,12 @@ pub use change::{
     CommitMessage, RecordedChange, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList,
     ReleaseChangePullRequest, ReleaseChangeRun, UnreleasedChanges, describe_commit,
     is_release_commit,
+};
+pub use deployment::{
+    DeployedRevision, DeploymentMatch, DeploymentState, DeploymentsUnavailable,
+    DeploymentsUnavailableCode, ObservedDeployment, ObservedState, ObservedStatus,
+    PlacedDeployment, ReleaseDeployment, ReleaseDeployments, ReleaseReference, ReleaseRollback,
+    RollbackPullRequest, RollbackStatus, is_same_target, place_deployments,
 };
 pub use error::{ReleaseStoreError, ReleaseValidationError};
 pub use id::{ReleaseId, ReleaseRevision, ReleaseRevisionParseError, ReleaseTrackId};
@@ -42,9 +49,12 @@ pub use release::{
 };
 use serde::{Deserialize, Deserializer};
 pub use status::{ReleaseFacts, ReleaseStatus, derive_status};
-pub use store::{NewRelease, ReleaseStore, RunLink, StoredCarryOver, StoredChanges, StoredRunLink};
+pub use store::{
+    NewRelease, ReleaseStore, RunLink, StoredCarryOver, StoredChanges, StoredRollback,
+    StoredRunLink,
+};
 pub use track::{
-    DEFAULT_RELEASE_WORKFLOW, DEFAULT_TRACK_ID, ReleaseTrack, ReleaseTrackDraft,
+    DEFAULT_RELEASE_WORKFLOW, DEFAULT_TRACK_ID, ROLLBACK_WORKFLOW, ReleaseTrack, ReleaseTrackDraft,
     ReleaseTrackReplace, TagOwner, TrackCut, UntrackedTag, classify_tag,
 };
 pub use version::{ReleaseVersion, ReleaseVersionScheme};

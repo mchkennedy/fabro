@@ -243,6 +243,18 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
             post(demo::releases::cut_release),
         )
         .route(
+            "/projects/{id}/releases/{release}/promote",
+            post(demo::releases::promote_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/rollback",
+            post(demo::releases::roll_back_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/deployments",
+            get(demo::releases::list_release_deployments),
+        )
+        .route(
             "/projects/{id}/releases/{release}/carry-over/{key}",
             put(demo::releases::set_carry_over).delete(demo::releases::clear_carry_over),
         )

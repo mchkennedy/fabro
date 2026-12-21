@@ -1154,6 +1154,16 @@ impl SlackService {
             .await;
     }
 
+    /// Tell `channel` what happened to a release.
+    async fn post_release(
+        &self,
+        channel: &str,
+        blocks: &[serde_json::Value],
+    ) -> anyhow::Result<()> {
+        self.client.post_message(channel, blocks, None).await?;
+        Ok(())
+    }
+
     async fn submit_answer(&self, state: Arc<AppState>, submission: SlackAnswerSubmission) {
         let Ok(run_id) = RunId::from_str(&submission.run_id) else {
             return;
@@ -1826,6 +1836,29 @@ impl AppState {
         }
         let base = self.canonical_origin().ok()?;
         Some(format!("{}/runs/{run_id}", base.trim_end_matches('/')))
+    }
+
+    /// The page of a release: `reference` is its id or its tag.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "Builds a link on the public web origin, which carries no credentials."
+    )]
+    pub(crate) fn release_web_url(
+        &self,
+        project: &fabro_project::ProjectId,
+        reference: &str,
+    ) -> Option<String> {
+        if !self.server_settings().server.web.enabled {
+            return None;
+        }
+        let mut url = fabro_http::Url::parse(&self.canonical_origin().ok()?).ok()?;
+        url.path_segments_mut().ok()?.pop_if_empty().extend([
+            "projects",
+            project.as_str(),
+            "releases",
+            reference,
+        ]);
+        Some(url.into())
     }
 
     pub(crate) async fn resolve_llm_client(&self) -> anyhow::Result<FabroClient> {
@@ -2768,7 +2801,10 @@ async fn github_webhook(
             github_triggers::handle_push(&state, &repository, &branch).await;
         }
         github_triggers::WebhookEvent::TagPush { repository } => {
-            state.releases.forget(&repository);
+            github_triggers::handle_tag_push(&state, &repository).await;
+        }
+        github_triggers::WebhookEvent::DeploymentStatus { repository } => {
+            releases::deployments::look_after_deployment(&state, &repository).await;
         }
         github_triggers::WebhookEvent::Other => {}
     }

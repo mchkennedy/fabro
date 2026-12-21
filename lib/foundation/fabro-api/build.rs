@@ -916,6 +916,33 @@ fn main() {
             "fabro_release::PlannedItemChange",
             &[],
         ),
+        ("DeployedRevision", "fabro_release::DeployedRevision", &[]),
+        ("DeploymentMatch", "fabro_release::DeploymentMatch", &[]),
+        ("DeploymentState", "fabro_release::DeploymentState", &[]),
+        (
+            "DeploymentsUnavailable",
+            "fabro_release::DeploymentsUnavailable",
+            &[],
+        ),
+        (
+            "DeploymentsUnavailableCode",
+            "fabro_release::DeploymentsUnavailableCode",
+            &[],
+        ),
+        ("ReleaseDeployment", "fabro_release::ReleaseDeployment", &[]),
+        (
+            "ReleaseDeployments",
+            "fabro_release::ReleaseDeployments",
+            &[],
+        ),
+        ("ReleaseReference", "fabro_release::ReleaseReference", &[]),
+        ("ReleaseRollback", "fabro_release::ReleaseRollback", &[]),
+        (
+            "RollbackPullRequest",
+            "fabro_release::RollbackPullRequest",
+            &[],
+        ),
+        ("RollbackStatus", "fabro_release::RollbackStatus", &[]),
         ("CreateReleaseRequest", "fabro_release::ReleaseDraft", &[]),
         ("ReplaceReleaseRequest", "fabro_release::ReleaseReplace", &[
         ]),

@@ -399,6 +399,64 @@ pub fn run_lifecycle_blocks(
     blocks
 }
 
+/// What happened to a release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
+pub enum ReleaseNoticeKind {
+    #[strum(serialize = "Release waits for approval")]
+    Waiting,
+    #[strum(serialize = "Release published")]
+    Published,
+    #[strum(serialize = "Release deployed")]
+    Deployed,
+    #[strum(serialize = "Release failed")]
+    Failed,
+    #[strum(serialize = "Release rolled back")]
+    RolledBack,
+    #[strum(serialize = "Rollback waits for a merge")]
+    RevertProposed,
+}
+
+/// Data needed to render a message about a release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseNotice<'a> {
+    pub project: &'a str,
+    pub tag:     &'a str,
+    /// What there is to say about it.
+    pub detail:  &'a str,
+    /// Where to read more, each with its label.
+    pub links:   &'a [(&'a str, &'a str)],
+}
+
+#[must_use]
+pub fn release_notice_blocks(kind: ReleaseNoticeKind, notice: &ReleaseNotice<'_>) -> Vec<Value> {
+    let title: &'static str = kind.into();
+    let mut blocks = vec![
+        json!({
+            "type": "header",
+            "text": { "type": "plain_text", "text": title, "emoji": true }
+        }),
+        text_block(&format!(
+            "*{}* of {}\n{}",
+            lifecycle_field(notice.tag),
+            lifecycle_field(notice.project),
+            lifecycle_field(notice.detail)
+        )),
+    ];
+    if !notice.links.is_empty() {
+        let links = notice
+            .links
+            .iter()
+            .map(|(label, url)| slack_link(url, label))
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        blocks.push(json!({
+            "type": "context",
+            "elements": [{ "type": "mrkdwn", "text": links }]
+        }));
+    }
+    blocks
+}
+
 fn lifecycle_mrkdwn_field(label: &str, value: &str) -> Value {
     json!({
         "type": "mrkdwn",
@@ -1034,6 +1092,29 @@ mod tests {
             }
         }
         assert!(text.contains(" …"));
+    }
+
+    #[test]
+    fn release_notice_blocks_escape_what_they_are_given_and_link() {
+        let blocks = release_notice_blocks(ReleaseNoticeKind::Deployed, &ReleaseNotice {
+            project: "App <!here>",
+            tag:     "v1.4.0",
+            detail:  "It runs on prod & replaced v1.3.0.",
+            links:   &[(
+                "Open in Fabro",
+                "https://fabro.example/projects/app/releases/x",
+            )],
+        });
+
+        assert_eq!(blocks[0]["text"]["text"], "Release deployed");
+        assert_eq!(
+            blocks[1]["text"]["text"],
+            "*v1.4.0* of App &lt;!here&gt;\nIt runs on prod &amp; replaced v1.3.0."
+        );
+        assert_eq!(
+            blocks[2]["elements"][0]["text"],
+            "<https://fabro.example/projects/app/releases/x|Open in Fabro>"
+        );
     }
 
     #[test]

@@ -11,11 +11,18 @@
 //!
 //! What is planned into a release is in [`planning`], and cutting releases on
 //! their dates in [`schedule`]. A release that is published by the merge of a
-//! pull request is in [`publish`].
+//! pull request is in [`publish`]. Where releases run is in [`deployments`],
+//! cutting one from a release of another track in [`promotion`], and going
+//! back to an earlier one in [`rollback`]. [`notify`] tells a project's Slack
+//! channel about all of it.
 
 pub(in crate::server) mod attention;
+pub(in crate::server) mod deployments;
+pub(in crate::server) mod notify;
 pub(in crate::server) mod planning;
+pub(in crate::server) mod promotion;
 pub(in crate::server) mod publish;
+pub(in crate::server) mod rollback;
 pub(in crate::server) mod schedule;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -33,10 +40,10 @@ use fabro_github::releases::{
 use fabro_project::Project;
 use fabro_release::{
     RecordedChange, Release, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList,
-    ReleaseChangePullRequest, ReleaseChangeRun, ReleaseCut, ReleaseFacts, ReleaseId,
-    ReleasePublication, ReleaseRecord, ReleaseRun, ReleaseRunStage, ReleaseStatus,
-    ReleaseStoreError, ReleaseTrack, ReleaseTrackId, ReleaseVersion, StoredChanges, TagOwner,
-    UnreleasedChanges, UntrackedTag, classify_tag, derive_status, describe_commit,
+    ReleaseChangePullRequest, ReleaseChangeRun, ReleaseCut, ReleaseDeployments, ReleaseFacts,
+    ReleaseId, ReleasePublication, ReleaseRecord, ReleaseRun, ReleaseRunStage, ReleaseStatus,
+    ReleaseStoreError, ReleaseTrack, ReleaseTrackId, ReleaseVersion, StoredChanges, StoredRollback,
+    TagOwner, UnreleasedChanges, UntrackedTag, classify_tag, derive_status, describe_commit,
     is_release_commit,
 };
 use fabro_store::KeyedMutex;
@@ -47,6 +54,7 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use tokio::try_join;
 
+use self::deployments::{DeploymentFacts, DeploymentOwners};
 use super::github_triggers::{self, ServerTriggerHost};
 use super::handler::projects::{self, ProjectLaunch};
 use super::handler::{project_setup, usage};
@@ -95,14 +103,15 @@ struct Changes {
 
 struct Timed<T> {
     value:   T,
-    read_at: Instant,
+    /// `None` once the value is known to be old.
+    read_at: Option<Instant>,
 }
 
 impl<T: Clone> Timed<T> {
     fn new(value: T) -> Self {
         Self {
             value,
-            read_at: Instant::now(),
+            read_at: Some(Instant::now()),
         }
     }
 
@@ -112,7 +121,13 @@ impl<T: Clone> Timed<T> {
     }
 
     fn fresh(&self) -> Option<T> {
-        (self.read_at.elapsed() < FRESH_FOR).then(|| self.value.clone())
+        self.read_at
+            .is_some_and(|read_at| read_at.elapsed() < FRESH_FOR)
+            .then(|| self.value.clone())
+    }
+
+    fn expire(&mut self) {
+        self.read_at = None;
     }
 }
 
@@ -123,14 +138,17 @@ type RangeKey = (Option<String>, String);
 struct RepositoryEntry {
     /// Counts the times the entry was forgotten, so that a read that was
     /// under way when the repository was pushed to is not kept.
-    generation: u64,
-    facts:      Option<Timed<Arc<RepositoryFacts>>>,
-    heads:      HashMap<String, Timed<Option<String>>>,
-    open:       Option<Timed<Arc<OpenPullRequests>>>,
+    generation:            u64,
+    facts:                 Option<Timed<Arc<RepositoryFacts>>>,
+    heads:                 HashMap<String, Timed<Option<String>>>,
+    open:                  Option<Timed<Arc<OpenPullRequests>>>,
     /// The pull requests of approved releases.
-    proposed:   HashMap<u64, Timed<ProposedChange>>,
+    proposed:              HashMap<u64, Timed<ProposedChange>>,
     /// Oldest first.
-    ranges:     VecDeque<(RangeKey, Timed<Arc<Changes>>)>,
+    ranges:                VecDeque<(RangeKey, Timed<Arc<Changes>>)>,
+    deployments:           Option<Timed<Arc<DeploymentFacts>>>,
+    /// `generation`, of the deployments: a push does not change them.
+    deployment_generation: u64,
 }
 
 /// What was read from GitHub, by repository, and the locks that keep two
@@ -142,6 +160,8 @@ pub(crate) struct ReleaseCache {
     records: KeyedMutex<ReleaseId>,
     /// What the scheduler remembers between its rounds.
     due:     schedule::Schedule,
+    /// What it remembers of what the channels were told.
+    news:    notify::News,
 }
 
 impl ReleaseCache {
@@ -161,6 +181,18 @@ impl ReleaseCache {
             entry.proposed.clear();
         }
     }
+
+    /// Have `repository`'s deployments read again. What was known is kept for
+    /// when that fails.
+    pub(in crate::server) fn forget_deployments(&self, repository: &str) {
+        let mut entries = self.entries.lock().expect("release cache lock");
+        if let Some(entry) = entries.get_mut(&key(repository)) {
+            entry.deployment_generation += 1;
+            if let Some(deployments) = &mut entry.deployments {
+                deployments.expire();
+            }
+        }
+    }
 }
 
 /// Repositories are the same in any letter case.
@@ -173,12 +205,13 @@ fn key(repository: &str) -> String {
 /// Reads one repository with the server's credentials. A token is resolved
 /// when the first call needs it.
 struct GitHubReader {
-    host:       ServerTriggerHost,
-    client:     fabro_http::HttpClient,
-    owner:      String,
-    repo:       String,
-    contents:   OnceCell<String>,
-    pull_reads: OnceCell<String>,
+    host:         ServerTriggerHost,
+    client:       fabro_http::HttpClient,
+    owner:        String,
+    repo:         String,
+    contents:     OnceCell<String>,
+    pull_reads:   OnceCell<String>,
+    deploy_reads: OnceCell<String>,
 }
 
 impl GitHubReader {
@@ -203,6 +236,7 @@ impl GitHubReader {
             client,
             contents: OnceCell::new(),
             pull_reads: OnceCell::new(),
+            deploy_reads: OnceCell::new(),
         })
     }
 
@@ -643,16 +677,22 @@ struct TrackTag {
 
 /// Everything a project's releases are derived from, read once per request.
 pub(in crate::server) struct Board<'a> {
-    reader:   CachedReader<'a>,
-    tracks:   Vec<ReleaseTrack>,
-    records:  Vec<ReleaseRecord>,
-    facts:    Arc<RepositoryFacts>,
+    reader:            CachedReader<'a>,
+    tracks:            Vec<ReleaseTrack>,
+    records:           Vec<ReleaseRecord>,
+    facts:             Arc<RepositoryFacts>,
     /// Each cut release's run, or the retry it was superseded by, by the id
     /// the cut recorded.
-    runs:     HashMap<RunId, Run>,
+    runs:              HashMap<RunId, Run>,
     /// The approved releases that a merge publishes.
-    proposed: HashMap<ReleaseId, publish::Proposed>,
-    now:      DateTime<Utc>,
+    proposed:          HashMap<ReleaseId, publish::Proposed>,
+    deployments:       Arc<DeploymentFacts>,
+    deployment_owners: DeploymentOwners,
+    /// Newest first.
+    rollbacks:         Vec<StoredRollback>,
+    /// Their runs, by the id that was recorded.
+    rollback_runs:     HashMap<RunId, Run>,
+    now:               DateTime<Utc>,
 }
 
 impl<'a> Board<'a> {
@@ -682,7 +722,13 @@ impl<'a> Board<'a> {
         let tracks = store.tracks(&project.id, now).await?;
         let records = store.list(&project.id).await?;
         let runs = cut_runs(state, &records).await?;
-        let mut facts = reader.facts(refresh).await?;
+        let rollbacks = store.rollbacks(&project.id).await?;
+        let rollback_runs = rollback::rollback_runs(state, &rollbacks).await?;
+        let (facts, deployments) = tokio::join!(
+            reader.facts(refresh),
+            reader.deployments(deployments::targets_of(&tracks), refresh)
+        );
+        let mut facts = facts?;
         // A release run that ended after the tags were read may have
         // published one.
         let ended_since = records.iter().any(|record| {
@@ -698,6 +744,9 @@ impl<'a> Board<'a> {
             facts = reader.facts(true).await?;
         }
         let proposed = publish::proposed(&reader, &records, &runs, &facts, refresh).await?;
+        let deployment_owners = deployments::owners(&facts, &deployments, |tag| {
+            owner_of_tag(&tracks, &records, tag).map(|(track, _)| track)
+        });
         Ok(Self {
             reader,
             tracks,
@@ -705,6 +754,10 @@ impl<'a> Board<'a> {
             facts,
             runs,
             proposed,
+            deployments,
+            deployment_owners,
+            rollbacks,
+            rollback_runs,
             now,
         })
     }
@@ -724,6 +777,11 @@ impl<'a> Board<'a> {
 
     fn tag_of(&self, record: &ReleaseRecord) -> Result<String, ApiError> {
         release_tag(&self.tracks, record)
+    }
+
+    /// The track and the version of a tag that is a release's.
+    fn owner_of_tag(&self, tag: &str) -> Option<(&ReleaseTrack, ReleaseVersion)> {
+        owner_of_tag(&self.tracks, &self.records, tag)
     }
 
     /// The tags of `track`, lowest version first.
@@ -831,6 +889,7 @@ impl<'a> Board<'a> {
         let status = derive_status(ReleaseFacts {
             cancelled:  record.cancelled_at.is_some(),
             tag_exists: publication.is_some(),
+            deployed:   self.is_deployed(track, &tag),
             approved:   self.is_approved(&record.id),
             run:        run.map(|run| run.lifecycle.status),
         });
@@ -873,6 +932,14 @@ impl<'a> Board<'a> {
                 .map(|publication| publication.commit.clone())
                 .or_else(|| cut.map(|cut| cut.head_sha.clone())),
             publication,
+            promoted_from: cut
+                .and_then(|cut| cut.promoted_from.as_ref())
+                .and_then(|tag| self.reference(tag)),
+            promoted_to: Vec::new(),
+            can_promote_to: Vec::new(),
+            candidate: None,
+            deployments: ReleaseDeployments::default(),
+            rollbacks: Vec::new(),
             tag,
             change_count: None,
             changes: None,
@@ -899,7 +966,11 @@ impl<'a> Board<'a> {
             tag: tag.tag.clone(),
             prerelease: track.is_prerelease(),
             target_date: None,
-            status: ReleaseStatus::Published,
+            status: if self.is_deployed(track, &tag.tag) {
+                ReleaseStatus::Deployed
+            } else {
+                ReleaseStatus::Published
+            },
             run: None,
             pull_request: None,
             base_tag: self.base_of(track, &tag.version),
@@ -907,6 +978,12 @@ impl<'a> Board<'a> {
                 .as_ref()
                 .map(|publication| publication.commit.clone()),
             publication,
+            promoted_from: None,
+            promoted_to: Vec::new(),
+            can_promote_to: Vec::new(),
+            candidate: None,
+            deployments: ReleaseDeployments::default(),
+            rollbacks: Vec::new(),
             change_count: None,
             changes: None,
             schedule: None,
@@ -963,10 +1040,7 @@ impl<'a> Board<'a> {
             .collect::<Result<Vec<_>, ApiError>>()?;
         keyed.sort_by(|(a_version, a), (b_version, b)| {
             let closed = |release: &Release| {
-                matches!(
-                    release.status,
-                    ReleaseStatus::Published | ReleaseStatus::Cancelled
-                )
+                release.status.is_published() || release.status == ReleaseStatus::Cancelled
             };
             closed(a).cmp(&closed(b)).then_with(|| {
                 if closed(a) {
@@ -1000,13 +1074,14 @@ impl<'a> Board<'a> {
             .await?;
         let mut page = Vec::new();
         for mut release in releases.into_iter().skip(offset).take(limit) {
-            if release.status == ReleaseStatus::Published {
+            if release.status.is_published() {
                 release.change_count = counts.get(&release.tag).copied();
             }
             if let Some(publication) = &mut release.publication {
                 publication.notes = None;
             }
             self.add_run_detail(&mut release).await?;
+            self.add_life(&mut release).await?;
             page.push(release);
         }
         Ok((page, total))
@@ -1056,11 +1131,36 @@ impl<'a> Board<'a> {
                 .ok_or_else(|| release_not_found(reference))?,
         };
         self.add_run_detail(&mut release).await?;
+        self.add_life(&mut release).await?;
         self.add_changes(&mut release).await?;
         if let Some(record) = record {
             release.plan = Some(self.plan(record, &release).await?);
         }
         Ok(release)
+    }
+
+    /// Add where the release runs, which releases it came from and led to, and
+    /// its rollbacks.
+    async fn add_life(&self, release: &mut Release) -> Result<(), ApiError> {
+        release.deployments = self.deployments_of(&release.tag);
+        let track = self.track(Some(release.track_id.as_str()))?;
+        promotion::add_promotion(self, track, release);
+        self.add_rollbacks(release).await
+    }
+
+    /// Every deployment of the release `reference` names.
+    pub(in crate::server) fn release_deployments(
+        &self,
+        reference: &str,
+    ) -> Result<ReleaseDeployments, ApiError> {
+        let tag = match self.record(reference) {
+            Some(record) => self.tag_of(record)?,
+            None if self.owner_of_tag(reference).is_some() && self.tag_exists(reference) => {
+                reference.to_string()
+            }
+            None => return Err(release_not_found(reference)),
+        };
+        Ok(self.deployment_history(&tag))
     }
 
     /// The stage an active release run is at, or why the run of a failed
@@ -1303,6 +1403,7 @@ impl<'a> Board<'a> {
             base_commit,
             head_commit: head,
             suggested_version: self.suggested_version(track),
+            candidate: self.next_candidate(track),
             changes,
             track: track.clone(),
         })
@@ -1342,6 +1443,27 @@ pub(in crate::server) fn release_tag(
     }
 }
 
+/// The track and the version of a tag that is a release's: of the record whose
+/// tag it is, which can be from before the track's prefix was changed, else
+/// of the track whose convention it follows.
+fn owner_of_tag<'t>(
+    tracks: &'t [ReleaseTrack],
+    records: &[ReleaseRecord],
+    tag: &str,
+) -> Option<(&'t ReleaseTrack, ReleaseVersion)> {
+    let record = records
+        .iter()
+        .find(|record| release_tag(tracks, record).is_ok_and(|of| of == tag));
+    if let Some(record) = record {
+        let track = tracks.iter().find(|track| track.id == record.track_id)?;
+        return Some((track, track.parse_version(&record.version).ok()?));
+    }
+    match classify_tag(tracks, tag) {
+        TagOwner::Track(track, version) => Some((track, version)),
+        TagOwner::Untracked => None,
+    }
+}
+
 /// The track `id` names, or the default one.
 pub(in crate::server) fn find_track<'t>(
     tracks: &'t [ReleaseTrack],
@@ -1358,6 +1480,17 @@ fn track_not_found(id: &str) -> ApiError {
         StatusCode::NOT_FOUND,
         format!("release track not found: {id}"),
         "release_track_not_found",
+    )
+}
+
+fn release_cancelled(record: &ReleaseRecord) -> ApiError {
+    ApiError::with_code(
+        StatusCode::CONFLICT,
+        format!(
+            "release {} is cancelled; restore it to cut it",
+            record.version
+        ),
+        "release_cancelled",
     )
 }
 
@@ -1506,8 +1639,24 @@ pub(in crate::server) async fn hold<'a>(
 
 // -- Cutting ----------------------------------------------------------------
 
+/// The commit a release is cut from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::server) enum CutSource {
+    /// The head of the branch, unless the track promotes from another one:
+    /// then it is the candidate of an earlier cut, or a refusal.
+    Track,
+    /// The head of the branch, on a track that promotes too.
+    Branch,
+    /// The published release with this tag.
+    Candidate(String),
+    /// `Track`, but the newest candidate where the track promotes: what a
+    /// cut on a date takes.
+    NewestCandidate,
+}
+
 /// How a release is cut.
 pub(in crate::server) struct CutRequest {
+    pub(in crate::server) source:   CutSource,
     /// The tag the release follows, when it is not the one before it on its
     /// track.
     pub(in crate::server) base_tag: Option<String>,
@@ -1515,8 +1664,9 @@ pub(in crate::server) struct CutRequest {
     pub(in crate::server) trigger:  &'static str,
 }
 
-/// Cut the recorded release `id`: pin the head of its track's branch, and
-/// start the track's workflow on that commit. The caller holds the record.
+/// Cut the recorded release `id`: pin the head of its track's branch, or the
+/// commit of the release it is promoted from, and start the track's workflow
+/// on that commit. The caller holds the record.
 ///
 /// `Err` is a refusal, as an answer to the caller. `actor` is who cuts it;
 /// whether they may was asked before.
@@ -1529,7 +1679,7 @@ pub(in crate::server) async fn cut(
     headers: HeaderMap,
 ) -> Result<ReleaseRecord, Response> {
     let refuse = IntoResponse::into_response;
-    let plan = plan_cut(&state, project, id, request.base_tag)
+    let plan = plan_cut(&state, project, id, request.base_tag, &request.source)
         .await
         .map_err(refuse)?;
     let launch = ProjectLaunch {
@@ -1557,6 +1707,7 @@ pub(in crate::server) async fn cut(
                 tag_name: plan.tag.clone(),
                 base_tag: plan.base_tag.clone(),
                 head_sha: plan.head.clone(),
+                promoted_from: plan.promoted_from.clone(),
             },
             Utc::now(),
         )
@@ -1583,14 +1734,16 @@ pub(in crate::server) async fn cut(
 
 /// What a cut pins.
 struct CutPlan {
-    record:   ReleaseRecord,
-    track:    ReleaseTrack,
-    tag:      String,
-    branch:   String,
-    head:     String,
-    base_tag: Option<String>,
+    record:        ReleaseRecord,
+    track:         ReleaseTrack,
+    tag:           String,
+    branch:        String,
+    head:          String,
+    base_tag:      Option<String>,
+    /// The tag of the release it is promoted from.
+    promoted_from: Option<String>,
     /// The workflow's `planned_items`.
-    items:    String,
+    items:         String,
 }
 
 impl CutPlan {
@@ -1627,6 +1780,7 @@ async fn plan_cut(
     project: &Project,
     id: &ReleaseId,
     base_tag: Option<String>,
+    source: &CutSource,
 ) -> Result<CutPlan, ApiError> {
     let record = state
         .release_store()
@@ -1634,14 +1788,7 @@ async fn plan_cut(
         .await?
         .ok_or_else(|| release_not_found(id.as_str()))?;
     if record.cancelled_at.is_some() {
-        return Err(ApiError::with_code(
-            StatusCode::CONFLICT,
-            format!(
-                "release {} is cancelled; restore it to cut it",
-                record.version
-            ),
-            "release_cancelled",
-        ));
+        return Err(release_cancelled(&record));
     }
     require_idle(state, &record).await?;
 
@@ -1671,17 +1818,23 @@ async fn plan_cut(
         }
         _ => board.base_of(&track, &version),
     };
+    let candidate = board.candidate_for(&track, &record, &version, source)?;
     require_workflow(state, project, &track.workflow).await?;
     let branch = track.branch_or(&project.default_branch).to_string();
-    let Some(head) = board.reader.head(&branch, true).await? else {
-        return Err(ApiError::with_code(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                "{} has no commit on branch {branch} to release",
-                project.repository
-            ),
-            "branch_not_found",
-        ));
+    let (promoted_from, head) = if let Some((tag, commit)) = candidate {
+        (Some(tag), commit)
+    } else {
+        let head = board.reader.head(&branch, true).await?.ok_or_else(|| {
+            ApiError::with_code(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "{} has no commit on branch {branch} to release",
+                    project.repository
+                ),
+                "branch_not_found",
+            )
+        })?;
+        (None, head)
     };
     let items = board.planned_items_input(&record, &track).await;
     Ok(CutPlan {
@@ -1691,6 +1844,7 @@ async fn plan_cut(
         branch,
         head,
         base_tag,
+        promoted_from,
         items,
     })
 }

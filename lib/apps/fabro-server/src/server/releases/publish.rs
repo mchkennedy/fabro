@@ -40,16 +40,21 @@ struct Proposal {
 impl Proposal {
     /// What the run's command stages said last.
     fn of(projection: &RunProjection) -> Option<Self> {
-        projection
-            .iter_stages()
-            .filter(|(_, stage)| stage.handler == Some(StageHandler::Command))
-            .filter_map(|(_, stage)| {
-                let last = stage.output.as_deref()?.trim_end().lines().last()?;
-                let line: Value = serde_json::from_str(last).ok()?;
-                serde_json::from_value(line["context_updates"]["release_pull_request"].clone()).ok()
-            })
-            .last()
+        serde_json::from_value(last_update(projection, "release_pull_request")?).ok()
     }
+}
+
+/// What the run's command stages last put into its context as `name`.
+pub(super) fn last_update(projection: &RunProjection, name: &str) -> Option<Value> {
+    projection
+        .iter_stages()
+        .filter(|(_, stage)| stage.handler == Some(StageHandler::Command))
+        .filter_map(|(_, stage)| {
+            let last = stage.output.as_deref()?.trim_end().lines().last()?;
+            let line: Value = serde_json::from_str(last).ok()?;
+            line.get("context_updates")?.get(name).cloned()
+        })
+        .last()
 }
 
 /// Why publishing an approved release did not work, the last time.

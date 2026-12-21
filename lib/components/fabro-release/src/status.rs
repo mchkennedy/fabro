@@ -21,7 +21,18 @@ pub enum ReleaseStatus {
     Failed,
     /// The tag is on GitHub.
     Published,
+    /// The tag is on GitHub, and it is what runs on the deploy target of its
+    /// track.
+    Deployed,
     Cancelled,
+}
+
+impl ReleaseStatus {
+    /// Whether the release is out. One that is deployed is published too.
+    #[must_use]
+    pub fn is_published(self) -> bool {
+        matches!(self, Self::Published | Self::Deployed)
+    }
 }
 
 /// The facts a status is derived from.
@@ -31,6 +42,9 @@ pub struct ReleaseFacts {
     pub cancelled:  bool,
     /// The release's tag exists on GitHub.
     pub tag_exists: bool,
+    /// The release is what runs on the deploy target of its track. False on a
+    /// track without one, and when GitHub's deployments cannot be read.
+    pub deployed:   bool,
     /// The release run opened a pull request with the approved release, and
     /// its merge can still publish it.
     pub approved:   bool,
@@ -46,7 +60,11 @@ pub struct ReleaseFacts {
 #[must_use]
 pub fn derive_status(facts: ReleaseFacts) -> ReleaseStatus {
     if facts.tag_exists {
-        return ReleaseStatus::Published;
+        return if facts.deployed {
+            ReleaseStatus::Deployed
+        } else {
+            ReleaseStatus::Published
+        };
     }
     if facts.cancelled {
         return ReleaseStatus::Cancelled;
@@ -70,6 +88,7 @@ mod tests {
         derive_status(ReleaseFacts {
             cancelled,
             tag_exists,
+            deployed: false,
             approved: false,
             run,
         })
@@ -141,6 +160,7 @@ mod tests {
             derive_status(ReleaseFacts {
                 cancelled,
                 tag_exists,
+                deployed: false,
                 approved: true,
                 run: Some(run),
             })
@@ -170,6 +190,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_published_release_that_runs_on_its_target_is_deployed() {
+        let status = |tag_exists, run| {
+            derive_status(ReleaseFacts {
+                cancelled: false,
+                tag_exists,
+                deployed: true,
+                approved: false,
+                run,
+            })
+        };
+        assert_eq!(status(true, None), ReleaseStatus::Deployed);
+        assert_eq!(status(true, Some(FAILED)), ReleaseStatus::Deployed);
+        // Its commit may run there before it is a release.
+        assert_eq!(status(false, None), ReleaseStatus::Planned);
+        assert_eq!(
+            status(false, Some(BLOCKED)),
+            ReleaseStatus::WaitingForApproval
+        );
+        assert!(ReleaseStatus::Deployed.is_published());
+        assert!(!ReleaseStatus::Approved.is_published());
     }
 
     #[test]

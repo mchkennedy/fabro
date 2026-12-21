@@ -8163,6 +8163,14 @@ paths:
         A release whose run failed or was cancelled can be cut again. It is then
         pinned to the branch's head at that moment and gets a new run.
 
+        On a track with `promotes_from` a release is cut from a published
+        release of that other track, with `promote`. A cut of one is refused
+        with `409` (`promotion_required`), unless `from_branch` says to pin the
+        branch's head all the same. A release that was promoted and whose run
+        failed is cut again from the same candidate. When the server cuts such
+        a release on its date it takes the newest candidate with the release's
+        version, and is refused without one (`candidate_not_found`).
+
         Refused with `409` when its run is active (`release_run_active`), its
         tag exists on GitHub (`tag_exists`) or it is cancelled
         (`release_cancelled`); with `404` when the project's repository has no
@@ -8227,6 +8235,276 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: The release cannot be cut as it is
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/releases/{release}/promote:
+    post:
+      operationId: promoteRelease
+      tags: [Releases]
+      summary: Promote release
+      description: |
+        Cuts a release on another track at the commit of this published one. The
+        track is one whose `promotes_from` is this release's track. The new
+        release has the base version of this one: `1.4.0-beta.2` is promoted to
+        `1.4.0`, or on a track with a suffix to the next prerelease of it. A
+        release planned with that version is the one that is cut; otherwise one
+        is added.
+
+        Nothing of this release's run is reused. The release run verifies the
+        commit in full, writes the entry for everything since the last release
+        of that track, and asks for approval again. The response is the new
+        release, with `promoted_from` set.
+
+        Refused with `409` when this release is not published
+        (`release_not_published`), the version is out already (`tag_exists`), its
+        release is cancelled (`release_cancelled`) or being cut
+        (`release_run_active`); with `404` when the repository has no release
+        workflow (`workflow_not_found`); and with `422` when no track promotes
+        from this one (`release_not_promotable`), several do and `track` is not
+        given (`release_track_required`), or the base version does not fit the
+        track (`invalid_version`).
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromoteReleaseRequest"
+      responses:
+        "201":
+          description: Release cut on the other track and its run started
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project, release or workflow not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: This release or the other one refuses the promotion
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The release cannot be promoted like this
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/releases/{release}/rollback:
+    post:
+      operationId: rollbackRelease
+      tags: [Releases]
+      summary: Roll release back
+      description: |
+        Starts the repository's `rollback` workflow for a published release. The
+        run says what changed since the release to go back to and which of it are
+        migrations, asks a person, and then runs the project's rollback command
+        or, without one, opens a pull request that reverts the changes. Follow it
+        in `rollbacks` of the response.
+
+        The release to go back to is an earlier one of the same track. Without
+        `to` it is what ran on the track's deploy target before this one, when
+        that is known, and otherwise the release before this one.
+
+        A rollback moves an earlier release forward: it makes no version and no
+        tag. Once GitHub says that the earlier release is deployed, that one is
+        `deployed` and this one is `published` again.
+
+        Refused with `409` when this release is not published
+        (`release_not_published`) or a rollback on its track is under way
+        (`rollback_active`); with `404` when the repository has no `rollback`
+        workflow (`workflow_not_found`); and with `422` when there is no earlier
+        release (`rollback_target_not_found`) or `to` is not an earlier published
+        release of the track (`invalid_rollback_target`).
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RollbackReleaseRequest"
+      responses:
+        "201":
+          description: Rollback started
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project, release or workflow not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The release's state refuses the rollback
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: There is no such release to go back to
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/releases/{release}/deployments:
+    get:
+      operationId: listReleaseDeployments
+      tags: [Releases]
+      summary: List release deployments
+      description: |
+        Every deployment of a release that GitHub knows, newest first, the
+        failed ones included. `deployments` of the release has the last one to
+        each target.
+
+        Fabro does not deploy. It reads the newest 100 deployments of the
+        repository and of each track's deploy target, at most once a minute
+        and again when GitHub reports a deployment.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+        - $ref: "#/components/parameters/ReleaseRefresh"
+      responses:
+        "200":
+          description: The release's deployments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseDeployments"
+        "404":
+          description: Project or release not found
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -10294,13 +10572,18 @@ components:
           description: Whether members of the bound channel may start workflows.
         notify:
           type: array
-          description: The run lifecycle events posted to the channel.
+          description: The run and release events posted to the channel.
           items:
             $ref: "#/components/schemas/ProjectNotifyEvent"
 
     ProjectNotifyEvent:
+      description: |
+        The `run.*` events are of every run of the project. The `release.*`
+        events are sent once each: a release waits for approval, is published,
+        is deployed to a target, failed, or was rolled back. What happened
+        before an event was turned on is not sent.
       type: string
-      enum: [run.started, run.completed, run.failed]
+      enum: [run.started, run.completed, run.failed, release.waiting, release.published, release.deployed, release.failed, release.rolled_back]
 
     CreateProjectRequest:
       description: Request body for registering a project.
@@ -10517,7 +10800,7 @@ components:
         `{tag_prefix}{version}-{suffix}.{n}` when it has a suffix.
       type: object
       additionalProperties: false
-      required: [id, revision, project_id, name, is_default, tag_prefix, suffix, version_scheme, branch, workflow, cadence, cut, promotes_from, created_at, updated_at]
+      required: [id, revision, project_id, name, is_default, tag_prefix, suffix, version_scheme, branch, workflow, cadence, cut, promotes_from, deploy_target, created_at, updated_at]
       properties:
         id:
           type: string
@@ -10565,9 +10848,15 @@ components:
         promotes_from:
           type: ["string", "null"]
           description: |
-            The track whose releases are tried before this one's. It is for
-            people to read: nothing enforces the order.
+            The track whose published releases are this one's candidates. A
+            release of this track is cut by promoting one of them.
           example: beta
+        deploy_target:
+          type: ["string", "null"]
+          description: |
+            The GitHub environment the track deploys to. A release of the track
+            is `deployed` while it is what runs there.
+          example: production
         created_at:
           type: string
           format: date-time
@@ -10604,6 +10893,9 @@ components:
         promotes_from:
           type: ["string", "null"]
           description: Another track of the project, or null. Unchanged when left out.
+        deploy_target:
+          type: ["string", "null"]
+          description: The name of a GitHub environment, or null. Unchanged when left out.
         is_default:
           type: boolean
           description: True makes the track the default one. False is refused for the default track.
@@ -10650,6 +10942,9 @@ components:
         promotes_from:
           type: ["string", "null"]
           description: Another track of the project.
+        deploy_target:
+          type: ["string", "null"]
+          description: The name of a GitHub environment.
         is_default:
           type: boolean
           default: false
@@ -10671,7 +10966,12 @@ components:
         Where a release is, worked out from its run and from GitHub on each
         request and never stored. The first that applies:
 
-        - `published`: its tag is on GitHub (`publication` is set).
+        - `deployed`: its tag is on GitHub, and it is what runs on the deploy
+          target of its track.
+        - `published`: its tag is on GitHub (`publication` is set). A release
+          stays `published` when its track has no deploy target, when GitHub's
+          deployments cannot be read, and once another release has taken its
+          place on the target.
         - `cancelled`: it was cancelled (`cancelled_at` is set).
         - `planned`: it was not cut, or its run was deleted.
         - `waiting_for_approval`: its run waits for an answer
@@ -10686,7 +10986,7 @@ components:
           request was closed, or merged in a way that left no commit with the
           approved files. It can be cut again.
       type: string
-      enum: [planned, in_progress, waiting_for_approval, approved, failed, published, cancelled]
+      enum: [planned, in_progress, waiting_for_approval, approved, failed, published, deployed, cancelled]
 
     Release:
       description: |
@@ -10694,7 +10994,7 @@ components:
         is, and what is on GitHub.
       type: object
       additionalProperties: false
-      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, pull_request, base_tag, head_sha, publication, change_count, changes, schedule, plan, cancelled_at, created_by, created_at, updated_at]
+      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, pull_request, base_tag, head_sha, publication, promoted_from, promoted_to, can_promote_to, candidate, deployments, rollbacks, change_count, changes, schedule, plan, cancelled_at, created_by, created_at, updated_at]
       properties:
         id:
           type: string
@@ -10762,6 +11062,38 @@ components:
           oneOf:
             - $ref: "#/components/schemas/ReleasePublication"
             - type: "null"
+        promoted_from:
+          description: The release of another track it was cut from. Null when it was cut from the branch.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseReference"
+            - type: "null"
+        promoted_to:
+          type: array
+          description: The releases of other tracks that were cut from it.
+          items:
+            $ref: "#/components/schemas/ReleaseReference"
+        can_promote_to:
+          type: array
+          description: The tracks it can be promoted to now. Empty until it is published.
+          items:
+            type: string
+          example: [production]
+        candidate:
+          description: |
+            On a track that promotes from another, the release this one would be
+            cut from on its date: the newest published one with its version.
+            Null on other tracks, without one, and once this one is published.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseReference"
+            - type: "null"
+        deployments:
+          description: Where it is deployed or was, with the deployment that says so for each target.
+          $ref: "#/components/schemas/ReleaseDeployments"
+        rollbacks:
+          type: array
+          description: The runs that rolled this release back, or tried to, newest first.
+          items:
+            $ref: "#/components/schemas/ReleaseRollback"
         change_count:
           type: ["integer", "null"]
           format: uint32
@@ -10798,6 +11130,210 @@ components:
           format: date-time
         updated_at:
           type: ["string", "null"]
+          format: date-time
+
+    ReleaseReference:
+      description: Another release of the project.
+      type: object
+      additionalProperties: false
+      required: [id, track_id, version, tag]
+      properties:
+        id:
+          type: string
+          description: Its id, or its tag when Fabro has no record of it.
+          example: v1.4.0-beta.2
+        track_id:
+          type: string
+          example: beta
+        version:
+          type: string
+          example: 1.4.0-beta.2
+        tag:
+          type: string
+          example: v1.4.0-beta.2
+
+    ReleaseDeployments:
+      type: object
+      additionalProperties: false
+      required: [unavailable, truncated, data]
+      properties:
+        unavailable:
+          description: |
+            Why GitHub's deployments could not be read. `data` then has what
+            was known before, if anything.
+          oneOf:
+            - $ref: "#/components/schemas/DeploymentsUnavailable"
+            - type: "null"
+        truncated:
+          type: boolean
+          description: Whether the repository has older deployments that were not read.
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReleaseDeployment"
+
+    DeploymentsUnavailable:
+      type: object
+      additionalProperties: false
+      required: [code, detail]
+      properties:
+        code:
+          $ref: "#/components/schemas/DeploymentsUnavailableCode"
+        detail:
+          type: string
+
+    DeploymentsUnavailableCode:
+      description: |
+        `missing_permission`: the server's GitHub credentials may not read
+        deployments. An App installation made before Fabro asked for it has to
+        accept it. `github_error`: GitHub did not answer.
+      type: string
+      enum: [missing_permission, github_error]
+
+    DeploymentState:
+      description: |
+        - `in_progress`: it did not succeed or fail yet.
+        - `current`: it is what runs on the target.
+        - `replaced`: another deployment succeeded there after it.
+        - `inactive`: it was taken down, and nothing took its place.
+        - `failed`: it never succeeded.
+      type: string
+      enum: [in_progress, current, replaced, inactive, failed]
+
+    DeploymentMatch:
+      description: |
+        How a deployment was tied to the release: it was made for the release's
+        `tag`, or for the `commit` the tag is on. When several releases are on
+        the commit, it is the one whose track deploys to the target.
+      type: string
+      enum: [tag, commit]
+
+    ReleaseDeployment:
+      description: A deployment of a release, as GitHub knows it.
+      type: object
+      additionalProperties: false
+      required: [id, target, state, matched_by, commit, created_at, deployed_at, ended_at, replaced, replaced_by, url, log_url]
+      properties:
+        id:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: GitHub's id of the deployment.
+          example: 2541889301
+        target:
+          type: string
+          description: The GitHub environment.
+          example: production
+        state:
+          $ref: "#/components/schemas/DeploymentState"
+        matched_by:
+          $ref: "#/components/schemas/DeploymentMatch"
+        commit:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        deployed_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When it succeeded. Since then it runs there, until `ended_at`.
+        ended_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When it was replaced or taken down.
+        replaced:
+          description: What ran on the target before it.
+          oneOf:
+            - $ref: "#/components/schemas/DeployedRevision"
+            - type: "null"
+        replaced_by:
+          description: What took its place.
+          oneOf:
+            - $ref: "#/components/schemas/DeployedRevision"
+            - type: "null"
+        url:
+          type: ["string", "null"]
+          description: Where it can be seen running, when the deployment says so.
+          example: https://app.example.com
+        log_url:
+          type: ["string", "null"]
+          description: Where its output is, when the deployment says so.
+
+    DeployedRevision:
+      type: object
+      additionalProperties: false
+      required: [commit, release, deployed_at]
+      properties:
+        commit:
+          type: string
+        release:
+          description: The release it was of. Null for a commit that is no release.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseReference"
+            - type: "null"
+        deployed_at:
+          type: string
+          format: date-time
+
+    RollbackStatus:
+      description: |
+        Where a rollback is, worked out from its run.
+
+        - `in_progress`: its run is active.
+        - `waiting_for_approval`: its run waits for an answer (`run.question`).
+        - `revert_proposed`: its run opened a pull request that takes the
+          release's changes out (`pull_request`). Nothing is rolled back before
+          the merge and the next release.
+        - `rolled_back`: the project's rollback command succeeded.
+        - `failed`: its run ended without rolling back, or was deleted.
+      type: string
+      enum: [in_progress, waiting_for_approval, revert_proposed, rolled_back, failed]
+
+    RollbackPullRequest:
+      type: object
+      additionalProperties: false
+      required: [number, url]
+      properties:
+        number:
+          type: integer
+          format: uint64
+          minimum: 1
+          example: 151
+        url:
+          type: string
+          example: https://github.com/acme/web-app/pull/151
+
+    ReleaseRollback:
+      description: A run that rolls a release back to an earlier one of its track.
+      type: object
+      additionalProperties: false
+      required: [run_id, to, deploy_target, status, pull_request, run, started_by, created_at]
+      properties:
+        run_id:
+          type: string
+          example: 01JNQVR7M0EJ5GKAT2SC4ERS1Z
+        to:
+          description: The release it goes back to.
+          $ref: "#/components/schemas/ReleaseReference"
+        deploy_target:
+          type: ["string", "null"]
+          description: The track's deploy target when the rollback was started.
+          example: production
+        status:
+          $ref: "#/components/schemas/RollbackStatus"
+        pull_request:
+          oneOf:
+            - $ref: "#/components/schemas/RollbackPullRequest"
+            - type: "null"
+        run:
+          description: The run. When it was retried, the retry. Null when it was deleted.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseRun"
+            - type: "null"
+        started_by:
+          $ref: "#/components/schemas/Principal"
+        created_at:
+          type: string
           format: date-time
 
     ReleaseSchedule:
@@ -11381,7 +11917,7 @@ components:
       description: What is on a track's branch and in none of its releases.
       type: object
       additionalProperties: false
-      required: [track, branch, base_tag, base_commit, head_commit, suggested_version, changes]
+      required: [track, branch, base_tag, base_commit, head_commit, suggested_version, candidate, changes]
       properties:
         track:
           $ref: "#/components/schemas/ReleaseTrack"
@@ -11402,6 +11938,14 @@ components:
           type: string
           description: The version a release planned now gets when none is given.
           example: 1.4.0
+        candidate:
+          description: |
+            On a track that promotes from another, the newest published release
+            there that can be promoted. The changes are still those of the
+            branch: some of them may not be in it.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseReference"
+            - type: "null"
         changes:
           $ref: "#/components/schemas/ReleaseChangeList"
 
@@ -11452,6 +11996,39 @@ components:
             The tag the release follows, when it is not the track's previous
             release: for a repository whose earlier tags fit no track.
           example: release-41
+        from_branch:
+          type: boolean
+          default: false
+          description: |
+            Cut from the head of the branch on a track that promotes releases
+            of another one, as for a fix that cannot wait. No effect on others.
+        trigger:
+          $ref: "#/components/schemas/ProjectRunTrigger"
+
+    PromoteReleaseRequest:
+      description: Optional choices for promoting a release.
+      type: object
+      additionalProperties: false
+      properties:
+        track:
+          type: ["string", "null"]
+          description: The track to promote to. Needed only when several promote from this release's track.
+          example: production
+        base_tag:
+          type: ["string", "null"]
+          description: The tag the new release follows, when it is not the previous one of its track.
+        trigger:
+          $ref: "#/components/schemas/ProjectRunTrigger"
+
+    RollbackReleaseRequest:
+      description: Optional choices for rolling a release back.
+      type: object
+      additionalProperties: false
+      properties:
+        to:
+          type: ["string", "null"]
+          description: The id or the tag of the release to go back to.
+          example: v1.3.0
         trigger:
           $ref: "#/components/schemas/ProjectRunTrigger"
 

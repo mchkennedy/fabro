@@ -123,7 +123,7 @@ pub struct SlackProjectSettings {
     pub channel_name: Option<String>,
     /// Whether members of the bound channel may start workflows.
     pub allow_start:  bool,
-    /// The run lifecycle events posted to the channel.
+    /// The run and release events posted to the channel.
     pub notify:       Vec<ProjectNotifyEvent>,
 }
 
@@ -166,6 +166,36 @@ pub enum ProjectNotifyEvent {
     #[serde(rename = "run.failed")]
     #[strum(serialize = "run.failed")]
     RunFailed,
+    #[serde(rename = "release.waiting")]
+    #[strum(serialize = "release.waiting")]
+    ReleaseWaiting,
+    #[serde(rename = "release.published")]
+    #[strum(serialize = "release.published")]
+    ReleasePublished,
+    #[serde(rename = "release.deployed")]
+    #[strum(serialize = "release.deployed")]
+    ReleaseDeployed,
+    #[serde(rename = "release.failed")]
+    #[strum(serialize = "release.failed")]
+    ReleaseFailed,
+    #[serde(rename = "release.rolled_back")]
+    #[strum(serialize = "release.rolled_back")]
+    ReleaseRolledBack,
+}
+
+impl ProjectNotifyEvent {
+    /// Whether it is about a release and not about a run.
+    #[must_use]
+    pub fn is_of_release(self) -> bool {
+        match self {
+            Self::RunStarted | Self::RunCompleted | Self::RunFailed => false,
+            Self::ReleaseWaiting
+            | Self::ReleasePublished
+            | Self::ReleaseDeployed
+            | Self::ReleaseFailed
+            | Self::ReleaseRolledBack => true,
+        }
+    }
 }
 
 /// The body of a project create.

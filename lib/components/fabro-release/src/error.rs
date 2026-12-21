@@ -34,6 +34,8 @@ pub enum ReleaseValidationError {
     },
     #[error("a track cannot be promoted from {track}: it must be another track of the project")]
     InvalidPromotesFrom { track: ReleaseTrackId },
+    #[error("a deploy target must be one line of at most {max} characters")]
+    InvalidDeployTarget { max: usize },
     #[error("a project has one default track; make another track the default instead")]
     DefaultRequired,
     #[error(

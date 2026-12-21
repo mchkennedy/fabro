@@ -10,7 +10,7 @@ use fabro_release::{
     CutRefusal, NewRelease, PlannedItemKey, RecordedChange, ReleaseChangeAuthor, ReleaseCut,
     ReleaseReplace, ReleaseRevision, ReleaseStore, ReleaseStoreError, ReleaseTrackDraft,
     ReleaseTrackReplace, ReleaseVersionScheme, RunLink, StoredCarryOver, StoredChanges,
-    StoredRunLink, TrackCut,
+    StoredRollback, StoredRunLink, TrackCut,
 };
 use fabro_types::{Principal, RunId, SystemActorKind};
 use tokio::task::JoinSet;
@@ -85,10 +85,11 @@ fn replace(version: &str) -> ReleaseReplace {
 
 fn cut(tag: &str) -> ReleaseCut {
     ReleaseCut {
-        run_id:   RunId::new(),
-        tag_name: tag.to_string(),
-        base_tag: Some("v1.3.0".to_string()),
-        head_sha: "a".repeat(40),
+        run_id:        RunId::new(),
+        tag_name:      tag.to_string(),
+        base_tag:      Some("v1.3.0".to_string()),
+        head_sha:      "a".repeat(40),
+        promoted_from: None,
     }
 }
 
@@ -437,6 +438,19 @@ async fn deleting_a_project_deletes_everything_about_its_releases() {
         Some(&1)
     );
 
+    store
+        .record_rollback(project, &rollback("v1.4.0", now()))
+        .await
+        .unwrap();
+    store
+        .notification_starts(project, &["release.published"], now())
+        .await
+        .unwrap();
+    store
+        .claim_notification(project, "release.published", "v1.4.0", now())
+        .await
+        .unwrap();
+
     fixture
         .projects
         .delete(project, &fixture.project.revision)
@@ -445,6 +459,18 @@ async fn deleting_a_project_deletes_everything_about_its_releases() {
 
     let pool = fixture.database.clone_pool();
     for (table, count) in [
+        (
+            "release_rollbacks",
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM release_rollbacks"),
+        ),
+        (
+            "release_notifications",
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM release_notifications"),
+        ),
+        (
+            "release_notification_starts",
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM release_notification_starts"),
+        ),
         (
             "release_tracks",
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM release_tracks"),
@@ -776,4 +802,110 @@ async fn runs_and_carry_overs_are_kept_by_provider_and_key() {
         store.carry_overs(&release.id, "linear").await.unwrap(),
         vec![]
     );
+}
+
+fn rollback(from: &str, at: DateTime<Utc>) -> StoredRollback {
+    StoredRollback {
+        run_id:        RunId::new(),
+        track_id:      "production".parse().unwrap(),
+        from_tag:      from.to_string(),
+        from_sha:      "b".repeat(40),
+        to_tag:        "v1.3.0".to_string(),
+        to_sha:        "a".repeat(40),
+        deploy_target: Some("production".to_string()),
+        started_by:    creator(),
+        created_at:    at,
+    }
+}
+
+#[tokio::test]
+async fn rollbacks_are_listed_newest_first() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    let first = rollback("v1.4.0", now());
+    let second = rollback("v1.5.0", now() + chrono::TimeDelta::minutes(1));
+    for rollback in [&first, &second] {
+        store.record_rollback(project, rollback).await.unwrap();
+    }
+    assert_eq!(store.rollbacks(project).await.unwrap(), vec![second, first]);
+}
+
+#[tokio::test]
+async fn a_deploy_target_and_where_a_release_was_promoted_from_are_kept() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    store.tracks(project, now()).await.unwrap();
+    let draft = ReleaseTrackDraft {
+        deploy_target: Some(" staging ".to_string()),
+        ..beta()
+    };
+    store.create_track(project, draft, now()).await.unwrap();
+    let tracks = store.tracks(project, now()).await.unwrap();
+    let added = tracks.iter().find(|track| !track.is_default).unwrap();
+    assert_eq!(added.deploy_target.as_deref(), Some("staging"));
+
+    let record = store
+        .create(project, planned("1.4.0"), creator(), now())
+        .await
+        .unwrap();
+    let promoted = ReleaseCut {
+        promoted_from: Some("v1.4.0-beta.2".to_string()),
+        ..cut("v1.4.0")
+    };
+    let record = store
+        .record_cut(
+            project,
+            &record.id,
+            &record.revision,
+            promoted.clone(),
+            now(),
+        )
+        .await
+        .unwrap();
+    let stored = store.get(project, &record.id).await.unwrap().unwrap();
+    assert_eq!(stored.cut, Some(promoted));
+    // Another version is another plan.
+    let changed = store
+        .replace(
+            project,
+            &record.id,
+            &record.revision,
+            replace("1.4.1"),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.cut, None);
+}
+
+#[tokio::test]
+async fn a_notification_is_claimed_once_and_can_be_taken_back() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    let event = "release.published";
+    let claim = || store.claim_notification(project, event, "v1.4.0", now());
+    assert!(claim().await.unwrap());
+    assert!(!claim().await.unwrap());
+    store
+        .release_notification(project, event, "v1.4.0")
+        .await
+        .unwrap();
+    assert!(claim().await.unwrap());
+
+    let later = now() + chrono::TimeDelta::hours(1);
+    let starts = |events: &'static [&'static str], at| async move {
+        store
+            .notification_starts(project, events, at)
+            .await
+            .unwrap()
+    };
+    assert_eq!(starts(&["release.published"], now()).await[event], now());
+    let both = starts(&["release.published", "release.failed"], later).await;
+    assert_eq!((both[event], both["release.failed"]), (now(), later));
+    // Turned off and on again, it starts anew.
+    assert!(starts(&[], later).await.is_empty());
+    assert_eq!(starts(&["release.published"], later).await[event], later);
 }

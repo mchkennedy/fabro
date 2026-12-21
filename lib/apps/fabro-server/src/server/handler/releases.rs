@@ -8,7 +8,8 @@ use axum_extra::extract::Query as ExtraQuery;
 use chrono::Utc;
 use fabro_api::types::{
     CutReleaseRequest, PaginatedReleaseList, PaginationMeta, ProjectRunTrigger,
-    ReleaseTrackListResponse, SetReleaseCarryOverRequest, UntrackedTags,
+    PromoteReleaseRequest, ReleaseTrackListResponse, RollbackReleaseRequest,
+    SetReleaseCarryOverRequest, UntrackedTags,
 };
 use fabro_project::Project;
 use fabro_release::{
@@ -19,7 +20,9 @@ use fabro_release::{
 use fabro_types::{Principal, UserPrincipal};
 
 use super::super::releases::planning::Planning;
-use super::super::releases::{self, Board, CutRequest};
+use super::super::releases::promotion::{self, PromoteRequest};
+use super::super::releases::rollback::{self, RollbackRequest};
+use super::super::releases::{self, Board, CutRequest, CutSource};
 use super::super::{
     ApiError, AppState, IntoResponse, Json, Path, RequiredUser, Response, Router, State,
     StatusCode, clamp_page_limit, clamp_page_offset, default_page_limit, get, post,
@@ -55,6 +58,18 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         )
         .route("/projects/{id}/releases/{release}/cut", post(cut_release))
         .route(
+            "/projects/{id}/releases/{release}/promote",
+            post(promote_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/rollback",
+            post(roll_back_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/deployments",
+            get(list_release_deployments),
+        )
+        .route(
             "/projects/{id}/releases/{release}/carry-over/{key}",
             put(set_carry_over).delete(clear_carry_over),
         )
@@ -84,6 +99,12 @@ pub(super) fn authorize_principal(
 struct UnreleasedParams {
     #[serde(default)]
     track:   Option<String>,
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct DeploymentParams {
     #[serde(default)]
     refresh: bool,
 }
@@ -494,14 +515,17 @@ async fn cut_release(
     let id = record_id(&state, &project, &reference)
         .await
         .map_err(refuse)?;
-    let (base_tag, trigger) = body.map_or((None, None), |Json(body)| (body.base_tag, body.trigger));
+    let (base_tag, from_branch, trigger) = body.map_or((None, false, None), |Json(body)| {
+        (body.base_tag, body.from_branch, body.trigger)
+    });
     let request = CutRequest {
-        base_tag,
-        trigger: match trigger.unwrap_or(ProjectRunTrigger::Api) {
-            ProjectRunTrigger::Web => "web",
-            ProjectRunTrigger::Api => "api",
-            ProjectRunTrigger::Mcp => "mcp",
+        source: if from_branch {
+            CutSource::Branch
+        } else {
+            CutSource::Track
         },
+        base_tag,
+        trigger: trigger_label(trigger),
     };
     // On its own task: a client that goes away must not leave a run that was
     // started and not recorded.
@@ -531,6 +555,113 @@ async fn cut_release(
         .await
         .map_err(refuse)?;
     Ok(release_response(StatusCode::CREATED, release))
+}
+
+/// The `fabro.trigger` label of a run that a request starts.
+fn trigger_label(trigger: Option<ProjectRunTrigger>) -> &'static str {
+    match trigger.unwrap_or(ProjectRunTrigger::Api) {
+        ProjectRunTrigger::Web => "web",
+        ProjectRunTrigger::Api => "api",
+        ProjectRunTrigger::Mcp => "mcp",
+    }
+}
+
+async fn promote_release(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((id, reference)): Path<(String, String)>,
+    body: Option<Json<PromoteReleaseRequest>>,
+) -> Result<Response, Response> {
+    let refuse = |err: ApiError| err.into_response();
+    authorize(&user, ReleaseAction::Cut).map_err(refuse)?;
+    let project = load_project(&state, id).await.map_err(refuse)?;
+    let (track, base_tag, trigger) = body.map_or((None, None, None), |Json(body)| {
+        (body.track, body.base_tag, body.trigger)
+    });
+    let request = PromoteRequest {
+        track,
+        base_tag,
+        trigger: trigger_label(trigger),
+    };
+    // On its own task, as a cut is.
+    let promoting = {
+        let (state, project) = (Arc::clone(&state), project.clone());
+        tokio::spawn(async move {
+            Box::pin(promotion::promote(
+                state,
+                &project,
+                &reference,
+                request,
+                Principal::User(user),
+                headers,
+            ))
+            .await
+        })
+    };
+    let promoted = promoting.await.map_err(|err| {
+        tracing::error!(error = %err, project = %project.id, "Promoting a release panicked");
+        refuse(ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the release could not be promoted",
+        ))
+    })??;
+    let release = load_release(&state, &project, promoted.as_str())
+        .await
+        .map_err(refuse)?;
+    Ok(release_response(StatusCode::CREATED, release))
+}
+
+async fn roll_back_release(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((id, reference)): Path<(String, String)>,
+    body: Option<Json<RollbackReleaseRequest>>,
+) -> Result<Response, Response> {
+    let refuse = |err: ApiError| err.into_response();
+    authorize(&user, ReleaseAction::Rollback).map_err(refuse)?;
+    let project = load_project(&state, id).await.map_err(refuse)?;
+    let (to, trigger) = body.map_or((None, None), |Json(body)| (body.to, body.trigger));
+    let request = RollbackRequest {
+        to,
+        trigger: trigger_label(trigger),
+    };
+    // On its own task, as a cut is.
+    let starting = {
+        let (state, project) = (Arc::clone(&state), project.clone());
+        tokio::spawn(async move {
+            Box::pin(rollback::start(
+                state,
+                &project,
+                &reference,
+                request,
+                Principal::User(user),
+                headers,
+            ))
+            .await
+        })
+    };
+    let tag = starting.await.map_err(|err| {
+        tracing::error!(error = %err, project = %project.id, "Starting a rollback panicked");
+        refuse(ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the rollback could not be started",
+        ))
+    })??;
+    let release = load_release(&state, &project, &tag).await.map_err(refuse)?;
+    Ok(release_response(StatusCode::CREATED, release))
+}
+
+async fn list_release_deployments(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path((id, release)): Path<(String, String)>,
+    ExtraQuery(params): ExtraQuery<DeploymentParams>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let board = Board::load(&state, &project, params.refresh).await?;
+    Ok(Json(board.release_deployments(&release)?).into_response())
 }
 
 /// The id of the recorded release that `reference` names. An id is read from
@@ -587,3 +718,7 @@ fn release_response(status: StatusCode, release: Release) -> Response {
 #[cfg(test)]
 #[path = "releases_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "release_deployment_tests.rs"]
+mod deployment_tests;

@@ -1,6 +1,8 @@
 //! Demo releases: `api-server` has one release in every status, one that is
 //! due, some made outside Fabro and a tag that fits no track, and
-//! `web-dashboard` has released nothing. `api-server` has a beta track too.
+//! `web-dashboard` has released nothing. `api-server` has a beta track too:
+//! betas run on staging and are promoted to production. One release is being
+//! rolled back, and one was.
 //! Writes are acknowledged but never stored. The runs of the releases have a
 //! page too, and the one that waits can be answered.
 
@@ -10,17 +12,21 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use chrono::TimeDelta;
 use fabro_api::types::{
     AttentionItem, AttentionKind, CutReleaseRequest, PaginatedReleaseList, PaginationMeta,
-    ReleaseTrackListResponse, SetReleaseCarryOverRequest, UntrackedTags,
+    PromoteReleaseRequest, ReleaseTrackListResponse, RollbackReleaseRequest,
+    SetReleaseCarryOverRequest, UntrackedTags,
 };
 use fabro_project::Project;
 use fabro_release::{
-    PullRequestState, Release, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList,
-    ReleaseChangePullRequest, ReleaseChangeRun, ReleaseDraft, ReleasePublication,
-    ReleasePullRequest, ReleaseReplace, ReleaseRevision, ReleaseRun, ReleaseRunStage,
-    ReleaseSchedule, ReleaseStatus, ReleaseTrack, ReleaseTrackDraft, ReleaseTrackReplace,
-    ReleaseVersionScheme, TrackCut, UnreleasedChanges, UntrackedTag,
+    DeployedRevision, DeploymentMatch, DeploymentState, DeploymentsUnavailable,
+    DeploymentsUnavailableCode, PullRequestState, Release, ReleaseChange, ReleaseChangeAuthor,
+    ReleaseChangeList, ReleaseChangePullRequest, ReleaseChangeRun, ReleaseDeployment,
+    ReleaseDeployments, ReleaseDraft, ReleasePublication, ReleasePullRequest, ReleaseReference,
+    ReleaseReplace, ReleaseRevision, ReleaseRollback, ReleaseRun, ReleaseRunStage, ReleaseSchedule,
+    ReleaseStatus, ReleaseTrack, ReleaseTrackDraft, ReleaseTrackReplace, ReleaseVersionScheme,
+    RollbackStatus, TrackCut, UnreleasedChanges, UntrackedTag,
 };
 use fabro_types::{
     BlockedReason, FailureReason, InterviewOption, InterviewQuestionRecord, QuestionType, Run,
@@ -34,6 +40,9 @@ use crate::principal_middleware::RequiredUser;
 use crate::server::{AppState, PaginationParams, paginate_items};
 
 const SUGGESTED_VERSION: &str = "1.7.0";
+
+const PRODUCTION: &str = "production";
+const STAGING: &str = "staging";
 
 /// The id every release planned in the demo gets.
 const CREATED_ID: &str = "01kjzv00000000000000000170";
@@ -88,6 +97,7 @@ fn track(project: &Project) -> ReleaseTrack {
         cadence:        None,
         cut:            TrackCut::Automatic,
         promotes_from:  None,
+        deploy_target:  None,
         created_at:     project.created_at,
         updated_at:     project.updated_at,
     }
@@ -107,12 +117,14 @@ fn tracks(project: &Project) -> Vec<ReleaseTrack> {
         is_default: false,
         suffix: Some("beta".to_string()),
         cut: TrackCut::Ask,
+        deploy_target: Some(STAGING.to_string()),
         ..production.clone()
     };
     vec![
         ReleaseTrack {
             cadence: Some("0 9 * * 5#2".to_string()),
             promotes_from: Some(beta.id.clone()),
+            deploy_target: Some(PRODUCTION.to_string()),
             ..production
         },
         beta,
@@ -233,30 +245,36 @@ fn released_changes(project: &Project) -> Vec<ReleaseChange> {
 /// A planned release: the ones below start from it.
 fn planned(project: &Project, id: &str, version: &str) -> Release {
     Release {
-        id:           id.to_string(),
-        recorded:     true,
-        revision:     Some(ReleaseRevision::from_bytes(id.as_bytes())),
-        project_id:   project.id.clone(),
-        track_id:     track(project).id,
-        name:         None,
-        version:      version.to_string(),
-        tag:          format!("v{version}"),
-        prerelease:   false,
-        target_date:  None,
-        status:       ReleaseStatus::Planned,
-        run:          None,
-        pull_request: None,
-        base_tag:     None,
-        head_sha:     None,
-        publication:  None,
-        change_count: None,
-        changes:      None,
-        schedule:     None,
-        plan:         None,
-        cancelled_at: None,
-        created_by:   Some(demo_principal()),
-        created_at:   Some(ts("2026-03-05T09:00:00Z")),
-        updated_at:   Some(ts("2026-03-05T09:00:00Z")),
+        id:             id.to_string(),
+        recorded:       true,
+        revision:       Some(ReleaseRevision::from_bytes(id.as_bytes())),
+        project_id:     project.id.clone(),
+        track_id:       track(project).id,
+        name:           None,
+        version:        version.to_string(),
+        tag:            format!("v{version}"),
+        prerelease:     false,
+        target_date:    None,
+        status:         ReleaseStatus::Planned,
+        run:            None,
+        pull_request:   None,
+        base_tag:       None,
+        head_sha:       None,
+        publication:    None,
+        promoted_from:  None,
+        promoted_to:    Vec::new(),
+        can_promote_to: Vec::new(),
+        candidate:      None,
+        deployments:    ReleaseDeployments::default(),
+        rollbacks:      Vec::new(),
+        change_count:   None,
+        changes:        None,
+        schedule:       None,
+        plan:           None,
+        cancelled_at:   None,
+        created_by:     Some(demo_principal()),
+        created_at:     Some(ts("2026-03-05T09:00:00Z")),
+        updated_at:     Some(ts("2026-03-05T09:00:00Z")),
     }
 }
 
@@ -470,7 +488,7 @@ fn releases(project: &Project) -> Vec<Release> {
             automatic: false,
             refusal:   None,
         }),
-        ..planned(project, BETA_DUE_ID, "1.5.0-beta.1")
+        ..planned(project, BETA_DUE_ID, "1.6.0-beta.2")
     });
     let approved = {
         let run = run(105, "v1.4.2", RunStatus::Succeeded {
@@ -504,7 +522,7 @@ fn releases(project: &Project) -> Vec<Release> {
     };
     let published = Release {
         name: Some("Audit log exports".to_string()),
-        status: ReleaseStatus::Published,
+        status: ReleaseStatus::Deployed,
         run: Some(run(104, "v1.4.0", RunStatus::Succeeded {
             reason: SuccessReason::Completed,
         })),
@@ -514,6 +532,22 @@ fn releases(project: &Project) -> Vec<Release> {
         change_count: Some(2),
         changes: Some(list(released_changes(project))),
         ..planned(project, "01kjzv00000000000000000140", "1.4.0")
+    };
+    // Its beta is out, and can be promoted to it.
+    let candidate = {
+        let tag = "v1.6.0-beta.1";
+        on_beta(Release {
+            status: ReleaseStatus::Deployed,
+            run: Some(run(107, tag, RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            })),
+            base_tag: Some("v1.4.0-beta.2".to_string()),
+            head_sha: Some(sha(29)),
+            publication: Some(publication(project, 29, tag, "2026-03-05T11:00:00Z")),
+            change_count: Some(1),
+            changes: Some(list(unreleased_changes(project)[2..].to_vec())),
+            ..planned(project, "01kjzv0000000000000000016b", "1.6.0-beta.1")
+        })
     };
     let cancelled = Release {
         status: ReleaseStatus::Cancelled,
@@ -541,13 +575,14 @@ fn releases(project: &Project) -> Vec<Release> {
         updated_at: None,
         ..planned(project, "v1.3.0", "1.3.0")
     };
-    vec![
+    let mut releases = vec![
         beta_due,
         waiting,
         in_progress,
         future,
         failed,
         approved,
+        candidate,
         earlier_beta(
             project,
             "1.4.0-beta.2",
@@ -565,10 +600,269 @@ fn releases(project: &Project) -> Vec<Release> {
         published,
         cancelled,
         outside,
-    ]
+        Release {
+            recorded: false,
+            revision: None,
+            status: ReleaseStatus::Published,
+            head_sha: Some(sha(21)),
+            publication: Some(publication(project, 21, "v1.2.0", "2026-01-20T10:00:00Z")),
+            created_by: None,
+            created_at: None,
+            updated_at: None,
+            ..planned(project, "v1.2.0", "1.2.0")
+        },
+    ];
+    for release in &mut releases {
+        add_life(project, release);
+    }
+    releases
 }
 
-/// The runs that cut the demo releases, as run summaries.
+/// A release of `api-server`, as another one names it.
+fn reference(project: &Project, track: &str, version: &str) -> ReleaseReference {
+    let tag = format!("v{version}");
+    let id = match version {
+        "1.6.0" => "01kjzv00000000000000000160",
+        "1.6.0-beta.1" => "01kjzv0000000000000000016b",
+        "1.4.0" => "01kjzv00000000000000000140",
+        _ => tag.as_str(),
+    };
+    debug_assert_eq!(project.id.as_str(), "api-server");
+    ReleaseReference {
+        id: id.to_string(),
+        track_id: track.parse().expect("demo track id is valid"),
+        version: version.to_string(),
+        tag,
+    }
+}
+
+/// A deployment that worked. `after` is the release it came
+/// after on the target and `before` the one it came before, each with when it
+/// came.
+struct DemoDeployment<'a> {
+    id:     u64,
+    target: &'a str,
+    seed:   u32,
+    at:     &'a str,
+    after:  Option<(ReleaseReference, u32, &'a str)>,
+    before: Option<(ReleaseReference, u32, &'a str)>,
+}
+
+fn deployed(project: &Project, demo: DemoDeployment<'_>) -> ReleaseDeployment {
+    let revision = |(release, seed, at): (ReleaseReference, u32, &str)| DeployedRevision {
+        commit:      sha(seed),
+        release:     Some(release),
+        deployed_at: ts(at),
+    };
+    let replaced_by = demo.before.map(revision);
+    ReleaseDeployment {
+        id: demo.id,
+        target: demo.target.to_string(),
+        state: if replaced_by.is_some() {
+            DeploymentState::Replaced
+        } else {
+            DeploymentState::Current
+        },
+        matched_by: DeploymentMatch::Tag,
+        commit: sha(demo.seed),
+        created_at: ts(demo.at),
+        deployed_at: Some(ts(demo.at)),
+        ended_at: replaced_by.as_ref().map(|next| next.deployed_at),
+        replaced: demo.after.map(revision),
+        replaced_by,
+        url: Some(format!("https://{}.demo.example", demo.target)),
+        log_url: Some(format!(
+            "https://github.com/{}/actions/runs/{}",
+            project.repository, demo.id
+        )),
+    }
+}
+
+/// Every deployment of a demo release, newest first. Production went from
+/// 1.2.0 to 1.3.0, back, to 1.3.0 again and to 1.4.0; staging from beta to
+/// beta.
+fn deployments(project: &Project, tag: &str) -> ReleaseDeployments {
+    let production = |version| reference(project, "production", version);
+    let beta = |version| reference(project, "beta", version);
+    let on = |id, target, seed, at, after, before| {
+        deployed(project, DemoDeployment {
+            id,
+            target,
+            seed,
+            at,
+            after,
+            before,
+        })
+    };
+    let (first, second, back, again, last) = (
+        "2026-01-20T10:30:00Z",
+        "2026-02-10T10:30:00Z",
+        "2026-02-10T12:10:00Z",
+        "2026-02-11T09:00:00Z",
+        "2026-02-25T10:30:00Z",
+    );
+    let data = match tag {
+        "v1.4.0" => vec![on(
+            9105,
+            PRODUCTION,
+            24,
+            last,
+            Some((production("1.3.0"), 22, again)),
+            None,
+        )],
+        "v1.3.0" => vec![
+            on(
+                9104,
+                PRODUCTION,
+                22,
+                again,
+                Some((production("1.2.0"), 21, back)),
+                Some((production("1.4.0"), 24, last)),
+            ),
+            on(
+                9102,
+                PRODUCTION,
+                22,
+                second,
+                Some((production("1.2.0"), 21, first)),
+                Some((production("1.2.0"), 21, back)),
+            ),
+        ],
+        "v1.2.0" => vec![
+            on(
+                9103,
+                PRODUCTION,
+                21,
+                back,
+                Some((production("1.3.0"), 22, second)),
+                Some((production("1.3.0"), 22, again)),
+            ),
+            on(
+                9101,
+                PRODUCTION,
+                21,
+                first,
+                None,
+                Some((production("1.3.0"), 22, second)),
+            ),
+        ],
+        "v1.6.0-beta.1" => vec![on(
+            9202,
+            STAGING,
+            29,
+            "2026-03-05T11:20:00Z",
+            Some((beta("1.4.0-beta.2"), 24, "2026-02-24T16:20:00Z")),
+            None,
+        )],
+        "v1.4.0-beta.2" => vec![on(
+            9201,
+            STAGING,
+            24,
+            "2026-02-24T16:20:00Z",
+            None,
+            Some((beta("1.6.0-beta.1"), 29, "2026-03-05T11:20:00Z")),
+        )],
+        // How it looks when GitHub does not say.
+        "v1.4.0-beta.1" => {
+            return ReleaseDeployments {
+                unavailable: Some(DeploymentsUnavailable {
+                    code:   DeploymentsUnavailableCode::MissingPermission,
+                    detail: "The server's GitHub credentials may not read deployments. Give the \
+                             Fabro GitHub App the read permission for Deployments and accept it \
+                             for the installation, or use a token that has it."
+                        .to_string(),
+                }),
+                ..ReleaseDeployments::default()
+            };
+        }
+        _ => Vec::new(),
+    };
+    ReleaseDeployments {
+        data,
+        ..ReleaseDeployments::default()
+    }
+}
+
+fn rollback(
+    project: &Project,
+    sequence: u128,
+    from: &str,
+    to: &str,
+    status: RollbackStatus,
+    at: &str,
+) -> ReleaseRollback {
+    let run_status = match status {
+        RollbackStatus::RolledBack | RollbackStatus::RevertProposed => RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        },
+        RollbackStatus::InProgress => RunStatus::Running,
+        RollbackStatus::WaitingForApproval => RunStatus::Blocked {
+            blocked_reason: BlockedReason::HumanInputRequired,
+        },
+        RollbackStatus::Failed => RunStatus::Failed {
+            reason: FailureReason::WorkflowError,
+        },
+    };
+    let created_at = ts(at);
+    let run = ReleaseRun {
+        id: RunId::with_timestamp(created_at, sequence),
+        title: format!("Roll back v{from} to v{to}"),
+        stage: (status == RollbackStatus::InProgress)
+            .then(|| stage("command@1", "Run the rollback command")),
+        created_at,
+        completed_at: run_status
+            .is_terminal()
+            .then(|| created_at + TimeDelta::minutes(10)),
+        ..run(sequence, from, run_status)
+    };
+    ReleaseRollback {
+        run_id: run.id,
+        to: reference(project, "production", to),
+        deploy_target: Some(PRODUCTION.to_string()),
+        status,
+        pull_request: None,
+        run: Some(run),
+        started_by: demo_principal(),
+        created_at,
+    }
+}
+
+/// Where a demo release runs, what it was promoted from and to, and its
+/// rollbacks.
+fn add_life(project: &Project, release: &mut Release) {
+    let mut deployments = deployments(project, &release.tag);
+    deployments.data.truncate(1);
+    release.deployments = deployments;
+    match release.tag.as_str() {
+        "v1.6.0" => release.candidate = Some(reference(project, "beta", "1.6.0-beta.1")),
+        "v1.6.0-beta.1" => release.can_promote_to = vec![track(project).id],
+        "v1.4.0-beta.2" => release.promoted_to = vec![reference(project, "production", "1.4.0")],
+        "v1.4.0" => {
+            release.promoted_from = Some(reference(project, "beta", "1.4.0-beta.2"));
+            release.rollbacks = vec![rollback(
+                project,
+                201,
+                "1.4.0",
+                "1.3.0",
+                RollbackStatus::InProgress,
+                "2026-03-06T14:10:00Z",
+            )];
+        }
+        "v1.3.0" => {
+            release.rollbacks = vec![rollback(
+                project,
+                202,
+                "1.3.0",
+                "1.2.0",
+                RollbackStatus::RolledBack,
+                "2026-02-10T12:00:00Z",
+            )];
+        }
+        _ => {}
+    }
+}
+
+/// The runs that cut the demo releases and roll them back, as run summaries.
 pub(crate) fn run_summaries() -> Vec<Run> {
     let Some(template) = runs::summaries().into_iter().next() else {
         return Vec::new();
@@ -576,15 +870,26 @@ pub(crate) fn run_summaries() -> Vec<Run> {
     projects()
         .iter()
         .flat_map(releases)
-        .filter_map(|release| release.run)
-        .chain([cut_run(&format!("v{SUGGESTED_VERSION}"))])
-        .map(|run| {
+        .flat_map(|release| {
+            let rollbacks = release
+                .rollbacks
+                .into_iter()
+                .filter_map(|rollback| Some((rollback.run?, "Rollback")));
+            release
+                .run
+                .map(|run| (run, "Release"))
+                .into_iter()
+                .chain(rollbacks)
+                .collect::<Vec<_>>()
+        })
+        .chain([(cut_run(&format!("v{SUGGESTED_VERSION}")), "Release")])
+        .map(|(run, workflow)| {
             let mut summary = template.clone();
             summary.id = run.id;
             summary.goal.clone_from(&run.title);
             summary.title = run.title;
-            summary.workflow.slug = Some("release".to_string());
-            summary.workflow.name = Some("Release".to_string());
+            summary.workflow.slug = Some(workflow.to_ascii_lowercase());
+            summary.workflow.name = Some(workflow.to_string());
             summary.labels.clear();
             summary.lifecycle.status = run.status;
             summary.current_question = run.question;
@@ -607,7 +912,7 @@ fn suggested_version(project: &Project, track: &ReleaseTrack) -> &'static str {
     if releases(project).is_empty() {
         "0.1.0"
     } else if track.is_prerelease() {
-        "1.5.0-beta.2"
+        "1.6.0-beta.3"
     } else {
         SUGGESTED_VERSION
     }
@@ -682,6 +987,7 @@ pub(crate) async fn replace_release_track(
     track.cadence = replace.cadence.unwrap_or(track.cadence);
     track.cut = replace.cut.unwrap_or(track.cut);
     track.promotes_from = replace.promotes_from.unwrap_or(track.promotes_from);
+    track.deploy_target = replace.deploy_target.unwrap_or(track.deploy_target);
     track.is_default = replace.is_default.unwrap_or(track.is_default);
     Ok(Json(track).into_response())
 }
@@ -715,6 +1021,7 @@ pub(crate) async fn create_release_track(
         cadence: draft.cadence,
         cut: draft.cut,
         promotes_from: draft.promotes_from,
+        deploy_target: draft.deploy_target,
         ..track(&project)
     };
     Ok((StatusCode::CREATED, Json(track)).into_response())
@@ -788,12 +1095,16 @@ pub(crate) async fn get_unreleased_changes(
     let data = unreleased_changes(&project);
     let released = !releases(&project).is_empty();
     let base_tag = if track.is_prerelease() {
-        "v1.4.0-beta.2"
+        "v1.6.0-beta.1"
     } else {
         "v1.4.0"
     };
     Ok(Json(UnreleasedChanges {
         suggested_version: suggested_version(&project, &track).to_string(),
+        candidate: track
+            .promotes_from
+            .is_some()
+            .then(|| reference(&project, "beta", "1.6.0-beta.1")),
         track,
         branch: project.default_branch.clone(),
         base_tag: released.then(|| base_tag.to_string()),
@@ -917,22 +1228,149 @@ pub(crate) async fn cut_release(
     _auth: RequiredUser,
     State(_state): State<Arc<AppState>>,
     Path((id, release)): Path<(String, String)>,
-    _body: Option<Json<CutReleaseRequest>>,
+    body: Option<Json<CutReleaseRequest>>,
 ) -> Result<Response, ApiError> {
     let project = find(&id)?;
     let release = find_release(&project, &release)?;
     let refusal = match release.status {
-        ReleaseStatus::Published => Some(("the tag already exists", "tag_exists")),
+        ReleaseStatus::Published | ReleaseStatus::Deployed => {
+            Some(("the tag already exists", "tag_exists"))
+        }
         ReleaseStatus::Cancelled => Some(("the release is cancelled", "release_cancelled")),
         ReleaseStatus::InProgress | ReleaseStatus::WaitingForApproval => {
             Some(("the release has a run in progress", "release_run_active"))
         }
         ReleaseStatus::Planned | ReleaseStatus::Approved | ReleaseStatus::Failed => None,
     };
+    // Production is promoted from the beta. The release that is planned in the
+    // demo is cut from the branch all the same, so that planning one works.
+    let from_branch = body.is_some_and(|Json(body)| body.from_branch) || release.id == CREATED_ID;
+    let promotes = find_track(&project, Some(release.track_id.as_str()))?.promotes_from;
+    let refusal = refusal.or_else(|| {
+        (promotes.is_some() && !from_branch).then_some((
+            "releases of the production track are promoted from the beta track",
+            "promotion_required",
+        ))
+    });
     if let Some((message, code)) = refusal {
         return Err(ApiError::with_code(StatusCode::CONFLICT, message, code));
     }
     let run = cut_run(&release.tag);
     let changes = unreleased_changes(&project);
     Ok((StatusCode::CREATED, Json(cut(release, run, changes))).into_response())
+}
+
+/// Promoting the beta cuts the release that is planned from it.
+pub(crate) async fn promote_release(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path((id, release)): Path<(String, String)>,
+    _body: Option<Json<PromoteReleaseRequest>>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    let candidate = find_release(&project, &release)?;
+    if !candidate.status.is_published() {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            "the release is not published",
+            "release_not_published",
+        ));
+    }
+    if !candidate.promoted_to.is_empty() {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            "the tag already exists",
+            "tag_exists",
+        ));
+    }
+    if candidate.can_promote_to.is_empty() {
+        return Err(ApiError::with_code(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "no track promotes this release",
+            "release_not_promotable",
+        ));
+    }
+    let release = find_release(&project, "v1.6.0")?;
+    let run = cut_run(&release.tag);
+    let changes = candidate.changes.map(|changes| changes.data);
+    let release = Release {
+        head_sha: candidate.head_sha,
+        promoted_from: Some(reference(&project, "beta", &candidate.version)),
+        candidate: None,
+        ..cut(release, run, changes.unwrap_or_default())
+    };
+    Ok((StatusCode::CREATED, Json(release)).into_response())
+}
+
+pub(crate) async fn roll_back_release(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path((id, release)): Path<(String, String)>,
+    body: Option<Json<RollbackReleaseRequest>>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    let mut release = find_release(&project, &release)?;
+    if !release.status.is_published() {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            "the release is not published",
+            "release_not_published",
+        ));
+    }
+    if release.track_id == track(&project).id {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            "v1.4.0 is being rolled back to v1.3.0",
+            "rollback_active",
+        ));
+    }
+    let wanted = body.and_then(|Json(body)| body.to);
+    let to = releases(&project)
+        .into_iter()
+        .skip_while(|other| other.id != release.id)
+        .skip(1)
+        .filter(|other| other.status.is_published() && other.track_id == release.track_id)
+        .find(|other| {
+            wanted
+                .as_ref()
+                .is_none_or(|wanted| other.id == *wanted || other.tag == *wanted)
+        });
+    let Some(to) = to else {
+        return Err(if wanted.is_some() {
+            ApiError::with_code(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the release to go back to is not an earlier one of the same track",
+                "invalid_rollback_target",
+            )
+        } else {
+            ApiError::with_code(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "there is no earlier release to go back to",
+                "rollback_target_not_found",
+            )
+        });
+    };
+    release.rollbacks.insert(0, ReleaseRollback {
+        to: reference(&project, "beta", &to.version),
+        deploy_target: Some(STAGING.to_string()),
+        ..rollback(
+            &project,
+            203,
+            &release.version,
+            &to.version,
+            RollbackStatus::InProgress,
+            "2026-03-06T14:30:00Z",
+        )
+    });
+    Ok((StatusCode::CREATED, Json(release)).into_response())
+}
+
+pub(crate) async fn list_release_deployments(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path((id, release)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    let release = find_release(&project, &release)?;
+    Ok(Json(deployments(&project, &release.tag)).into_response())
 }

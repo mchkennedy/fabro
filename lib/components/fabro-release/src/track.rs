@@ -16,9 +16,13 @@ use crate::{
 pub const DEFAULT_TRACK_ID: &str = "production";
 /// The workflow the sdlc pack ships for cutting a release.
 pub const DEFAULT_RELEASE_WORKFLOW: &str = "release";
+/// The workflow the sdlc pack ships for rolling a release back.
+pub const ROLLBACK_WORKFLOW: &str = "rollback";
 
 const MAX_NAME_CHARS: usize = 100;
 const MAX_SUFFIX_CHARS: usize = 20;
+/// GitHub's own limit for the name of an environment.
+const MAX_DEPLOY_TARGET_CHARS: usize = 255;
 
 /// Who cuts a planned release on its date.
 #[derive(
@@ -64,9 +68,13 @@ pub struct ReleaseTrack {
     /// is published.
     pub cadence:        Option<String>,
     pub cut:            TrackCut,
-    /// The track whose releases are tried before this one's. It is recorded
-    /// and shown, and orders nothing.
+    /// The track whose published releases are this one's candidates. A
+    /// release of this track is cut from the commit of one of them, and from
+    /// the branch only when a person says so.
     pub promotes_from:  Option<ReleaseTrackId>,
+    /// The GitHub environment the track deploys to. A release of the track is
+    /// deployed while it is what runs there.
+    pub deploy_target:  Option<String>,
     pub created_at:     DateTime<Utc>,
     pub updated_at:     DateTime<Utc>,
 }
@@ -97,6 +105,8 @@ pub struct ReleaseTrackDraft {
     pub cut:            TrackCut,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promotes_from:  Option<ReleaseTrackId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy_target:  Option<String>,
     /// Whether it takes over as the default track.
     #[serde(default)]
     pub is_default:     bool,
@@ -128,6 +138,12 @@ pub struct ReleaseTrackReplace {
         skip_serializing_if = "Option::is_none"
     )]
     pub promotes_from:  Option<Option<ReleaseTrackId>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub deploy_target:  Option<Option<String>>,
     /// True makes the track the default one, in place of the one that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_default:     Option<bool>,
@@ -147,6 +163,8 @@ struct RevisionContent<'a> {
     cadence:        Option<&'a str>,
     cut:            TrackCut,
     promotes_from:  Option<&'a ReleaseTrackId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deploy_target:  Option<&'a str>,
 }
 
 impl ReleaseTrack {
@@ -170,6 +188,7 @@ impl ReleaseTrack {
             cadence: None,
             cut: TrackCut::Automatic,
             promotes_from: None,
+            deploy_target: None,
             created_at: now,
             updated_at: now,
         };
@@ -220,6 +239,7 @@ impl ReleaseTrack {
                 cadence:        Some(draft.cadence),
                 cut:            Some(draft.cut),
                 promotes_from:  Some(draft.promotes_from),
+                deploy_target:  Some(draft.deploy_target),
                 is_default:     None,
             },
             now,
@@ -281,6 +301,10 @@ impl ReleaseTrack {
             }
             .into());
         }
+        let deploy_target = match replace.deploy_target {
+            None => self.deploy_target.clone(),
+            Some(target) => valid_deploy_target(target)?,
+        };
         if self.is_default && replace.is_default == Some(false) {
             return Err(ReleaseValidationError::DefaultRequired.into());
         }
@@ -290,6 +314,7 @@ impl ReleaseTrack {
             cadence,
             cut: replace.cut.unwrap_or(self.cut),
             promotes_from,
+            deploy_target,
             tag_prefix: replace.tag_prefix,
             version_scheme: replace.version_scheme,
             branch,
@@ -338,6 +363,7 @@ impl ReleaseTrack {
             cadence:        self.cadence.as_deref(),
             cut:            self.cut,
             promotes_from:  self.promotes_from.as_ref(),
+            deploy_target:  self.deploy_target.as_deref(),
         })
         .map_err(|source| ReleaseStoreError::Serialize { source })?;
         Ok(ReleaseRevision::from_bytes(&bytes))
@@ -398,6 +424,20 @@ impl ReleaseTrack {
         used: impl IntoIterator<Item = &'a ReleaseVersion>,
     ) -> ReleaseVersion {
         ReleaseVersion::prerelease_of(base, self.suffix.as_deref(), used)
+    }
+
+    /// The version a release of another track gets when it is promoted to this
+    /// one: its base version, the version without its suffix. On a track that
+    /// has a suffix itself, it is the next prerelease of that.
+    pub fn promoted_version<'a>(
+        &self,
+        candidate: &ReleaseVersion,
+        used: impl IntoIterator<Item = &'a ReleaseVersion>,
+    ) -> Result<ReleaseVersion, ReleaseValidationError> {
+        if self.suffix.is_some() {
+            return Ok(self.prerelease_of(candidate, used));
+        }
+        self.parse_version(candidate.base())
     }
 
     /// When a release planned for `date` is due. A date is a day in UTC, as
@@ -465,6 +505,22 @@ fn valid_cadence(cadence: Option<String>) -> Result<Option<String>, ReleaseValid
     };
     parse_cadence(&cadence)?;
     Ok(Some(cadence))
+}
+
+/// The name of a GitHub environment, or `None` when it is blank.
+fn valid_deploy_target(target: Option<String>) -> Result<Option<String>, ReleaseValidationError> {
+    let target = target
+        .map(|target| target.trim().to_string())
+        .filter(|target| !target.is_empty());
+    if let Some(target) = &target {
+        if target.chars().count() > MAX_DEPLOY_TARGET_CHARS || target.chars().any(char::is_control)
+        {
+            return Err(ReleaseValidationError::InvalidDeployTarget {
+                max: MAX_DEPLOY_TARGET_CHARS,
+            });
+        }
+    }
+    Ok(target)
 }
 
 /// A tag that follows no track's convention.
@@ -608,6 +664,7 @@ mod tests {
             cadence: Some("0 9 * * 4".to_string()),
             cut: TrackCut::Ask,
             promotes_from: Some("beta".parse().unwrap()),
+            deploy_target: Some("production".to_string()),
             ..production()
         };
         let parse = |extra: &str| {
@@ -620,18 +677,23 @@ mod tests {
         assert_eq!(kept.cadence, track.cadence);
         assert_eq!(kept.cut, TrackCut::Ask);
         assert_eq!(kept.promotes_from, track.promotes_from);
+        assert_eq!(kept.deploy_target, track.deploy_target);
         let cleared = track
             .replaced(
-                parse(r#","cadence":null,"promotes_from":null,"cut":"automatic""#),
+                parse(
+                    r#","cadence":null,"promotes_from":null,"deploy_target":" ","cut":"automatic""#,
+                ),
                 track.updated_at,
             )
             .unwrap();
         assert_eq!(cleared.cadence, None);
         assert_eq!(cleared.cut, TrackCut::Automatic);
         assert_eq!(cleared.promotes_from, None);
+        assert_eq!(cleared.deploy_target, None);
         for bad in [
             r#","cadence":"whenever""#,
             r#","promotes_from":"production""#,
+            r#","deploy_target":"a\nb""#,
             r#","is_default":false"#,
         ] {
             assert!(
@@ -639,6 +701,36 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_promoted_release_has_the_base_version_of_its_candidate() {
+        let candidate = beta().parse_version("1.4.0-beta.2").unwrap();
+        assert_eq!(
+            production()
+                .promoted_version(&candidate, [])
+                .unwrap()
+                .to_string(),
+            "1.4.0"
+        );
+        let rc = ReleaseTrack {
+            id: "rc".parse().unwrap(),
+            suffix: Some("rc".to_string()),
+            ..beta()
+        };
+        let used = [rc.parse_version("1.4.0-rc.1").unwrap()];
+        assert_eq!(
+            rc.promoted_version(&candidate, &used).unwrap().to_string(),
+            "1.4.0-rc.2"
+        );
+        // How it was written is kept, and a base that does not fit is refused.
+        let calver = ReleaseTrack {
+            version_scheme: ReleaseVersionScheme::Calver,
+            ..beta()
+        };
+        let candidate = calver.parse_version("2026.04.1-beta.1").unwrap();
+        assert_eq!(candidate.base(), "2026.04.1");
+        assert!(production().promoted_version(&candidate, []).is_err());
     }
 
     #[test]

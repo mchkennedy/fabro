@@ -12,14 +12,15 @@ use chrono::Utc;
 use fabro_static::EnvVars;
 use fabro_store::{RunProjection, RunSummaryStore};
 use fabro_types::{
-    Conclusion, DirtyStatus, FailureReason, GitContext, GitRunTarget, RunId, RunStatus,
-    StageHandler, StageOutcome, SuccessReason, test_support as types_test_support,
+    BlockedReason, Conclusion, DirtyStatus, FailureReason, GitContext, GitRunTarget, RunId,
+    RunStatus, StageHandler, StageOutcome, SuccessReason, test_support as types_test_support,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 use super::super::{AppState, IntoResponse, Json, Response, Router, StatusCode, run_records};
+use crate::github_webhooks::{WEBHOOK_SECRET_ENV, compute_signature};
 use crate::project_setup::test_support::{FakeRepoHost, empty_upstream, push_commit};
 use crate::test_support::{TestAppStateBuilder, TestAutomationRunMaterializer, build_test_router};
 
@@ -37,6 +38,24 @@ planned_items = ""
 pub(super) const RELEASE_GRAPH: &str = r#"digraph Release {
     start [shape=Mdiamond]
     work [prompt="Release {{ inputs.version }}"]
+    exit [shape=Msquare]
+    start -> work -> exit
+}"#;
+
+pub(super) const ROLLBACK_TOML: &str = r#"_version = 1
+[workflow]
+graph = "workflow.fabro"
+[run.inputs]
+from_sha = ""
+to_sha = ""
+branch = ""
+track = ""
+deploy_target = ""
+rollback_command = ""
+"#;
+pub(super) const ROLLBACK_GRAPH: &str = r#"digraph Rollback {
+    start [shape=Mdiamond]
+    work [prompt="Roll back {{ inputs.from_tag }} to {{ inputs.to_tag }}"]
     exit [shape=Msquare]
     start -> work -> exit
 }"#;
@@ -65,29 +84,37 @@ pub(super) struct FakeCommit {
 
 #[derive(Default)]
 pub(super) struct FakeRepository {
-    pub(super) commits:  BTreeMap<String, FakeCommit>,
+    pub(super) commits:          BTreeMap<String, FakeCommit>,
     /// In the order they were made, which is oldest first.
-    pub(super) order:    Vec<String>,
-    pub(super) tags:     Vec<(String, String)>,
-    pub(super) releases: Vec<Value>,
-    pub(super) branches: BTreeMap<String, String>,
-    pub(super) pulls:    BTreeMap<String, Value>,
-    pub(super) open:     Vec<u64>,
+    pub(super) order:            Vec<String>,
+    pub(super) tags:             Vec<(String, String)>,
+    pub(super) releases:         Vec<Value>,
+    pub(super) branches:         BTreeMap<String, String>,
+    pub(super) pulls:            BTreeMap<String, Value>,
+    pub(super) open:             Vec<u64>,
     /// Paths that answer 403.
-    pub(super) refused:  Vec<&'static str>,
-    pub(super) requests: Vec<String>,
+    pub(super) refused:          Vec<&'static str>,
+    pub(super) requests:         Vec<String>,
     /// Pull requests by number, as one is read.
-    pub(super) proposed: BTreeMap<u64, Value>,
+    pub(super) proposed:         BTreeMap<u64, Value>,
     /// The tree of each commit that shares one with another.
-    pub(super) trees:    BTreeMap<String, String>,
+    pub(super) trees:            BTreeMap<String, String>,
     /// Tag objects without a ref yet.
-    pub(super) objects:  BTreeMap<String, String>,
+    pub(super) objects:          BTreeMap<String, String>,
+    /// Deployments as GraphQL has them, newest first.
+    pub(super) deployments:      Vec<Value>,
+    /// What reading them answers instead: a status and a body.
+    pub(super) deployments_fail: Option<(u16, Value)>,
+    /// How often they were read.
+    pub(super) deployment_reads: usize,
     /// What was written: the method and the path, and what for.
-    pub(super) written:  Vec<String>,
+    pub(super) written:          Vec<String>,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct FakeGitHub(Arc<Mutex<FakeRepository>>);
+
+const WEBHOOK_SECRET: &str = "test-webhook-secret";
 
 pub(super) fn sha(index: usize) -> String {
     format!("{index:040x}")
@@ -155,6 +182,58 @@ impl FakeGitHub {
         });
     }
 
+    /// Deploy `reference`, a tag or a commit, to `environment` at a minute of
+    /// the day. Returns the deployment's id.
+    pub(super) fn deploy(&self, environment: &str, reference: &str, minute: u32) -> u64 {
+        self.with(|repository| {
+            let id = repository.deployments.len() as u64 + 1;
+            let tagged = repository.tags.iter().find(|(tag, _)| tag == reference);
+            let commit = tagged.map_or(reference, |(_, commit)| commit.as_str());
+            let at = format!("2026-12-20T10:{minute:02}:00Z");
+            repository.deployments.insert(
+                0,
+                json!({
+                    "databaseId": id,
+                    "environment": environment,
+                    "commitOid": commit,
+                    "createdAt": at,
+                    "ref": tagged.map(|(tag, _)| json!({ "name": tag, "prefix": "refs/tags/" })),
+                    "statuses": { "nodes": [{
+                        "state": "SUCCESS", "createdAt": at,
+                        "environmentUrl": format!("https://{environment}.example.com"),
+                        "logUrl": null,
+                    }] },
+                }),
+            );
+            id
+        })
+    }
+
+    fn deployed(&self, body: &Value) -> Response {
+        self.with(|repository| {
+            repository.deployment_reads += 1;
+            if let Some((status, body)) = &repository.deployments_fail {
+                return (StatusCode::from_u16(*status).unwrap(), Json(body.clone()))
+                    .into_response();
+            }
+            let list = |only: Option<&Value>| {
+                let nodes = repository
+                    .deployments
+                    .iter()
+                    .filter(|node| only.is_none_or(|only| node["environment"] == *only))
+                    .collect::<Vec<_>>();
+                json!({ "nodes": nodes, "pageInfo": { "hasNextPage": false } })
+            };
+            let mut lists = serde_json::Map::from_iter([("recent".to_string(), list(None))]);
+            for (name, value) in body["variables"].as_object().unwrap() {
+                if let Some([environment]) = value.as_array().map(Vec::as_slice) {
+                    lists.insert(name.clone(), list(Some(environment)));
+                }
+            }
+            Json(json!({ "data": { "repository": lists } })).into_response()
+        })
+    }
+
     /// The requests made since the last call, without their query.
     pub(super) fn take_requests(&self) -> Vec<String> {
         self.with(|repository| std::mem::take(&mut repository.requests))
@@ -172,6 +251,9 @@ impl FakeGitHub {
                         github.answer(uri.path(), query.as_deref().unwrap_or_default())
                     } else {
                         let body = serde_json::from_slice(&body).unwrap();
+                        if uri.path() == "/graphql" {
+                            return github.deployed(&body);
+                        }
                         github.write(&method, uri.path(), &body)
                     }
                 }
@@ -440,12 +522,17 @@ pub(super) struct Fixture {
     pub(super) state:        Arc<AppState>,
     pub(super) github:       FakeGitHub,
     pub(super) materializer: TestAutomationRunMaterializer,
-    pub(super) _dir:         tempfile::TempDir,
+    configured:              bool,
+    github_url:              String,
+    upstream:                std::path::PathBuf,
+    dir:                     Arc<tempfile::TempDir>,
 }
 
 pub(super) const FILES: &[(&str, &str)] = &[
     (".fabro/workflows/release/workflow.toml", RELEASE_TOML),
     (".fabro/workflows/release/workflow.fabro", RELEASE_GRAPH),
+    (".fabro/workflows/rollback/workflow.toml", ROLLBACK_TOML),
+    (".fabro/workflows/rollback/workflow.fabro", ROLLBACK_GRAPH),
     (".fabro/workflows/implement/workflow.toml", IMPLEMENT_TOML),
     (".fabro/workflows/implement/workflow.fabro", IMPLEMENT_GRAPH),
 ];
@@ -465,31 +552,15 @@ pub(super) async fn fixture_with(files: &[(&str, &str)], configured: bool) -> Fi
         sha:    Some(sha(1)),
     });
     let github = FakeGitHub::default();
-    let mut settings = crate::test_support::default_test_server_settings();
-    settings.server.integrations.github.strategy =
-        fabro_types::settings::server::GithubIntegrationStrategy::Token;
-    let mut entries = vec![(EnvVars::OPENAI_API_KEY, "test-openai-api-key")];
-    if configured {
-        entries.push((EnvVars::GITHUB_TOKEN, "ghu_test"));
-    }
-    let state = TestAppStateBuilder::new()
-        .runtime_settings(settings, fabro_config::RunLayer::default())
-        .active_config_path(dir.path().join("settings.toml"))
-        .vault_path(dir.path().join("secrets.json"))
-        .vault_entries(entries)
-        .github_api_base_url(github.serve().await)
-        .automation_materializer(materializer.clone())
-        .build();
-    state
-        .project_setup
-        .set_host_override(Arc::new(FakeRepoHost::new(upstream)));
-    let fixture = Fixture {
-        app: build_test_router(Arc::clone(&state)),
-        state,
+    let github_url = github.serve().await;
+    let fixture = Fixture::start(
+        Arc::new(dir),
+        upstream,
         github,
+        github_url,
         materializer,
-        _dir: dir,
-    };
+        configured,
+    );
     fixture
         .send(
             "POST",
@@ -505,6 +576,73 @@ pub(super) async fn fixture_with(files: &[(&str, &str)], configured: bool) -> Fi
 }
 
 impl Fixture {
+    fn start(
+        dir: Arc<tempfile::TempDir>,
+        upstream: std::path::PathBuf,
+        github: FakeGitHub,
+        github_url: String,
+        materializer: TestAutomationRunMaterializer,
+        configured: bool,
+    ) -> Self {
+        let mut settings = crate::test_support::default_test_server_settings();
+        settings.server.integrations.github.strategy =
+            fabro_types::settings::server::GithubIntegrationStrategy::Token;
+        let mut entries = vec![
+            (EnvVars::OPENAI_API_KEY, "test-openai-api-key"),
+            (WEBHOOK_SECRET_ENV, WEBHOOK_SECRET),
+        ];
+        if configured {
+            entries.push((EnvVars::GITHUB_TOKEN, "ghu_test"));
+        }
+        let state = TestAppStateBuilder::new()
+            .runtime_settings(settings, fabro_config::RunLayer::default())
+            .active_config_path(dir.path().join("settings.toml"))
+            .vault_path(dir.path().join("secrets.json"))
+            .vault_entries(entries)
+            .github_api_base_url(github_url.clone())
+            .automation_materializer(materializer.clone())
+            .build();
+        state
+            .project_setup
+            .set_host_override(Arc::new(FakeRepoHost::new(upstream.clone())));
+        Self {
+            app: build_test_router(Arc::clone(&state)),
+            state,
+            github,
+            materializer,
+            configured,
+            github_url,
+            upstream,
+            dir,
+        }
+    }
+
+    /// Another server on the same database, as after a restart.
+    pub(super) fn restarted(&self) -> Self {
+        Self::start(
+            Arc::clone(&self.dir),
+            self.upstream.clone(),
+            self.github.clone(),
+            self.github_url.clone(),
+            self.materializer.clone(),
+            self.configured,
+        )
+    }
+
+    /// Deliver a signed webhook, as GitHub does.
+    pub(super) async fn webhook(&self, event: &str, payload: Value) {
+        let body = payload.to_string();
+        let signature = compute_signature(WEBHOOK_SECRET.as_bytes(), body.as_bytes());
+        let request = Request::post("/api/v1/webhooks/github")
+            .header("x-hub-signature-256", signature)
+            .header("x-github-event", event)
+            .header("x-github-delivery", "delivery-1")
+            .body(Body::from(body))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
     pub(super) async fn respond(
         &self,
         method: &str,
@@ -602,6 +740,23 @@ impl Fixture {
             return;
         }
         self.succeed(run_id, None).await;
+    }
+
+    /// Have a run wait for a person.
+    pub(super) async fn ask(&self, run_id: &str) {
+        let run_id = run_id.parse().unwrap();
+        let loaded = self.state.load_run_projection(&run_id).await.unwrap();
+        let mut projection = loaded.as_ref().clone();
+        projection.status = RunStatus::Blocked {
+            blocked_reason: BlockedReason::HumanInputRequired,
+        };
+        self.store_run(&projection).await;
+    }
+
+    /// End a run whose last command stage printed `output`.
+    pub(super) async fn end_with(&self, run_id: &str, output: &str) {
+        self.succeed(run_id.parse().unwrap(), Some(output.to_string()))
+            .await;
     }
 
     /// End a run whose workflow opened pull request `number` with the release
