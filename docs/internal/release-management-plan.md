@@ -1046,6 +1046,94 @@ Known limits:
 - **Without a stream item, a page is not refreshed.** A release made on GitHub
   while the list is open shows after a reload or "Refresh".
 
+### Phase 2 (server)
+
+What goes into a release can be planned, a project can have more tracks, and a
+release is cut on its date. The web pages and the release pull request mode are
+not part of this. The contract is in `fabro-api.yaml` under the `Releases` tag.
+
+| Endpoint, under `/api/v1/projects/{id}` | What it does |
+|---|---|
+| `POST /release-tracks`, `DELETE /release-tracks/{track}` | Add a track; delete one that is not the default and has no planned release or active run. |
+| `PUT /release-tracks/{track}` | Now also `cadence`, `cut`, `promotes_from` and `is_default`. |
+| `GET`, `POST /planned-items` | The items, for one release with `release=`, or in none with `unscheduled=true`; add one. |
+| `GET`, `PATCH`, `DELETE /planned-items/{key}` | One item with its runs and how far it has got. |
+| `POST /planned-items/{key}/runs`, `DELETE …/runs/{run_id}` | Attach a run; take one off. |
+| `PUT`, `DELETE /releases/{release}/carry-over/{key}` | Choose where a missing item goes; drop the choice. |
+| `POST /runs` | `planned_item: {provider, key}` starts the run for an item. |
+| `GET /releases/{release}` | Now with `plan` (the items and the reconciliation) and `schedule` (when it is due). |
+| `GET /attention` | Now with `release_due`, which has a `release_id` and no `run_id`. |
+
+Where it is: `fabro-release/src/planning.rs` has the trait,
+`planning/fabro.rs` the default provider, and `planning/view.rs` the derived
+states; the server's `releases/planning.rs` puts items, runs and Git together,
+and `releases/schedule.rs` does what happens without anyone asking.
+
+**The three choices about dates:**
+
+- **Time zone: UTC.** A target date is a day in UTC. The release is due when that
+  day starts, or at the time the track's cadence names when the cadence falls on
+  that day. Automations use UTC too, and a project has no time zone.
+- **A missed date is made up for.** The scheduler's first round after a start cuts
+  what became due meanwhile, from the branch head at that moment. A date in the
+  past is due at once. Every release still waits at its gate.
+- **A refused automatic cut is said, and tried again every hour.** The refusal is
+  stored on the release (`schedule.refusal`), so a restart does not retry early.
+  The release is listed as `release_due` until it is cut, or its date or version
+  changes. Two releases of one track are not cut at once: the second is refused
+  with `release_track_busy`. A cut whose run fails is not cut again by itself.
+
+Other choices the plan left open:
+
+- **An item's state is that of its run that is furthest behind.** An item with one
+  pull request merged and another open is in review. A closed pull request counts
+  for nothing, so abandoned work does not hold an item back. When GitHub cannot
+  be read, a pull request is `unknown` and its item in review.
+- **"Released" means on the item's own track**: the one of the release it is in,
+  else the default one. `shipped_in` has every track.
+- **A run started from an item gets `slug` and `request`** when the workflow has
+  those inputs and the caller did not set them. A run that was taken off an item
+  stays off, even when its slug matches.
+- **The settlement.** Once a recorded release is published, the server does three
+  things, once: it plans the next release if the track has a cadence and none is
+  planned, moves the missing items, and tells the provider what was released. A
+  provider or GitHub that fails is asked again after ten minutes. The first
+  release on a cadence is planned by a person.
+- **On a suffixed track** the suggested version is a prerelease of the next planned
+  release of the main track. Its plan also shows that release's items, and moves
+  none of them.
+- **A track cannot be deleted** while another names it in `promotes_from`. A
+  suffix cannot change.
+- **The cut sends `planned_items`** with each item's key, title, slug, link and
+  pull requests, for the items that are not out yet. The pack's inventory stage
+  now matches an item by its pull requests first. A project that already has the
+  workflow keeps matching by slug, issue and title.
+
+After an upgrade, planned releases that already have a target date are cut on it,
+because `automatic` is the default. One whose date has passed is cut at once.
+
+Demo mode has all of it on `api-server`: an item in every state, a release with
+all three groups of the reconciliation, a beta track with history, and a beta
+that is due.
+
+Tests: the provider contract; every state; the reconciliation and carry-over,
+with a choice per item, with a provider that can only be read and with one that
+is down; tracks that take over existing tags; and the schedule, with the time
+given by the test. Nothing has run against the real GitHub or a real release run.
+
+Known limits:
+
+- **A commit a person made, with no run, cannot be tied to an item.** It is in
+  "unplanned", and its item stays missing until a run is attached.
+- **At most 50 releases of a track are searched for a pull request**, and the
+  changes of 10 are worked out for one request. The next request goes on.
+- **The item list is not paged.**
+- **A cadence is a plain cron expression**, so "every second Thursday" of any two
+  weeks cannot be written. The second Thursday of a month can: `0 9 * * 4#2`.
+- **Items stay in a release that was cancelled** until someone moves them.
+- **`promotes_from` is recorded and orders nothing** until promotion (phase 3).
+- **`PlannedItemProgress::Merged` is never reported**; only a release is.
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
@@ -1100,3 +1188,21 @@ Where the implementation differs from the decisions above, and why.
   their runs.** The verification result, each change's spec, gates, size and cost
   come from the runs and are not on the page. The reconciliation, the planner's
   items and the launch dialog's picker need planned items, which are phase 2.
+
+### Phase 2 (server)
+
+- **`architecture` runs count as shaping too.** D5 names `brief`, `explore` and
+  `spec`. An architecture run also writes about the work and does not do it.
+- **An item is changed with `PATCH`, not `PUT`, and has no revision.** A provider
+  may not know every field, and may have no revision to compare. Moving an item
+  and renaming it at the same time do not undo each other.
+- **A run is taken off with `DELETE …/runs/{run_id}`**, since a `DELETE` body is
+  not reliably passed on.
+- **Carry-over has its own endpoint and table** (`release_carry_overs`). It is
+  about a release and an item of any provider, so it is on neither record. After
+  the publication its rows say what was moved, so a release still shows what it
+  did not have.
+- **The new fields of a track replace may be left out**, and then stay as they
+  are. The settings panel of phase 1 sends the old fields and must not clear them.
+- **The approver's choice needs `releases.plan`, not `releases.approve`**: it moves
+  an item, as planning does.

@@ -34,7 +34,10 @@ it now.
 ## Plan a release
 
 **Plan a release** records a version, and a name and a target date if you want
-them. The target date is for your team: a person still cuts the release.
+them. Fabro cuts the release on its target date, at 00:00 UTC, from the newest
+commit of the default branch at that moment. If the server was off then, it cuts
+the release when it is back. A release without a date waits until you cut it.
+Either way, nothing is published before a person approves it.
 
 A planned release holds no commits. It takes what is on the default branch when
 it is cut. You can edit it, cancel it, restore it after cancelling, or delete it.
@@ -48,7 +51,9 @@ it is cut. You can edit it, cancel it, restore it after cancelling, or delete it
 5. Approve it to create the tag and the GitHub Release, hold it, or type what to change in the notes to get a new draft.
 
 A release that waits for approval is also in **Needs a response** on the
-project's overview.
+project's overview. So is one that is due and that Fabro could not cut, with the
+reason. Fabro tries it again every hour until it works, or until you cut it or
+change its date.
 
 ## Statuses
 
