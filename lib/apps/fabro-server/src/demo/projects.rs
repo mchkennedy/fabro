@@ -18,7 +18,7 @@ use fabro_project::{
 use fabro_types::{AuthMethod, IdpIdentity, Principal};
 use serde_json::json;
 
-use super::{paginated_response, runs};
+use super::{paginated_response, releases, runs};
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::server::{AppState, PaginationParams};
@@ -261,7 +261,8 @@ fn demo_attention(projects: &[Project], mine: bool) -> Vec<fabro_api::types::Att
         // Demo runs are not started by the demo caller.
         return Vec::new();
     }
-    crate::project_attention::attention_items(&runs::summaries(), projects, None, Utc::now())
+    let runs = [runs::summaries(), releases::run_summaries()].concat();
+    crate::project_attention::attention_items(&runs, projects, None, Utc::now())
 }
 
 pub(crate) async fn list_project_attention(

@@ -1325,14 +1325,14 @@ async fn a_repository_without_the_workflow_says_how_to_add_it() {
 async fn the_demo_has_a_release_in_every_status() {
     let app = build_test_router(crate::test_support::test_app_state());
     let get = async |path: &str| {
-        let request = Request::get(format!("/api/v1/projects{path}"))
+        let request = Request::get(format!("/api/v1{path}"))
             .header("X-Fabro-Demo", "1")
             .body(Body::empty())
             .unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         fabro_test::expect_axum_json(response, StatusCode::OK, path).await
     };
-    let releases = get("/api-server/releases").await;
+    let releases = get("/projects/api-server/releases").await;
     let _: PaginatedReleaseList = serde_json::from_value(releases.clone()).unwrap();
     assert_eq!(list_of(&releases, "status"), [
         "waiting_for_approval",
@@ -1344,16 +1344,47 @@ async fn the_demo_has_a_release_in_every_status() {
         "published",
     ]);
     for release in releases["data"].as_array().unwrap() {
-        let detail = get(&format!("/api-server/releases/{}", text(&release["id"]))).await;
+        let detail = get(&format!(
+            "/projects/api-server/releases/{}",
+            text(&release["id"])
+        ))
+        .await;
+        let run = detail["run"].clone();
         let _: Release = serde_json::from_value(detail).unwrap();
+        if run.is_object() {
+            // The release page links to its run.
+            let run_page = get(&format!("/runs/{}", text(&run["id"]))).await;
+            assert_eq!(run_page["title"], run["title"]);
+        }
     }
+
+    // The gate shown on the release page is the run's own question, with the
+    // draft that the workflow shows, and the run is on the attention list.
+    let waiting = &releases["data"][0]["run"];
+    let questions = get(&format!("/runs/{}/questions", text(&waiting["id"]))).await;
+    assert_eq!(list_of(&questions, "id"), [text(
+        &waiting["question"]["id"]
+    )]);
+    let shown = text(&questions["data"][0]["context_display"]);
+    assert!(shown.contains("<!-- changelog:start -->"), "{shown}");
+    let attention = get("/projects/api-server/attention").await;
+    assert!(list_of(&attention, "run_id").contains(&text(&waiting["id"])));
+
+    // Nothing is stored, but cutting a new release leads to a page that
+    // follows its run.
+    let cut = get("/projects/api-server/releases/01kjzv00000000000000000170").await;
+    assert_eq!(cut["status"], "in_progress");
+    get(&format!("/runs/{}", text(&cut["run"]["id"]))).await;
     for project in ["api-server", "web-dashboard"] {
-        let unreleased = get(&format!("/{project}/unreleased")).await;
+        let unreleased = get(&format!("/projects/{project}/unreleased")).await;
         assert!(
             !unreleased["changes"]["data"].as_array().unwrap().is_empty(),
             "{project}"
         );
-        get(&format!("/{project}/release-tracks/production")).await;
+        get(&format!("/projects/{project}/release-tracks/production")).await;
     }
-    assert_eq!(get("/web-dashboard/releases").await["data"], json!([]));
+    assert_eq!(
+        get("/projects/web-dashboard/releases").await["data"],
+        json!([])
+    );
 }

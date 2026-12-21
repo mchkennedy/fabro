@@ -4752,7 +4752,9 @@ fn runtime_question_from_interview_record(question: &InterviewQuestionRecord) ->
     }
 }
 
-fn api_question_from_interview_record(question: &InterviewQuestionRecord) -> ApiQuestion {
+pub(crate) fn api_question_from_interview_record(
+    question: &InterviewQuestionRecord,
+) -> ApiQuestion {
     ApiQuestion {
         id:              question.id.clone(),
         text:            question.text.clone(),

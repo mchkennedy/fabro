@@ -1,6 +1,7 @@
 //! Demo releases: `api-server` has one release in every status, one made
 //! outside Fabro and a tag that fits no track, and `web-dashboard` has
-//! released nothing. Writes are acknowledged but never stored.
+//! released nothing. Writes are acknowledged but never stored. The runs of the
+//! releases have a page too, and the one that waits can be answered.
 
 use std::sync::Arc;
 
@@ -20,17 +21,43 @@ use fabro_release::{
     ReleaseVersionScheme, UnreleasedChanges, UntrackedTag,
 };
 use fabro_types::{
-    BlockedReason, FailureReason, InterviewOption, InterviewQuestionRecord, QuestionType, RunId,
-    RunStatus, SuccessReason,
+    BlockedReason, FailureReason, InterviewOption, InterviewQuestionRecord, QuestionType, Run,
+    RunId, RunStatus, SuccessReason,
 };
 
-use super::projects::{demo_principal, find};
+use super::projects::{demo_principal, find, projects};
 use super::{runs, ts};
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::server::{AppState, PaginationParams, paginate_items};
 
 const SUGGESTED_VERSION: &str = "1.7.0";
+
+/// The id every release planned in the demo gets.
+const CREATED_ID: &str = "01kjzv00000000000000000170";
+
+/// What the release workflow shows at its gate: the reply of its changelog
+/// stage.
+const GATE_CONTEXT: &str = "\
+<!-- changelog:start -->
+## New
+
+- Webhook deliveries that fail are retried for up to 24 hours. (#412)
+
+## Fixed
+
+- A request that repeats an idempotency key gets a 409 instead of a second charge. (#409)
+<!-- changelog:end -->
+
+## Risk brief
+
+- **Contents**: 3 changes, all of them unplanned.
+- **Migrations**: none.
+- **Breaking changes**: clients that treated a repeated idempotency key as a success now see a 409.
+- **New configuration**: none.
+- **Risky paths**: the base image was updated, which changes the system packages.
+- **Rolling back**: redeploy v1.4.0. Retries that are already queued are dropped.
+";
 
 /// A commit id that is the same on every request.
 fn sha(seed: u32) -> String {
@@ -242,7 +269,7 @@ fn cut(mut release: Release, run: ReleaseRun, changes: Vec<ReleaseChange>) -> Re
         status if status.is_active() => ReleaseStatus::InProgress,
         _ => ReleaseStatus::Failed,
     };
-    release.base_tag = Some("v1.4.0".to_string());
+    release.base_tag = (release.version != "0.1.0").then(|| "v1.4.0".to_string());
     release.head_sha = Some(sha(31));
     release.change_count = u32::try_from(changes.len()).ok();
     release.changes = Some(list(changes));
@@ -274,6 +301,7 @@ fn releases(project: &Project) -> Vec<Release> {
             question_type: QuestionType::MultipleChoice,
             options: vec![option("Approve"), option("Hold")],
             allow_freeform: true,
+            context_display: Some(GATE_CONTEXT.to_string()),
             ..InterviewQuestionRecord::default()
         });
         Release {
@@ -364,9 +392,54 @@ fn releases(project: &Project) -> Vec<Release> {
     ]
 }
 
+/// The runs that cut the demo releases, as run summaries.
+pub(crate) fn run_summaries() -> Vec<Run> {
+    let Some(template) = runs::summaries().into_iter().next() else {
+        return Vec::new();
+    };
+    projects()
+        .iter()
+        .flat_map(releases)
+        .filter_map(|release| release.run)
+        .chain([cut_run(&format!("v{SUGGESTED_VERSION}"))])
+        .map(|run| {
+            let mut summary = template.clone();
+            summary.id = run.id;
+            summary.goal.clone_from(&run.title);
+            summary.title = run.title;
+            summary.workflow.slug = Some("release".to_string());
+            summary.workflow.name = Some("Release".to_string());
+            summary.labels.clear();
+            summary.lifecycle.status = run.status;
+            summary.current_question = run.question;
+            summary.timestamps.created_at = run.created_at;
+            summary.timestamps.started_at = Some(run.created_at);
+            summary.timestamps.last_event_at = run.completed_at.or(Some(run.created_at));
+            summary.timestamps.completed_at = run.completed_at;
+            summary
+        })
+        .collect()
+}
+
+/// The run that cutting a demo release starts.
+fn cut_run(tag: &str) -> ReleaseRun {
+    run(105, tag, RunStatus::Submitted)
+}
+
+/// Only `web-dashboard` has released nothing, so its first release is 0.1.0.
+fn suggested_version(project: &Project) -> &'static str {
+    if releases(project).is_empty() {
+        "0.1.0"
+    } else {
+        SUGGESTED_VERSION
+    }
+}
+
 fn find_release(project: &Project, reference: &str) -> Result<Release, ApiError> {
     releases(project)
         .into_iter()
+        // Not listed, but a release that was just planned can be opened and cut.
+        .chain([planned(project, CREATED_ID, suggested_version(project))])
         .find(|release| release.id == reference || release.tag == reference)
         .ok_or_else(|| {
             ApiError::with_code(
@@ -442,7 +515,7 @@ pub(crate) async fn get_unreleased_changes(
         base_tag: released.then(|| "v1.4.0".to_string()),
         base_commit: released.then(|| sha(24)),
         head_commit: data.first().map(|change| change.commit.clone()),
-        suggested_version: if released { SUGGESTED_VERSION } else { "0.1.0" }.to_string(),
+        suggested_version: suggested_version(&project).to_string(),
         changes: list(data),
     })
     .into_response())
@@ -497,11 +570,11 @@ pub(crate) async fn create_release(
     find_track(&project, draft.track.as_deref())?;
     let version = draft
         .version
-        .unwrap_or_else(|| SUGGESTED_VERSION.to_string());
+        .unwrap_or_else(|| suggested_version(&project).to_string());
     let release = Release {
         name: draft.name,
         target_date: draft.target_date,
-        ..planned(&project, "01kjzv00000000000000000170", &version)
+        ..planned(&project, CREATED_ID, &version)
     };
     Ok((StatusCode::CREATED, Json(release)).into_response())
 }
@@ -511,7 +584,15 @@ pub(crate) async fn get_release(
     State(_state): State<Arc<AppState>>,
     Path((id, release)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
-    Ok(Json(find_release(&find(&id)?, &release)?).into_response())
+    let project = find(&id)?;
+    let mut release = find_release(&project, &release)?;
+    // Nothing is stored, and the page of a release that was just planned opens
+    // when it is cut, so it is shown as cut.
+    if release.id == CREATED_ID {
+        let run = cut_run(&release.tag);
+        release = cut(release, run, unreleased_changes(&project));
+    }
+    Ok(Json(release).into_response())
 }
 
 pub(crate) async fn replace_release(
@@ -563,7 +644,7 @@ pub(crate) async fn cut_release(
     if let Some((message, code)) = refusal {
         return Err(ApiError::with_code(StatusCode::CONFLICT, message, code));
     }
-    let run = run(105, &release.tag, RunStatus::Submitted);
+    let run = cut_run(&release.tag);
     let changes = unreleased_changes(&project);
     Ok((StatusCode::CREATED, Json(cut(release, run, changes))).into_response())
 }
