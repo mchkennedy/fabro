@@ -1473,6 +1473,128 @@ Known limits:
 - **`branch` of a track is not in the settings**, as before (phase 5).
 - **The runs table on a project's overview is wider than a phone**, as before.
 
+### Phase 4 (metrics)
+
+Release metrics for a track over a period, and for one published release, from
+one endpoint, with a Metrics view under the Releases tab and figures on a
+published release's page, in demo mode too. This closes phase 4.
+
+| Endpoint, under `/api/v1/projects/{id}` | What it does |
+|---|---|
+| `GET /release-metrics?track=&days=` | The track's measures over the last `days` (1 to 3650, 90 by default): aggregates, one point per release oldest first, and for each measure how many releases it covers and how many it left out, by reason. Any signed-in user. |
+| `GET /release-metrics?release={tag}` | The same for that one published release, which is what its page shows. |
+
+The response is `ReleaseMetrics`: `track_id`, `from`, `to`, `releases`, `undated`,
+`lead_time`, `deploy_lead_time` (null on a track without a deploy target),
+`unplanned`, `recut`, `rolled_back`, `gate_answers`, `cost` and `series`. Each
+measure has `covered` and `left_out`, a list of `{reason, releases}`; the reasons
+are `undated`, `not_recorded`, `run_missing`, `changes_unknown`,
+`changes_truncated`, `no_run_changes`, `not_deployed`, `nothing_planned`,
+`plan_unavailable` and `no_cost`. A bad `days` is 400 `invalid_period`; an
+unknown track or release is 404.
+
+Where it is: the definitions are pure, in `fabro-release/src/metrics.rs`, and its
+types are the API's (`with_replacement`). The server gathers the facts in
+`server/releases/metrics.rs` and the handler is in `handler/releases.rs`.
+`fabro-store` gained `release_runs_by_tag_input` and `answer_counts`, and
+`runs_by_pull_request` now reads in chunks of 500. Migration
+`2026122105_release_metrics.sql` adds one index,
+`platform_records_by_tag_input`, on the `tag` input of `run.created` records.
+No column was added. The demo is `demo/release_metrics.rs`. The web side is
+`routes/project-release-metrics.tsx`, `components/releases/metrics.tsx` and
+`lib/release-metrics.ts`.
+
+The definitions, as served, in the docs and behind "How this is counted":
+
+| Measure | Definition |
+|---|---|
+| Releases (frequency) | The track's published releases whose publication falls in `from <= at < to`, those made outside Fabro included. Publication is the GitHub Release's `published_at`, else the `completed_at` of the run the record names. A release with neither is counted in `undated` and is in no period; `release=` still gives its own figures. Shown as a count and a rate a week. |
+| Lead time to release | For each change of a release whose pull request has a Fabro run: publication minus the creation of the first run on that pull request (the time in its run id). The median over all such changes of the period pooled, not a median of medians. A change whose first run began after the publication counts as a change without a run. |
+| Lead time to deployment | The same to the first `deployed_at` of the release on the track's deploy target, among the deployments the board read. Null on a track without a target; `not_deployed` for a release not seen there. |
+| Unplanned changes | Of the changes of a release Fabro recorded and that had items planned into it: those whose pull request is no planned item's run, as the reconciliation decides. Pooled count over pooled changes. A change without a run is unplanned. |
+| Cut more than once | Releases Fabro recorded with more than one release run. Release runs are the runs created with the release's tag as the `tag` input (and a `head_sha`), retries and cuts again included, together with the run the record names now. |
+| Rolled back | Releases with a rollback started through Fabro, whatever its outcome. Covers every release. |
+| Gate answers | The `interview.answered` records of a release's runs, summed. The page shows the mean per covered release. |
+| Cost per release | The known costs of the first runs behind a release's changes and of its release runs, each run counted once. Median per release, total, and the count of runs with no known cost. |
+
+Choices the plan left open:
+
+- **What a change without a run contributes.** Nothing to a lead time, since it
+  has no start, and the count of such changes is reported with it. It does count
+  in a release's changes, as unplanned, and it costs nothing.
+- **Which releases count.** Every published release of the track, made outside
+  Fabro or not. Measures that need a record (unplanned, cut more than once, gate
+  answers) leave the others out as `not_recorded`.
+- **A truncated change list** (`changes_truncated`) is left out of lead time,
+  unplanned and cost: its oldest changes, the ones with the longest lead times,
+  are the ones missing, so a figure from it would be biased, not just thin.
+- **Medians for lead time and cost**, because one long-lived pull request or one
+  expensive release would move a mean a long way. Gate answers use the mean, as
+  most releases have one or two answers and a median would hide the ones that
+  needed more. The median of an even count is the floor of the middle two's mean.
+- **A release nothing was planned into is left out of unplanned changes**
+  (`nothing_planned`), not counted as all unplanned: a project that does not plan
+  would otherwise read as 100% unplanned. A planning provider that fails leaves
+  every release out as `plan_unavailable` rather than failing the request.
+- **Never zero for unknown.** A release a measure cannot know is left out and
+  counted under its reason. A release with no Fabro run at all costs $0, which
+  is known; a release with runs none of which has a cost is left out as
+  `no_cost`.
+- **A published release whose changes were never worked out** is left out as
+  `changes_unknown` of the measures that need its changes, and stays in the
+  others. After the response, up to 10 such releases of the request, newest
+  first, are worked out in the background, one project at a time; the next read
+  has them. Stored changes count only while their head and base commits still
+  match the tags.
+- **No GitHub call per release.** Tags, GitHub Releases and deployments are what
+  the board reads for every release request (cached for a minute); the rest is
+  read in a fixed number of queries: the stored changes, the runs of their pull
+  requests, the runs created with each tag, their answer counts, and one call to
+  the planning provider.
+- **Thin data.** A sparkline is drawn only when four releases have a value for
+  that measure; fewer say "Too few releases for a trend", and fewer than four
+  releases in the period add a note that the numbers show what happened, not a
+  trend. A period with no releases is an empty state, with the undated count.
+- **Periods offered** are 30 days, 90 days and a year; the API takes any number
+  of days up to ten years.
+- **The release page's figures** are a "Figures" panel on a published or deployed
+  release, with the reason in words for each figure it cannot give, and a link
+  to the track's metrics.
+
+Demo mode: the production track has eight releases from 15 December 2025 to 25
+February 2026, with a recut, rollbacks, one release made outside Fabro and
+deployments; the beta track has two, one with changes not worked out, too few
+for a trend. The demo measures against a fixed clock, 10 March 2026, so its
+90 days take in its history.
+
+Tests: `fabro-release/src/metrics_tests.rs` has each measure on hand-built
+histories (the period bounds, pooled medians, deployment, unplanned with and
+without a plan, recuts, answers, costs with unpriced runs, an empty period, an
+undated release, a run that began after its release). `handler/release_metrics_tests.rs`
+has the endpoint's parameters and refusals, what is left out and why with no
+GitHub request made, changes worked out after the response, planned items
+making other changes unplanned, the demo, and a history of 300 releases, 3,000
+changes and 3,000 runs read in under two seconds with `EXPLAIN QUERY PLAN`
+showing `platform_records_by_tag_input`, `platform_records_by_kind` and
+`runs_by_pull_request` on a migrated database. `fabro-api` checks the types are
+the domain's and the JSON matches the schema. In the web app,
+`routes/release-metrics.test.tsx` has the page with plenty of data, two releases
+and none, a track with a deploy target, a refusal, and a release page's figures
+with and without what they need; `lib/release-metrics.test.ts` has the wording.
+
+Known limits:
+
+- **The releases measured are the ones the board reads**, the same as the
+  Releases tab's history.
+- **A rollback or deployment done outside Fabro or GitHub deployments is not
+  seen.**
+- **Lead time starts at the first run on a pull request.** A change worked on
+  before its first Fabro run looks shorter than it was.
+- **Cost counts a change's first run only**, not every run on its pull request.
+- **Changes are worked out 10 releases per read**, so a project with a long
+  history that was never worked out fills in over several reads.
+- **The demo's figures do not change with the date**, as its clock is fixed.
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
@@ -1600,3 +1722,21 @@ Where the implementation differs from the decisions above, and why.
   (for 24 hours at most) and a rollback that has ended until the deployment it
   causes is seen. They have no stream item, like the cases of phase 2 (web).
 - **The rollback dialog sends `to` for the default too** (see above).
+
+### Phase 4 (metrics)
+
+- **The endpoint is `/release-metrics`, beside `/release-tracks`**, not under
+  `/releases`, where `metrics` could be taken for a release's tag.
+- **One endpoint serves a release too** (`release={tag}`), so a release's page
+  uses the same definitions as the track's.
+- **Release runs are found by the run's `tag` input**, not by the record, which
+  names only its latest run; that is what makes "cut more than once" countable,
+  and it needed the new index.
+- **Unplanned leaves out releases with nothing planned**, where D9 counts a share
+  of every release's changes (see above).
+- **Gate answers are the mean** where the other per-release measures are medians
+  (see above).
+- **Cost counts each change's first run and the release runs**, where D9 names
+  only "cost per release"; later runs on a pull request are not tied to a change.
+- **The demo has a fixed clock** (10 March 2026) so its dated history stays in
+  the default period.
