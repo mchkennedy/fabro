@@ -1,16 +1,23 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use chrono::{DateTime, Utc};
 use fabro_redact::SecretRedactor;
-use fabro_types::{RunSandboxInstance, SandboxProviderKind};
+use fabro_store::RunProjection;
+use fabro_types::settings::Size;
+use fabro_types::settings::run::EnvironmentResourcesSettings;
+use fabro_types::{RunSandboxInstance, RunStreamItem, SandboxProviderKind};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use pebble_coding_agent::sandbox_driver::{display_for_log, resolve_path};
-use sandbox_driver::{FileKind, ListeningPort, PtyOptions, PtySize, Sandbox, Services as _};
+use sandbox_driver::{
+    FileKind, ListeningPort, PtyOptions, PtySize, Resources, Sandbox, SandboxState, SandboxStatus,
+    Services as _,
+};
 
 use super::super::{
     ApiError, AppState, Bytes, HeaderMap, IntoResponse, Json, NamedTempFile, Path,
@@ -20,14 +27,20 @@ use super::super::{
     VncPreviewResponse, fs, get, octet_stream_response, parse_run_id_path, post,
     reject_if_archived,
 };
-use crate::sandbox_access::{self, ProviderAccess};
+use crate::server::sandbox_idle::{self, IDLE_STOP_AFTER};
 
 const MAX_TERMINAL_CONTROL_BYTES: usize = 4096;
 const DEFAULT_VNC_NO_VNC_PORT: u16 = 6080;
 const DEFAULT_VNC_TTL_SECS: i32 = 3600;
+/// [`DEFAULT_VNC_TTL_SECS`] as the time the desktop's sandbox stays up.
+const DEFAULT_VNC_TTL: Duration = Duration::from_hours(1);
 /// Header a Daytona unsigned preview needs; surfaced as the response token.
 const PREVIEW_TOKEN_HEADER: &str = "x-daytona-preview-token";
 const LIST_SANDBOX_SERVICES_FAILURE_LABEL: &str = "sandbox service discovery";
+/// How much of a run's stream is read for the acquisition of its sandbox,
+/// which is among its first records.
+const ACQUISITION_SCAN_PAGE: usize = 200;
+const ACQUISITION_SCAN_PAGES: usize = 5;
 // Daytona's signed preview points at the noVNC service root, which serves a
 // directory listing. Force the iframe to the actual viewer page with
 // autoconnect+scale so the user lands on the desktop, not a file index.
@@ -64,6 +77,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/runs/{id}/ssh", post(create_ssh_access))
         .route("/runs/{id}/terminal", get(run_terminal))
         .route("/runs/{id}/sandbox", get(retrieve_run_sandbox))
+        .route("/runs/{id}/sandbox/start", post(start_run_sandbox))
         .route("/runs/{id}/sandbox/vnc", post(create_sandbox_vnc_preview))
         .route("/runs/{id}/sandbox/services", get(list_sandbox_services))
         .route("/runs/{id}/sandbox/files", get(list_sandbox_files))
@@ -82,34 +96,168 @@ async fn retrieve_run_sandbox(
         Ok(id) => id,
         Err(response) => return response,
     };
-    let record = match load_run_sandbox_instance(&state, &id).await {
-        Ok(record) => record,
+    let (projection, record) = match load_run_sandbox(&state, &id).await {
+        Ok(loaded) => loaded,
         Err(response) => return response,
     };
-    let access = match load_provider_access(&state).await {
-        Ok(value) => value,
-        Err(response) => return response,
+    // Whatever state the sandbox is in: a stopped one is described, not
+    // started.
+    let sandbox = match state.attach_run_sandbox(&record, id).await {
+        Ok(sandbox) => sandbox,
+        Err(err) => return ApiError::from(err).into_response(),
     };
-    // The record and the status the driver reports for it, in whatever
-    // state the sandbox is: a stopped sandbox is described, not started.
-    let details = async {
-        let sandbox = sandbox_access::attach_run_sandbox(&access, &record, id).await?;
-        let status = sandbox.describe().await.with_context(|| {
-            format!(
-                "Failed to describe {} sandbox '{}'",
-                record.provider, record.runtime.id
-            )
-        })?;
-        anyhow::Ok(SandboxDetails {
-            sandbox: record.clone(),
-            status,
-        })
+    match describe_run_sandbox(&state, &projection, record, sandbox.as_ref()).await {
+        Ok(details) => {
+            if details.status.state == SandboxState::Running {
+                sandbox_idle::note_seen(&state, &projection);
+            }
+            Json::<SandboxDetails>(details).into_response()
+        }
+        Err(err) => err.into_response(),
     }
-    .await;
-    match details {
+}
+
+/// Start the run's retained sandbox because a person asked to. One this
+/// starts is stopped again once nobody uses it.
+async fn start_run_sandbox(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let id = match parse_run_id_path(&id) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let (projection, record) = match load_run_sandbox(&state, &id).await {
+        Ok(loaded) => loaded,
+        Err(response) => return response,
+    };
+    let sandbox = match state
+        .start_run_sandbox(&projection, &record, IDLE_STOP_AFTER)
+        .await
+    {
+        Ok(sandbox) => sandbox,
+        Err(err) => return ApiError::from(err).into_response(),
+    };
+    match describe_run_sandbox(&state, &projection, record, sandbox.as_ref()).await {
         Ok(details) => Json::<SandboxDetails>(details).into_response(),
-        Err(err) => ApiError::new(StatusCode::CONFLICT, format!("{err:#}")).into_response(),
+        Err(err) => err.into_response(),
     }
+}
+
+/// Fabro's record of the run's sandbox and the status the driver reports for
+/// it, with what the driver leaves out filled in from the run.
+async fn describe_run_sandbox(
+    state: &AppState,
+    projection: &RunProjection,
+    mut record: RunSandboxInstance,
+    sandbox: &dyn Sandbox,
+) -> Result<SandboxDetails, ApiError> {
+    let mut status = sandbox.describe().await.map_err(|err| {
+        let err = anyhow::Error::new(err).context(format!(
+            "Failed to describe {} sandbox '{}'",
+            record.provider, record.runtime.id
+        ));
+        ApiError::new(StatusCode::CONFLICT, format!("{err:#}"))
+    })?;
+    let acquired_at = if status.created_at.is_none() {
+        sandbox_acquired_at(state, projection, &record).await
+    } else {
+        None
+    };
+    fill_missing_status(&mut status, projection, &record, acquired_at);
+    // The recorded release outcome is missing when the worker died before
+    // releasing the sandbox, and stale once a kept sandbox was removed. After
+    // the run ended, the sandbox itself says whether it was kept.
+    if projection.status.is_terminal() {
+        record.retained = Some(status.state != SandboxState::Deleted);
+    }
+    Ok(SandboxDetails {
+        sandbox: record,
+        status,
+    })
+}
+
+/// The driver does not read every fact back from every provider: Docker
+/// reports no resources and no timestamps. What the run asked for and when
+/// its sandbox was acquired stand in for them; what the driver does report
+/// always wins.
+fn fill_missing_status(
+    status: &mut SandboxStatus,
+    projection: &RunProjection,
+    record: &RunSandboxInstance,
+    acquired_at: Option<DateTime<Utc>>,
+) {
+    // Nothing is allocated to a directory on the host.
+    if status.resources.is_none() && record.provider != SandboxProviderKind::LOCAL {
+        status.resources =
+            configured_resources(&projection.spec.settings.run.environment.resources);
+    }
+    let acquired_at =
+        acquired_at.or_else(|| projection.start.as_ref().map(|start| start.start_time));
+    if status.created_at.is_none() {
+        status.created_at = acquired_at.map(SystemTime::from);
+    }
+    if status.updated_at.is_none() {
+        // The run last touched its sandbox when it released it at the end.
+        status.updated_at = projection
+            .conclusion
+            .as_ref()
+            .map(|conclusion| SystemTime::from(conclusion.timestamp))
+            .or(status.created_at);
+    }
+}
+
+/// The resources the run's environment asks for, or `None` when it leaves
+/// them all to the provider.
+fn configured_resources(settings: &EnvironmentResourcesSettings) -> Option<Resources> {
+    let mebibytes = |size: Size| size.as_bytes().div_ceil(1024 * 1024);
+    let mut resources = Resources::default();
+    resources.cpu_cores = settings.cpu.and_then(|cpu| u32::try_from(cpu).ok());
+    resources.memory_mb = settings.memory.map(mebibytes);
+    resources.disk_mb = settings.disk.map(mebibytes);
+    (resources != Resources::default()).then_some(resources)
+}
+
+/// When the run acquired this sandbox, from the `scope.acquired` record that
+/// names it. Best effort: a sandbox whose acquisition cannot be read has no
+/// such time.
+async fn sandbox_acquired_at(
+    state: &AppState,
+    projection: &RunProjection,
+    record: &RunSandboxInstance,
+) -> Option<DateTime<Utc>> {
+    let run_id = projection.spec.run_id;
+    let mut after = 0;
+    for _ in 0..ACQUISITION_SCAN_PAGES {
+        let items = state
+            .petri_projector
+            .stream_after(run_id, after, ACQUISITION_SCAN_PAGE)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(run_id = %run_id, error = %error, "Failed to read when the run sandbox was acquired");
+            })
+            .ok()?;
+        if let Some(item) = items
+            .iter()
+            .find(|item| acquires_sandbox(item, &record.runtime.id))
+        {
+            return i64::try_from(item.recorded_at)
+                .ok()
+                .and_then(DateTime::from_timestamp_millis);
+        }
+        after = items.last()?.stream_seq;
+    }
+    None
+}
+
+fn acquires_sandbox(item: &RunStreamItem, sandbox_id: &str) -> bool {
+    item.name() == Some("scope.acquired")
+        && item
+            .item
+            .pointer("/record/body/instance")
+            .and_then(serde_json::Value::as_str)
+            == Some(sandbox_id)
 }
 
 #[derive(serde::Deserialize)]
@@ -205,8 +353,8 @@ async fn run_terminal(
 }
 
 async fn terminal_websocket(mut socket: WebSocket, state: Arc<AppState>, id: RunId) {
-    let record = match load_run_sandbox_instance(&state, &id).await {
-        Ok(record) => record,
+    let (projection, record) = match load_run_sandbox(&state, &id).await {
+        Ok(loaded) => loaded,
         Err(response) => {
             let message = terminal_error_from_status(response.status());
             let _ = socket
@@ -215,24 +363,14 @@ async fn terminal_websocket(mut socket: WebSocket, state: Arc<AppState>, id: Run
             return;
         }
     };
-    let access = match load_provider_access(&state).await {
-        Ok(value) => value,
-        Err(response) => {
-            let _ = socket
-                .send(terminal_server_text(
-                    "error",
-                    Some("Secret store unavailable."),
-                ))
-                .await;
-            tracing::error!(status = %response.status(), "Loading Daytona API key failed");
-            return;
-        }
-    };
     // An interactive shell in the run's working directory over the
-    // driver's Pty facet, on the sandbox brought back to running. The
-    // session is the driver's own; it is closed below.
+    // driver's Pty facet. A stopped sandbox stays stopped: a terminal that
+    // reconnects on its own must not wake it. The session is the driver's
+    // own; it is closed below.
     let session = async {
-        let sandbox = sandbox_access::attach_running_run_sandbox(&access, &record, id).await?;
+        let sandbox = state
+            .read_run_sandbox(&projection, &record, IDLE_STOP_AFTER)
+            .await?;
         let pty = sandbox
             .pty()
             .ok_or_else(|| anyhow::anyhow!("Sandbox provider does not support terminals."))?;
@@ -269,6 +407,10 @@ async fn terminal_websocket(mut socket: WebSocket, state: Arc<AppState>, id: Run
                 let Some(message) = message else {
                     break;
                 };
+                // A ping is the connection's, not the person's.
+                if !matches!(message, Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) {
+                    state.sandbox_idle.extend(id, IDLE_STOP_AFTER);
+                }
                 match message {
                     Ok(WsMessage::Binary(bytes)) => {
                         if let Err(err) = session.write_input(&bytes).await {
@@ -308,6 +450,7 @@ async fn terminal_websocket(mut socket: WebSocket, state: Arc<AppState>, id: Run
             output = session.read_output() => {
                 match output {
                     Ok(Some(bytes)) => {
+                        state.sandbox_idle.extend(id, IDLE_STOP_AFTER);
                         if socket.send(WsMessage::Binary(bytes.into())).await.is_err() {
                             break;
                         }
@@ -355,12 +498,11 @@ async fn generate_preview_url(
         return ApiError::bad_request("Preview expiry exceeds supported range.").into_response();
     }
 
-    let record = match load_run_sandbox_instance(&state, &id).await {
-        Ok(record) => record,
-        Err(response) => return response,
-    };
-    let sandbox = match reconnect_run_sandbox_instance(&state, &id, &record).await {
-        Ok(sandbox) => sandbox,
+    // Requests to the preview do not pass through here, so the sandbox stays
+    // up for as long as the URL is good.
+    let keep = IDLE_STOP_AFTER.max(Duration::from_secs(request.expires_in_secs.get()));
+    let sandbox = match read_run_sandbox(&state, &id, keep).await {
+        Ok((_, sandbox)) => sandbox,
         Err(response) => return response,
     };
     let Some(previews) = sandbox.preview_urls() else {
@@ -409,8 +551,8 @@ async fn create_ssh_access(
         Ok(id) => id,
         Err(response) => return response,
     };
-    let record = match load_run_sandbox_instance(&state, &id).await {
-        Ok(record) => record,
+    let (projection, record) = match load_run_sandbox(&state, &id).await {
+        Ok(loaded) => loaded,
         Err(response) => return response,
     };
 
@@ -421,15 +563,21 @@ async fn create_ssh_access(
         )
         .into_response();
     }
-    let sandbox = match reconnect_run_sandbox_instance(&state, &id, &record).await {
+    // Asking for a way in starts the sandbox. What happens over the shell is
+    // not seen here, so the sandbox stays up for as long as the access lasts.
+    let ttl = Duration::from_secs_f64(request.ttl_minutes * 60.0);
+    let sandbox = match state
+        .start_run_sandbox(&projection, &record, IDLE_STOP_AFTER.max(ttl))
+        .await
+    {
         Ok(sandbox) => sandbox,
-        Err(response) => return response,
+        Err(err) => return ApiError::from(err).into_response(),
     };
     // Providers with a leased SSH gateway honor the requested lifetime;
     // providers with a fixed local command return it as is.
     let result = match (sandbox.ssh(), sandbox.shell_command()) {
         (Some(ssh), _) => ssh
-            .ssh_access(Some(Duration::from_secs_f64(request.ttl_minutes * 60.0)))
+            .ssh_access(Some(ttl))
             .await
             .map(|access| Some(access.command))
             .context("Failed to create SSH access"),
@@ -462,8 +610,8 @@ async fn create_sandbox_vnc_preview(
         Ok(id) => id,
         Err(response) => return response,
     };
-    let record = match load_run_sandbox_instance(&state, &id).await {
-        Ok(record) => record,
+    let (projection, record) = match load_run_sandbox(&state, &id).await {
+        Ok(loaded) => loaded,
         Err(response) => return response,
     };
     if record.provider != SandboxProviderKind::DAYTONA {
@@ -473,9 +621,12 @@ async fn create_sandbox_vnc_preview(
         )
         .into_response();
     }
-    let sandbox = match reconnect_run_sandbox_instance(&state, &id, &record).await {
+    let sandbox = match state
+        .read_run_sandbox(&projection, &record, DEFAULT_VNC_TTL)
+        .await
+    {
         Ok(sandbox) => sandbox,
-        Err(response) => return response,
+        Err(err) => return ApiError::from(err).into_response(),
     };
     match build_vnc_preview_response(&record.provider, &sandbox).await {
         Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
@@ -546,7 +697,7 @@ async fn list_sandbox_files(
         Ok(id) => id,
         Err(response) => return response,
     };
-    let (record, sandbox) = match reconnect_run_sandbox(&state, &id).await {
+    let (record, sandbox) = match read_run_sandbox(&state, &id, IDLE_STOP_AFTER).await {
         Ok(sandbox) => sandbox,
         Err(response) => return response,
     };
@@ -592,15 +743,11 @@ async fn list_sandbox_services(
         Ok(id) => id,
         Err(response) => return response,
     };
-    let record = match load_run_sandbox_instance(&state, &id).await {
-        Ok(record) => record,
-        Err(response) => return response,
-    };
-    let provider = record.provider.clone();
-    let sandbox = match reconnect_run_sandbox_instance(&state, &id, &record).await {
+    let (record, sandbox) = match read_run_sandbox(&state, &id, IDLE_STOP_AFTER).await {
         Ok(sandbox) => sandbox,
         Err(response) => return response,
     };
+    let provider = record.provider;
     let Some(services) = sandbox.services() else {
         return ApiError::new(
             StatusCode::NOT_IMPLEMENTED,
@@ -687,7 +834,7 @@ async fn get_sandbox_file(
         Ok(id) => id,
         Err(response) => return response,
     };
-    let (record, sandbox) = match reconnect_run_sandbox(&state, &id).await {
+    let (record, sandbox) = match read_run_sandbox(&state, &id, IDLE_STOP_AFTER).await {
         Ok(sandbox) => sandbox,
         Err(response) => return response,
     };
@@ -728,9 +875,17 @@ async fn put_sandbox_file(
     if let Some(response) = reject_if_archived(state.as_ref(), &id).await {
         return response;
     }
-    let (record, sandbox) = match reconnect_run_sandbox(&state, &id).await {
-        Ok(sandbox) => sandbox,
+    let (projection, record) = match load_run_sandbox(&state, &id).await {
+        Ok(loaded) => loaded,
         Err(response) => return response,
+    };
+    // An upload is a deliberate change, not a look: it starts the sandbox.
+    let sandbox = match state
+        .start_run_sandbox(&projection, &record, IDLE_STOP_AFTER)
+        .await
+    {
+        Ok(sandbox) => sandbox,
+        Err(err) => return ApiError::from(err).into_response(),
     };
     let temp = match NamedTempFile::new() {
         Ok(temp) => temp,
@@ -753,52 +908,38 @@ async fn put_sandbox_file(
     }
 }
 
-/// The run's sandbox record and its handle, attached and running.
-async fn reconnect_run_sandbox(
+/// The run's sandbox record and its handle for a read. A sandbox that is not
+/// running is refused with a conflict coded `sandbox_stopped`: reading never
+/// starts it.
+async fn read_run_sandbox(
     state: &Arc<AppState>,
     run_id: &RunId,
+    keep: Duration,
 ) -> Result<(RunSandboxInstance, Arc<dyn Sandbox>), Response> {
-    let record = load_run_sandbox_instance(state, run_id).await?;
-    let sandbox = reconnect_run_sandbox_instance(state, run_id, &record).await?;
+    let (projection, record) = load_run_sandbox(state, run_id).await?;
+    let sandbox = state
+        .read_run_sandbox(&projection, &record, keep)
+        .await
+        .map_err(|err| ApiError::from(err).into_response())?;
     Ok((record, sandbox))
 }
 
-/// Reconnects a run's sandbox and brings it to running.
-async fn reconnect_run_sandbox_instance(
+/// The run's projection and the sandbox record it carries.
+async fn load_run_sandbox(
     state: &Arc<AppState>,
     run_id: &RunId,
-    record: &RunSandboxInstance,
-) -> Result<Arc<dyn Sandbox>, Response> {
-    let access = load_provider_access(state).await?;
-    sandbox_access::attach_running_run_sandbox(&access, record, *run_id)
-        .await
-        .map_err(|err| ApiError::new(StatusCode::CONFLICT, format!("{err:#}")).into_response())
-}
-
-async fn load_provider_access(state: &AppState) -> Result<ProviderAccess, Response> {
-    state.provider_access().await.map_err(|err| {
-        tracing::error!(error = ?err, "Loading Daytona API key failed");
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "secret store operation failed",
-        )
-        .into_response()
-    })
-}
-
-async fn load_run_sandbox_instance(
-    state: &Arc<AppState>,
-    run_id: &RunId,
-) -> Result<fabro_types::RunSandboxInstance, Response> {
+) -> Result<(Arc<RunProjection>, RunSandboxInstance), Response> {
     let projection = state
         .load_run_projection(run_id)
         .await
         .map_err(IntoResponse::into_response)?;
-    projection
+    let record = projection
         .sandbox
-        .clone()
-        .and_then(fabro_types::RunSandbox::into_instance)
-        .ok_or_else(|| ApiError::not_found("Run sandbox was not created.").into_response())
+        .as_ref()
+        .and_then(fabro_types::RunSandbox::instance)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("Run sandbox was not created.").into_response())?;
+    Ok((projection, record))
 }
 
 #[cfg(test)]
@@ -1053,7 +1194,7 @@ mod retrieve_sandbox_tests {
     start -> exit
 }"#;
 
-    fn req_get(uri: &str) -> Request<Body> {
+    pub(super) fn req_get(uri: &str) -> Request<Body> {
         Request::builder()
             .method("GET")
             .uri(uri)
@@ -1061,7 +1202,7 @@ mod retrieve_sandbox_tests {
             .expect("sandbox details GET request should build")
     }
 
-    async fn body_json(response: axum::response::Response) -> Value {
+    pub(super) async fn body_json(response: axum::response::Response) -> Value {
         let bytes = to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("response body should fit in memory");
@@ -1070,7 +1211,7 @@ mod retrieve_sandbox_tests {
 
     /// Create a run through the API. A run that has not started has a
     /// planned sandbox and nothing else.
-    async fn create_run(app: &Router) -> RunId {
+    pub(super) async fn create_run(app: &Router) -> RunId {
         let entrypoint = WorkflowPath::new("workflow.fabro").expect("entrypoint should parse");
         let files = BTreeMap::from([(entrypoint.clone(), MINIMAL_DOT.to_string())]);
         let version = WorkflowVersion::new(entrypoint, files, BTreeMap::new())
@@ -1157,5 +1298,520 @@ mod retrieve_sandbox_tests {
             let response = app.clone().oneshot(req_get(&uri)).await.unwrap();
             assert_sandbox_not_created_response(response).await;
         }
+    }
+}
+
+/// A run whose sandbox outlived it: what reads of it answer, and how it is
+/// started and stopped again.
+#[cfg(test)]
+mod retained_sandbox_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use chrono::{DateTime, Utc};
+    use fabro_store::RunProjection;
+    use fabro_types::settings::Size;
+    use fabro_types::{
+        Checkpoint, CheckpointRecord, Conclusion, DiffSummary, FailureReason, RunDiff, RunId,
+        RunSandbox, RunSandboxInstance, RunSandboxPlan, RunSandboxRuntime, RunStatus, RunTiming,
+        SandboxProviderKind, StageOutcome, StartRecord, SuccessReason, blob_ref,
+    };
+    use sandbox_driver::SandboxState;
+    use sandbox_driver_testing::{ScriptedProvider, ScriptedSandbox};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use super::retrieve_sandbox_tests::{body_json, create_run, req_get};
+    use crate::sandbox_access::SandboxInventory;
+    use crate::sandbox_access::test_support::petri_scripted_sandbox;
+    use crate::server::{AppState, sandbox_idle};
+    use crate::test_support::{TestAppStateBuilder, build_test_router};
+
+    const SANDBOX_ID: &str = "retained-1";
+    const BASE_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const FIRST_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const NESTED_SHA: &str = "dddddddddddddddddddddddddddddddddddddddd";
+    const LAST_SHA: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+    struct Harness {
+        state:   Arc<AppState>,
+        app:     Router,
+        run_id:  RunId,
+        sandbox: Arc<ScriptedSandbox>,
+    }
+
+    impl Harness {
+        /// A run that ended successfully, with a Docker sandbox in
+        /// `sandbox_state`.
+        async fn ended(sandbox_state: SandboxState) -> Self {
+            let provider = Arc::new(ScriptedProvider::new("docker"));
+            let state = TestAppStateBuilder::new()
+                .sandbox_inventory(
+                    SandboxInventory::empty()
+                        .with_connected(SandboxProviderKind::DOCKER, provider.clone()),
+                )
+                .build();
+            let app = build_test_router(Arc::clone(&state));
+            let run_id = create_run(&app).await;
+            let sandbox = petri_scripted_sandbox(SANDBOX_ID, &run_id.to_string());
+            if sandbox_state == SandboxState::Stopped {
+                sandbox_driver::Sandbox::stop(sandbox.as_ref())
+                    .await
+                    .unwrap();
+            }
+            provider.register(Arc::clone(&sandbox));
+            let harness = Self {
+                state,
+                app,
+                run_id,
+                sandbox,
+            };
+            harness.edit_projection(end_run).await;
+            harness
+        }
+
+        /// Rewrite the run's stored projection. No pass is pending for the
+        /// run, so nothing folds over the edit.
+        async fn edit_projection(&self, edit: impl FnOnce(&mut RunProjection)) {
+            let mut projection = (*self.projection().await).clone();
+            edit(&mut projection);
+            let edited =
+                sqlx::query("UPDATE petri_projection SET projection_json = ? WHERE run_id = ?")
+                    .bind(serde_json::to_string(&projection).unwrap())
+                    .bind(self.run_id.to_string())
+                    .execute(&self.run_pool())
+                    .await
+                    .unwrap();
+            assert_eq!(edited.rows_affected(), 1);
+        }
+
+        /// The database the runs are in.
+        fn run_pool(&self) -> sqlx::SqlitePool {
+            self.state.store_ref().run_summary_store().pool()
+        }
+
+        async fn projection(&self) -> Arc<RunProjection> {
+            super::super::super::run_records::projection(&self.state, self.run_id)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn blob(&self, text: &str) -> String {
+            let hash = self
+                .state
+                .store_ref()
+                .blobs()
+                .write(text.as_bytes())
+                .await
+                .unwrap();
+            blob_ref::format_blob_ref(&hash)
+        }
+
+        async fn get(&self, path: &str) -> (StatusCode, Value) {
+            self.send(req_get(&format!("/api/v1/runs/{}{path}", self.run_id)))
+                .await
+        }
+
+        async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
+            self.send(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/runs/{}{path}", self.run_id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+        }
+
+        async fn send(&self, request: Request<Body>) -> (StatusCode, Value) {
+            let response = self.app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            (status, body_json(response).await)
+        }
+
+        fn assert_never_started(&self) {
+            assert_eq!(self.sandbox.start_count(), 0);
+            assert_eq!(self.sandbox.current_state(), SandboxState::Stopped);
+            assert!(!self.state.sandbox_idle.is_armed(self.run_id));
+        }
+    }
+
+    fn at(rfc3339: &str) -> DateTime<Utc> {
+        rfc3339.parse().unwrap()
+    }
+
+    fn end_run(projection: &mut RunProjection) {
+        let environment = &mut projection.spec.settings.run.environment;
+        environment.provider = SandboxProviderKind::DOCKER;
+        environment.lifecycle.stop_on_terminal = true;
+        environment.resources.cpu = Some(2);
+        environment.resources.memory = Some(Size::from_bytes(4 * 1024 * 1024 * 1024));
+        environment.resources.disk = None;
+        projection.sandbox = Some(RunSandbox::ready(
+            RunSandboxPlan {
+                provider: SandboxProviderKind::DOCKER,
+                image:    None,
+                snapshot: None,
+            },
+            RunSandboxInstance {
+                provider:          SandboxProviderKind::DOCKER,
+                image:             None,
+                snapshot:          None,
+                runtime:           RunSandboxRuntime {
+                    id:                SANDBOX_ID.to_string(),
+                    working_directory: "/workspace".to_string(),
+                    repo_cloned:       None,
+                    clone_origin_url:  None,
+                    clone_branch:      None,
+                    workspace_root:    None,
+                    repos_root:        None,
+                    primary_repo_path: None,
+                    primary_repo_link: None,
+                },
+                ready_duration_ms: None,
+                retained:          None,
+            },
+        ));
+        projection.start = Some(StartRecord {
+            start_time: at("2026-05-09T12:00:00Z"),
+            run_branch: Some("fabro/run/test".to_string()),
+            base_sha:   Some(BASE_SHA.to_string()),
+        });
+        projection.status = RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        };
+        projection.conclusion = Some(Conclusion {
+            timestamp:            at("2026-05-09T13:00:00Z"),
+            status:               StageOutcome::Succeeded,
+            timing:               RunTiming::wall_only(1),
+            failure:              None,
+            final_git_commit_sha: Some(LAST_SHA.to_string()),
+            stages:               Vec::new(),
+            usage:                None,
+            total_retries:        0,
+            diff:                 RunDiff::default(),
+        });
+    }
+
+    fn patch(file: &str) -> String {
+        format!(
+            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1 +1,2 @@\n old\n+new\n"
+        )
+    }
+
+    /// A checkpoint of `node`; one on the run branch carries the whole
+    /// change so far.
+    fn checkpoint(
+        seq: u32,
+        node: &str,
+        sha: &str,
+        patch: String,
+        files_changed: Option<i64>,
+    ) -> CheckpointRecord {
+        CheckpointRecord {
+            seq,
+            checkpoint: Checkpoint {
+                timestamp:      at("2026-05-09T12:30:00Z"),
+                current_node:   node.to_string(),
+                git_commit_sha: Some(sha.to_string()),
+            },
+            diff: RunDiff {
+                patch:   Some(patch),
+                summary: None,
+            },
+            cumulative_diff_summary: files_changed.map(|files_changed| DiffSummary {
+                files_changed,
+                additions: files_changed,
+                deletions: 0,
+            }),
+        }
+    }
+
+    async fn with_checkpoints(harness: &Harness) {
+        let first = harness.blob(&patch("first.rs")).await;
+        let nested = harness.blob(&patch("nested.rs")).await;
+        let last = harness.blob(&patch("last.rs")).await;
+        harness
+            .edit_projection(|projection| {
+                projection.checkpoints = vec![
+                    checkpoint(1, "plan", FIRST_SHA, first, Some(1)),
+                    checkpoint(2, "child", NESTED_SHA, nested, None),
+                    checkpoint(3, "code", LAST_SHA, last, Some(2)),
+                ];
+            })
+            .await;
+    }
+
+    fn file_names(body: &Value) -> Vec<&str> {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["new_file"]["name"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn details_describe_a_stopped_sandbox_without_starting_it() {
+        let harness = Harness::ended(SandboxState::Stopped).await;
+
+        let (status, body) = harness.get("/sandbox").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"]["state"], "stopped");
+        harness.assert_never_started();
+    }
+
+    #[tokio::test]
+    async fn details_fill_in_what_docker_does_not_report() {
+        let harness = Harness::ended(SandboxState::Stopped).await;
+
+        let (_, body) = harness.get("/sandbox").await;
+        let status = &body["status"];
+        assert_eq!(status["resources"]["cpu_cores"], 2, "{body}");
+        assert_eq!(status["resources"]["memory_mb"], 4096);
+        assert_eq!(status["resources"]["disk_mb"], Value::Null);
+        // Without the acquisition's record, the run's own start.
+        assert_eq!(status["created_at"], "2026-05-09T12:00:00Z");
+        assert_eq!(status["updated_at"], "2026-05-09T13:00:00Z");
+
+        // The event as Petri records it.
+        let acquired_at = at("2026-05-09T12:00:07Z").timestamp_millis();
+        let event = json!({
+            "recorded_at": acquired_at,
+            "record": {
+                "recorded_at": acquired_at,
+                "body": { "event": "scope.acquired", "provider": "docker", "instance": SANDBOX_ID },
+            },
+        });
+        sqlx::query(
+            "INSERT INTO petri_stream (run_id, stream_seq, item_kind, item_id, event_json) \
+             VALUES (?, 100000, 'petri', 'execution 0/4/0', ?)",
+        )
+        .bind(harness.run_id.to_string())
+        .bind(event.to_string())
+        .execute(&harness.run_pool())
+        .await
+        .unwrap();
+
+        let (_, body) = harness.get("/sandbox").await;
+        assert_eq!(body["status"]["created_at"], "2026-05-09T12:00:07Z");
+    }
+
+    #[tokio::test]
+    async fn reads_of_a_stopped_sandbox_are_refused_and_never_start_it() {
+        let harness = Harness::ended(SandboxState::Stopped).await;
+
+        let mut answers = Vec::new();
+        for path in [
+            "/sandbox/files?path=/workspace",
+            "/sandbox/file?path=/workspace/README.md",
+            "/sandbox/services",
+        ] {
+            answers.push((path, harness.get(path).await));
+        }
+        let preview = json!({ "port": 3000, "expires_in_secs": 60 });
+        answers.push(("/preview", harness.post("/preview", preview).await));
+
+        for (path, (status, body)) in answers {
+            assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
+            let error = &body["errors"][0];
+            assert_eq!(error["code"], "sandbox_stopped", "{path}: {body}");
+            assert_eq!(
+                error["detail"], "Run sandbox is stopped. Start the sandbox to use it.",
+                "{path}"
+            );
+        }
+        // Docker has no desktop to show, running or not.
+        let (status, _) = harness.post("/sandbox/vnc", json!({})).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        harness.assert_never_started();
+    }
+
+    #[tokio::test]
+    async fn run_files_and_commits_of_a_stopped_sandbox_come_from_the_stored_patches() {
+        let harness = Harness::ended(SandboxState::Stopped).await;
+        with_checkpoints(&harness).await;
+        let whole = harness
+            .blob(&format!("{}{}", patch("first.rs"), patch("last.rs")))
+            .await;
+        harness
+            .edit_projection(|projection| {
+                projection.conclusion.as_mut().unwrap().diff.patch = Some(whole);
+            })
+            .await;
+
+        let (status, body) = harness.get("/files").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["meta"]["source"], "final_patch");
+        assert_eq!(body["meta"]["degraded_reason"], "sandbox_gone");
+        assert_eq!(file_names(&body), ["first.rs", "last.rs"]);
+
+        // One checkpoint's own change, and the whole run as a range.
+        let (status, body) = harness
+            .get(&format!("/files?from_sha={FIRST_SHA}&to_sha={LAST_SHA}"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["meta"]["scope"], "range");
+        assert_eq!(file_names(&body), ["last.rs"]);
+        let (_, body) = harness
+            .get(&format!("/files?from_sha={BASE_SHA}&to_sha={LAST_SHA}"))
+            .await;
+        assert_eq!(file_names(&body), ["first.rs", "last.rs"]);
+        // Only Git could answer any other range.
+        let (status, body) = harness
+            .get(&format!("/files?from_sha={LAST_SHA}&to_sha={FIRST_SHA}"))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["errors"][0]["code"], "sandbox_stopped");
+
+        let (status, body) = harness.get("/commits").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["meta"]["source"], "checkpoints");
+        assert_eq!(body["meta"]["base_sha"], BASE_SHA);
+        assert_eq!(body["meta"]["head_sha"], LAST_SHA);
+        let commits = body["data"].as_array().unwrap();
+        // The nested workflow's checkpoint is on no branch of this run.
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[1]["parents"][0]["sha"], FIRST_SHA);
+        assert_eq!(
+            commits[1]["subject"],
+            format!("fabro({}): code (checkpoint)", harness.run_id)
+        );
+
+        harness.assert_never_started();
+    }
+
+    #[tokio::test]
+    async fn run_files_without_a_final_patch_come_from_the_checkpoints() {
+        let harness = Harness::ended(SandboxState::Stopped).await;
+        with_checkpoints(&harness).await;
+
+        let (status, body) = harness.get("/files").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(file_names(&body), ["first.rs", "last.rs"]);
+        assert_eq!(body["meta"]["to_sha"], LAST_SHA);
+        assert_eq!(body["meta"]["total_changed"], 2);
+        harness.assert_never_started();
+    }
+
+    #[tokio::test]
+    async fn an_explicit_start_wakes_the_sandbox_and_arms_its_idle_stop() {
+        let harness = Harness::ended(SandboxState::Stopped).await;
+
+        let (status, body) = harness.post("/sandbox/start", json!({})).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"]["state"], "running");
+        assert_eq!(harness.sandbox.start_count(), 1);
+        assert!(harness.state.sandbox_idle.is_armed(harness.run_id));
+
+        // Already running: reads work, and a second start changes nothing.
+        let (status, body) = harness.get("/sandbox/files?path=/workspace").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = harness.post("/sandbox/start", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(harness.sandbox.start_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_is_reported_and_arms_nothing() {
+        let harness = Harness::ended(SandboxState::Stopped).await;
+        sandbox_driver::Sandbox::delete(harness.sandbox.as_ref())
+            .await
+            .unwrap();
+        harness
+            .edit_projection(|projection| {
+                let mut instance = projection.sandbox.clone().unwrap().into_instance().unwrap();
+                instance.runtime.id = "missing".to_string();
+                let plan = projection.sandbox.as_ref().unwrap().plan().clone();
+                projection.sandbox = Some(RunSandbox::ready(plan, instance));
+            })
+            .await;
+
+        let (status, _) = harness.post("/sandbox/start", json!({})).await;
+
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(!harness.state.sandbox_idle.is_armed(harness.run_id));
+    }
+
+    #[tokio::test]
+    async fn an_idle_sandbox_of_an_ended_run_is_stopped() {
+        let harness = Harness::ended(SandboxState::Running).await;
+
+        sandbox_idle::arm(&harness.state, harness.run_id, Duration::from_millis(20));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while harness.state.sandbox_idle.is_armed(harness.run_id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the idle stop should run");
+        assert_eq!(harness.sandbox.current_state(), SandboxState::Stopped);
+        assert_eq!(harness.sandbox.delete_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_idle_stop_leaves_an_active_run_and_a_cancelled_timer_alone() {
+        let harness = Harness::ended(SandboxState::Running).await;
+        sandbox_idle::arm(&harness.state, harness.run_id, Duration::from_millis(20));
+        harness.state.sandbox_idle.cancel(harness.run_id);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(harness.sandbox.stop_count(), 0);
+
+        harness
+            .edit_projection(|projection| projection.status = RunStatus::Running)
+            .await;
+        sandbox_idle::arm(&harness.state, harness.run_id, Duration::from_millis(20));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(harness.sandbox.stop_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_stopped_for_a_dead_worker_reads_as_retained() {
+        let harness = Harness::ended(SandboxState::Running).await;
+        harness
+            .edit_projection(|projection| {
+                projection.status = RunStatus::Failed {
+                    reason: FailureReason::Terminated,
+                };
+            })
+            .await;
+        // The worker never recorded the release.
+        let projection = harness.projection().await;
+        let record = projection.sandbox.as_ref().unwrap().instance().unwrap();
+        assert_eq!(record.retained, None);
+
+        harness
+            .state
+            .stop_exited_worker_sandboxes(&projection.spec.settings.run.environment, harness.run_id)
+            .await
+            .unwrap();
+
+        let (_, body) = harness.get("/sandbox").await;
+        assert_eq!(body["status"]["state"], "stopped", "{body}");
+        assert_eq!(body["sandbox"]["retained"], true);
+        harness.assert_never_started();
+    }
+
+    #[tokio::test]
+    async fn an_active_run_has_no_release_outcome_yet() {
+        let harness = Harness::ended(SandboxState::Running).await;
+        harness
+            .edit_projection(|projection| projection.status = RunStatus::Running)
+            .await;
+
+        let (status, body) = harness.get("/sandbox").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["sandbox"]["retained"].is_null(), "{body}");
+        assert!(!harness.state.sandbox_idle.is_armed(harness.run_id));
     }
 }

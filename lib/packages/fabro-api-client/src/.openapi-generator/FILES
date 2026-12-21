@@ -369,6 +369,7 @@ models/project-notify-event.ts
 models/project-pack.ts
 models/project-profile.ts
 models/project-pull-requests.ts
+models/project-ref.ts
 models/project-repo-facts.ts
 models/project-run-trigger.ts
 models/project-settings.ts
@@ -476,6 +477,8 @@ models/run-goal-file.ts
 models/run-goal-inline.ts
 models/run-goal.ts
 models/run-graph-edge.ts
+models/run-graph-file.ts
+models/run-graph-files-response.ts
 models/run-graph-node.ts
 models/run-graph.ts
 models/run-integrations-github-settings.ts

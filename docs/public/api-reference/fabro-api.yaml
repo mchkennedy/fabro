@@ -2643,6 +2643,17 @@ paths:
               - TB
               - BT
               - RL
+        - name: expand
+          in: query
+          required: false
+          description: |
+            Imported subworkflows to render expanded: a comma-separated list
+            of node-ID prefixes (e.g. `implement,implement.checks`), or `all`
+            to expand every subworkflow. Omitted, subworkflows render
+            collapsed.
+          schema:
+            type: string
+            example: implement,implement.checks
       responses:
         "200":
           description: SVG image of the workflow graph
@@ -2675,6 +2686,34 @@ paths:
             text/vnd.graphviz:
               schema:
                 type: string
+        "404":
+          description: Run not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/runs/{id}/graph/files:
+    get:
+      operationId: listRunGraphFiles
+      tags: [Runs]
+      summary: List workflow graph files
+      description: |
+        Returns the source of every workflow graph the run was created with:
+        the root workflow first, then each imported or child workflow by
+        path.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      responses:
+        "200":
+          description: The run's workflow graph files
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunGraphFilesResponse"
         "404":
           description: Run not found
           headers:
@@ -3876,7 +3915,7 @@ paths:
       tags: [Run Outputs]
       summary: List Run Commits
       description: |
-        Returns commits on the run branch since the run's base SHA, sourced directly from sandbox Git.
+        Returns commits on the run branch since the run's base SHA, sourced from the sandbox's Git while it runs, else from the run's recorded checkpoints (see `meta.source`). A stopped sandbox is not started.
 
         The list uses first-parent chronological history and is capped by `limit` (default and maximum: 100). Commit data is Git-authoritative; Fabro-generated commit messages are not required for correctness.
       parameters:
@@ -4078,7 +4117,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Run has no active sandbox
+          description: Run has no active sandbox, or its sandbox is stopped (code `sandbox_stopped`)
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -4231,6 +4270,44 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/runs/{id}/sandbox/start:
+    post:
+      operationId: startRunSandbox
+      tags: [Human-in-the-Loop]
+      summary: Start Run Sandbox
+      description: >-
+        Starts the run's retained sandbox when it is stopped and returns its details. A sandbox that is already
+        running is left as it is. The read endpoints of a run's sandbox never start it; they answer `409` with the
+        code `sandbox_stopped` until this is called. Once the run has ended, a sandbox started here is stopped again
+        after 20 minutes without terminal or API activity.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      responses:
+        "200":
+          description: The sandbox is running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxDetails"
+        "404":
+          description: Run not found or run has no sandbox
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The sandbox is gone, inaccessible, or could not be started
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/runs/{id}/sandbox/services:
     get:
       operationId: listSandboxServices
@@ -4256,7 +4333,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Run has no active sandbox or service discovery failed
+          description: Run has no active sandbox, its sandbox is stopped (code `sandbox_stopped`), or service discovery failed
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -4290,7 +4367,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Run has no active sandbox, Computer Use startup failed, or signed preview generation failed
+          description: Run has no active sandbox, its sandbox is stopped (code `sandbox_stopped`), Computer Use startup failed, or signed preview generation failed
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -4344,7 +4421,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Run has no active sandbox
+          description: Run has no active sandbox, or its sandbox is stopped (code `sandbox_stopped`)
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -4384,7 +4461,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Run has no active sandbox
+          description: Run has no active sandbox, or its sandbox is stopped (code `sandbox_stopped`)
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -8879,6 +8956,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ProjectWorkflowInput"
+        pull_request:
+          description: |
+            The workflow's resolved `[run.pull_request]` settings: what a run
+            started from it publishes. Absent when the workflow opens no pull
+            request or its settings could not be resolved.
+          $ref: "#/components/schemas/PullRequestSettings"
 
     ProjectWorkflowInput:
       description: One input a workflow declares or reads.
@@ -15154,6 +15237,35 @@ components:
         diff:
           $ref: "#/components/schemas/RunDiff"
 
+    RunGraphFilesResponse:
+      description: The workflow graph files a run was created with.
+      type: object
+      additionalProperties: false
+      required:
+        - files
+      properties:
+        files:
+          type: array
+          description: The root workflow first, then the others by path.
+          items:
+            $ref: "#/components/schemas/RunGraphFile"
+
+    RunGraphFile:
+      description: One workflow graph file of a run.
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - contents
+      properties:
+        path:
+          type: string
+          description: The file's path, relative to the workflow bundle root.
+          example: workflow.fabro
+        contents:
+          type: string
+          description: The file's Graphviz DOT source.
+
     CheckpointRecord:
       description: Sequence-tagged checkpoint history entry with the diff observed at that checkpoint.
       type: object
@@ -15169,6 +15281,12 @@ components:
           $ref: "#/components/schemas/RunCheckpoint"
         diff:
           $ref: "#/components/schemas/RunDiff"
+        cumulative_diff_summary:
+          description: |
+            The workspace's whole change at this checkpoint, measured against
+            the run's base commit. Absent on checkpoints recorded before the
+            field existed.
+          $ref: "#/components/schemas/DiffSummary"
 
     ArtifactSource:
       description: Exactly one payload source; object content is owned by the containing run.
@@ -15424,6 +15542,11 @@ components:
           oneOf:
             - $ref: "#/components/schemas/RepositoryRef"
             - type: "null"
+        project:
+          description: |
+            The project whose GitHub repository the run is on, resolved when
+            the run is served. Absent when the run is on no project.
+          $ref: "#/components/schemas/ProjectRef"
         created_by:
           $ref: "#/components/schemas/Principal"
         origin:
@@ -15901,6 +16024,22 @@ components:
           type: string
           description: Human-readable run title.
           example: "PR #312 — Add OAuth2 PKCE flow"
+
+    ProjectRef:
+      description: A reference to the project a run belongs to.
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: string
+          description: The project's slug.
+          example: fabro
+        name:
+          type: string
+          example: Fabro
 
     RepositoryRef:
       description: Durable repository metadata for a run.
@@ -16598,6 +16737,7 @@ components:
         - pending
         - running
         - retrying
+        - awaiting_input
         - succeeded
         - partially_succeeded
         - failed
@@ -16909,7 +17049,7 @@ components:
           example: false
         degraded_reason:
           type: string
-          description: Why the response degraded. Absent when `degraded` is `false` or omitted.
+          description: Why the response degraded. Absent when `degraded` is `false` or omitted. `sandbox_gone` covers a sandbox that is stopped, which a read does not start.
           enum:
             - sandbox_unreachable
             - sandbox_gone
@@ -17017,8 +17157,13 @@ components:
       properties:
         source:
           type: string
+          description: >-
+            Where the commits were read from. `sandbox` is the run branch in the live sandbox. `checkpoints` is the
+            run's recorded checkpoints, used when the sandbox is stopped or gone: commits an agent made itself are
+            not listed, and each commit's parent is the checkpoint before it.
           enum:
             - sandbox
+            - checkpoints
         base_sha:
           type: string
           pattern: "^[0-9a-f]{7,40}$"

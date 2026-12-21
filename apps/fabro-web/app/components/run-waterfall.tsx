@@ -42,6 +42,8 @@ function stageBarClass(status: StageState): string {
     case StageState.RUNNING:
     case StageState.RETRYING:
       return "bg-teal-500 animate-pulse";
+    case StageState.AWAITING_INPUT:
+      return "bg-amber";
     case StageState.SUCCEEDED:
       return "bg-mint";
     case StageState.PARTIALLY_SUCCEEDED:

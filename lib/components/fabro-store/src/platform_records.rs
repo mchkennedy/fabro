@@ -429,23 +429,27 @@ pub struct GitIdentityRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckpointRecord {
-    pub execution:      u64,
-    pub firing:         u64,
+    pub execution:               u64,
+    pub firing:                  u64,
     /// The attempt whose files the commit holds; absent on a record written
     /// before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt:        Option<u32>,
+    pub attempt:                 Option<u32>,
     /// The Petri workspace id the commit was made in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace:      Option<String>,
+    pub workspace:               Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_commit_sha: Option<String>,
+    pub git_commit_sha:          Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diff_summary:   Option<DiffSummary>,
+    pub diff_summary:            Option<DiffSummary>,
+    /// The workspace's whole change at this checkpoint, measured against the
+    /// run's base commit; absent on a record written before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub patch_blob:     Option<BlobHash>,
+    pub cumulative_diff_summary: Option<DiffSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operation:      Option<OperationKey>,
+    pub patch_blob:              Option<BlobHash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation:               Option<OperationKey>,
 }
 
 /// One file collected from a stage's workspace after its attempt finished.
@@ -873,18 +877,18 @@ mod tests {
                 },
             }),
             PlatformRecordKind::Checkpoint => PlatformRecord::Checkpoint(CheckpointRecord {
-                execution:      0,
-                firing:         3,
-                attempt:        Some(1),
-                workspace:      Some("invocation-0-scope-0".to_string()),
-                git_commit_sha: Some("def".to_string()),
-                diff_summary:   Some(DiffSummary {
+                execution:               0,
+                firing:                  3,
+                attempt:                 Some(1),
+                workspace:               Some("invocation-0-scope-0".to_string()),
+                git_commit_sha:          Some("def".to_string()),
+                diff_summary:            Some(DiffSummary {
                     files_changed: 1,
                     additions:     2,
                     deletions:     0,
                 }),
-                patch_blob:     None,
-                operation:      Some(OperationKey {
+                patch_blob:              None,
+                operation:               Some(OperationKey {
                     execution: 0,
                     decision:  DecisionRef::Route {
                         firing:  3,
@@ -892,6 +896,7 @@ mod tests {
                     },
                     effect:    "commit".to_string(),
                 }),
+                cumulative_diff_summary: None,
             }),
             PlatformRecordKind::ArtifactCollected => {
                 PlatformRecord::ArtifactCollected(ArtifactCollectedRecord {

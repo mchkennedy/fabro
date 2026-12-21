@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { DiffSummary } from './diff-summary';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { RunCheckpoint } from './run-checkpoint';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -27,4 +30,8 @@ export interface CheckpointRecord {
     'seq': number;
     'checkpoint': RunCheckpoint;
     'diff': RunDiff;
+    /**
+     * The workspace\'s whole change at this checkpoint, measured against the run\'s base commit. Absent on checkpoints recorded before the field existed.
+     */
+    'cumulative_diff_summary'?: DiffSummary;
 }

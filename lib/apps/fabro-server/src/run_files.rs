@@ -35,7 +35,7 @@ use fabro_api::types::{
     RunFilesMetaToSha,
 };
 use fabro_redact::SecretRedactor;
-use fabro_types::RunId;
+use fabro_types::{CheckpointRecord, GitIdentity, RunId, blob_ref};
 use fabro_util::shell;
 use fabro_workflow::sandbox_git::{
     DiffError, DiffNumstat, RawDiffEntry, SubmoduleChange, SymlinkChange, list_changed_files_raw,
@@ -51,10 +51,11 @@ use serde::Deserialize;
 use tokio::sync::{Mutex, watch};
 
 use crate::error::ApiError;
+use crate::final_patch;
 use crate::principal_middleware::RequiredUser;
 use crate::run_files_security::{RunFilesMetrics, is_sensitive};
+use crate::server::sandbox_idle::IDLE_STOP_AFTER;
 use crate::server::{AppState, parse_run_id_path};
-use crate::{final_patch, sandbox_access};
 
 /// Per-file cap: 256 KiB OR 20k lines (whichever comes first).
 pub(crate) const PER_FILE_BYTES_CAP: u64 = 256 * 1024;
@@ -66,8 +67,8 @@ pub(crate) const FILE_COUNT_CAP: usize = 200;
 /// Sandbox git timeout. Matches Unit 3 helpers (10 s).
 const SANDBOX_GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A run's sandbox as the Run Files endpoints read it: the driver handle,
-/// brought to `Running`, and the directory the run's repository is checked
+/// A run's sandbox as the Run Files endpoints read it: the driver handle of a
+/// running sandbox, and the directory the run's repository is checked
 /// out in.
 struct SandboxCheckout {
     handle:            Arc<dyn Sandbox>,
@@ -246,9 +247,11 @@ where
 /// 1. Parse + authenticate. Validate scope/range query combinations.
 /// 2. Load the run projection. 404 covers both missing run and missing access —
 ///    IDOR-safe.
-/// 3. Reconnect and start the sandbox, then build a structured diff.
-/// 4. On garbage-collected base commits for aggregate scopes, fall through to a
-///    degraded response built from the terminal conclusion diff.
+/// 3. Attach to the sandbox and build a structured diff, when it is running. A
+///    stopped sandbox is not started for this.
+/// 4. On a sandbox that is stopped or gone, and on garbage-collected base
+///    commits for aggregate scopes, fall through to a degraded response built
+///    from the patches the run stored.
 ///
 /// Success metrics emit a single `tracing::info!` with an allowlisted field
 /// set enforced by [`RunFilesMetrics::emit`]. Logs exclude paths, contents,
@@ -350,7 +353,15 @@ async fn materialize_sandbox_range_path(
 ) -> ListRunFilesResult {
     let start = Instant::now();
     let projection = load_projection(state, run_id).await?;
-    let sandbox = reconnect_run_sandbox(state, run_id, &projection).await?;
+    let sandbox = match read_run_sandbox(state, &projection).await {
+        Ok(sandbox) => sandbox,
+        Err(err) if sandbox_read_error_should_fallback(&err) => {
+            return load_stored_range(state, &projection, from_sha, to_sha, start)
+                .await?
+                .ok_or(err);
+        }
+        Err(err) => return Err(err),
+    };
     let (resolved_to_sha, to_sha_committed_at) = resolve_ref_sha_and_time(&sandbox, to_sha).await?;
     materialize_committed_range_sandbox_path(
         &sandbox,
@@ -376,24 +387,227 @@ async fn materialize_run_commits(
         .as_ref()
         .and_then(|s| s.base_sha.clone())
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Run has no base SHA."))?;
-    let sandbox = reconnect_run_sandbox(state, run_id, &projection).await?;
+    let sandbox = match read_run_sandbox(state, &projection).await {
+        Ok(sandbox) => sandbox,
+        Err(err) if sandbox_read_error_should_fallback(&err) => {
+            return checkpoint_commits(&projection, &base_sha, limit);
+        }
+        Err(err) => return Err(err),
+    };
     let (head_sha, _) = resolve_ref_sha_and_time(&sandbox, "HEAD").await?;
-    let mut commits = git_log_commits(&sandbox, &base_sha, &head_sha, limit + 1).await?;
-    let truncated = commits.len() > usize::try_from(limit).unwrap_or(usize::MAX);
-    commits.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-    let total_returned = u64::try_from(commits.len()).unwrap_or(u64::MAX);
+    let commits = git_log_commits(&sandbox, &base_sha, &head_sha, limit + 1).await?;
+    commit_list(
+        RunCommitsMetaSource::Sandbox,
+        commits,
+        &base_sha,
+        &head_sha,
+        limit,
+    )
+}
 
+/// One page of commits from more than `limit` of them, when there are.
+fn commit_list(
+    source: RunCommitsMetaSource,
+    mut commits: Vec<RunCommit>,
+    base_sha: &str,
+    head_sha: &str,
+    limit: u64,
+) -> std::result::Result<PaginatedRunCommitList, ApiError> {
+    let max = usize::try_from(limit).unwrap_or(usize::MAX);
+    let truncated = commits.len() > max;
+    commits.truncate(max);
     Ok(PaginatedRunCommitList {
-        data: commits,
         meta: RunCommitsMeta {
-            source: RunCommitsMetaSource::Sandbox,
-            base_sha: sha_newtype::<RunCommitsMetaBaseSha>(&base_sha)?,
-            head_sha: sha_newtype::<RunCommitsMetaHeadSha>(&head_sha)?,
+            source,
+            base_sha: sha_newtype::<RunCommitsMetaBaseSha>(base_sha)?,
+            head_sha: sha_newtype::<RunCommitsMetaHeadSha>(head_sha)?,
             limit: NonZeroU64::new(limit).expect("commit limit is non-zero"),
-            total_returned,
+            total_returned: u64::try_from(commits.len()).unwrap_or(u64::MAX),
             truncated,
         },
+        data: commits,
     })
+}
+
+/// A checkpoint on the run branch, with the commit before it there.
+struct BranchCheckpoint<'a> {
+    sha:    &'a str,
+    parent: &'a str,
+    record: &'a CheckpointRecord,
+}
+
+/// The run branch as its checkpoint records give it, oldest first. A nested
+/// invocation's checkpoints are in workspaces of their own and not on the
+/// branch: only the branch's are measured against the run's base. A run
+/// recorded before that measure existed has every checkpoint counted.
+fn branch_checkpoints<'a>(
+    projection: &'a fabro_store::RunProjection,
+    base_sha: &'a str,
+) -> Vec<BranchCheckpoint<'a>> {
+    let measured = projection
+        .checkpoints
+        .iter()
+        .any(|record| record.cumulative_diff_summary.is_some());
+    let mut parent = base_sha;
+    let mut checkpoints = Vec::new();
+    for record in &projection.checkpoints {
+        let Some(sha) = record.checkpoint.git_commit_sha.as_deref() else {
+            continue;
+        };
+        // A commit recorded again (a resumed run) is one commit.
+        if sha == parent || (measured && record.cumulative_diff_summary.is_none()) {
+            continue;
+        }
+        checkpoints.push(BranchCheckpoint {
+            sha,
+            parent,
+            record,
+        });
+        parent = sha;
+    }
+    checkpoints
+}
+
+/// The run branch's commits without its sandbox, from the checkpoints the run
+/// recorded.
+fn checkpoint_commits(
+    projection: &fabro_store::RunProjection,
+    base_sha: &str,
+    limit: u64,
+) -> std::result::Result<PaginatedRunCommitList, ApiError> {
+    let checkpoints = branch_checkpoints(projection, base_sha);
+    let head_sha = checkpoints
+        .last()
+        .map_or(base_sha, |checkpoint| checkpoint.sha);
+    let (name, email) = projection.git_identity.as_ref().map_or(
+        (GitIdentity::DEFAULT_NAME, GitIdentity::DEFAULT_EMAIL),
+        |identity| (identity.name.as_str(), identity.email.as_str()),
+    );
+    let commits = checkpoints
+        .iter()
+        .map(|checkpoint| {
+            // The subject a checkpoint commit has, less the stage's outcome,
+            // which its record does not keep.
+            let subject = format!(
+                "fabro({}): {} (checkpoint)",
+                projection.spec.run_id, checkpoint.record.checkpoint.current_node
+            );
+            let person = RunCommitPerson {
+                name:  name.to_string(),
+                email: email.to_string(),
+                date:  Some(checkpoint.record.checkpoint.timestamp),
+            };
+            Ok(RunCommit {
+                sha:       sha_newtype::<RunCommitSha>(checkpoint.sha)?,
+                short_sha: short_sha_newtype::<RunCommitShortSha>(checkpoint.sha)?,
+                parents:   vec![RunCommitParent {
+                    sha:       sha_newtype::<RunCommitParentSha>(checkpoint.parent)?,
+                    short_sha: short_sha_newtype::<RunCommitParentShortSha>(checkpoint.parent)?,
+                }],
+                author:    person.clone(),
+                committer: person,
+                subject:   subject.clone(),
+                body:      None,
+                message:   subject,
+                trailers:  HashMap::new(),
+                tree_sha:  None,
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, ApiError>>()?;
+    commit_list(
+        RunCommitsMetaSource::Checkpoints,
+        commits,
+        base_sha,
+        head_sha,
+        limit,
+    )
+}
+
+/// The diff between two commits without the sandbox: what one checkpoint
+/// changed, or the whole run. `None` for any other range, which only Git can
+/// answer.
+async fn load_stored_range(
+    state: &AppState,
+    projection: &fabro_store::RunProjection,
+    from_sha: &str,
+    to_sha: &str,
+    start: Instant,
+) -> std::result::Result<Option<PaginatedRunFileList>, ApiError> {
+    let run_id = &projection.spec.run_id;
+    let Some(base_sha) = projection.start.as_ref().and_then(|s| s.base_sha.clone()) else {
+        return Ok(None);
+    };
+    // Either side may be abbreviated.
+    let same = |left: &str, right: &str| left.starts_with(right) || right.starts_with(left);
+    let checkpoints = branch_checkpoints(projection, &base_sha);
+    let Some(to) = checkpoints
+        .iter()
+        .find(|checkpoint| same(checkpoint.sha, to_sha))
+    else {
+        return Ok(None);
+    };
+    let patch = if same(to.parent, from_sha) {
+        match to.record.diff.patch.as_deref() {
+            Some(patch) => load_checkpoint_patch(state, run_id, patch).await?,
+            None => String::new(),
+        }
+    } else if same(&base_sha, from_sha) && checkpoints.last().is_some_and(|last| last.sha == to.sha)
+    {
+        match final_patch::load(state, projection).await? {
+            Some(patch) => patch.into_owned(),
+            None => return Ok(None),
+        }
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(build_patch_backed_response(
+        &patch_entries(&patch),
+        PatchBackedResponseMeta {
+            source:              RunFilesMetaSource::FinalPatch,
+            scope:               RunFilesMetaScope::Range,
+            degraded:            true,
+            degraded_reason:     Some(RunFilesMetaDegradedReason::SandboxGone),
+            to_sha:              Some(to_sha_wrapper(to.sha)),
+            to_sha_committed_at: Some(to.record.checkpoint.timestamp),
+        },
+        run_id,
+        start,
+    )))
+}
+
+/// A checkpoint's patch as text: a blob reference is read, not parsed as a
+/// patch.
+async fn load_checkpoint_patch(
+    state: &AppState,
+    run_id: &RunId,
+    patch: &str,
+) -> std::result::Result<String, ApiError> {
+    let Some(hash) = blob_ref::parse_blob_ref(patch.trim()) else {
+        return Ok(patch.to_string());
+    };
+    let unreadable = |error: &str| {
+        tracing::error!(%run_id, %error, "Failed to read a checkpoint patch blob");
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "A saved checkpoint patch could not be read.",
+        )
+    };
+    let bytes = state
+        .store_ref()
+        .blobs()
+        .read(&hash)
+        .await
+        .map_err(|error| unreadable(&error.to_string()))?
+        .ok_or_else(|| unreadable("the blob is missing"))?;
+    String::from_utf8(bytes.into()).map_err(|error| unreadable(&error.to_string()))
+}
+
+/// A patch as one entry per changed file.
+fn patch_entries(patch: &str) -> Vec<String> {
+    split_patch_sections(patch)
+        .into_iter()
+        .map(|section| section.text.to_string())
+        .collect()
 }
 
 async fn git_log_commits(
@@ -515,8 +729,9 @@ where
 }
 
 /// Materialize the response for `GET /runs/{id}/files`. Prefers the live
-/// sandbox path; falls through to a `final_patch`-based degraded response
-/// when the base objects are gone; falls through to an empty envelope when
+/// sandbox path when the sandbox is running; falls through to a degraded
+/// response from the patches the run stored when it is stopped or gone, or
+/// the base objects are; falls through to an empty envelope when
 /// neither is available.
 async fn materialize_sandbox_path(
     state: &Arc<AppState>,
@@ -535,7 +750,7 @@ async fn materialize_sandbox_path(
         ));
     };
 
-    let sandbox = match reconnect_run_sandbox(state, run_id, &projection).await {
+    let sandbox = match read_run_sandbox(state, &projection).await {
         Ok(sandbox) => sandbox,
         Err(err) if sandbox_read_error_should_fallback(&err) => {
             return load_fallback_response(
@@ -782,13 +997,8 @@ async fn materialize_working_tree_sandbox_path(
         .await
         .map_err(|error| sandbox_git_error("git diff --patch", &error))?;
 
-    let entries: Vec<String> = split_patch_sections(&patch)
-        .into_iter()
-        .map(|section| section.text.to_string())
-        .collect();
-
     Ok(build_patch_backed_response(
-        &entries,
+        &patch_entries(&patch),
         PatchBackedResponseMeta {
             source: RunFilesMetaSource::Sandbox,
             scope,
@@ -818,6 +1028,8 @@ fn sandbox_git_error(op: &str, error: &sandbox_driver::Error) -> ApiError {
 
 /// The degraded response from the run's final patch, resolved through
 /// [`final_patch::load`] so a blob reference is read, not parsed as a patch.
+/// A run without one (still active, or ended by a dead worker) is answered
+/// from its checkpoints.
 async fn load_fallback_response(
     state: &AppState,
     projection: &fabro_store::RunProjection,
@@ -826,14 +1038,64 @@ async fn load_fallback_response(
     start: Instant,
 ) -> ListRunFilesResult {
     let Some(patch) = final_patch::load(state, projection).await? else {
+        return load_checkpoint_fallback(state, projection, reason, run_id, start).await;
+    };
+    Ok(build_fallback_response(
+        projection, &patch, reason, run_id, start,
+    ))
+}
+
+/// The degraded response from what each checkpoint on the run branch changed,
+/// in order. A file several stages changed appears once for each; the totals
+/// are the last checkpoint's own measure of the whole change.
+async fn load_checkpoint_fallback(
+    state: &AppState,
+    projection: &fabro_store::RunProjection,
+    reason: RunFilesMetaDegradedReason,
+    run_id: &RunId,
+    start: Instant,
+) -> ListRunFilesResult {
+    let base_sha = projection
+        .start
+        .as_ref()
+        .and_then(|s| s.base_sha.as_deref())
+        .unwrap_or_default();
+    let checkpoints = branch_checkpoints(projection, base_sha);
+    let mut entries = Vec::new();
+    for checkpoint in &checkpoints {
+        if let Some(patch) = checkpoint.record.diff.patch.as_deref() {
+            entries.extend(patch_entries(
+                &load_checkpoint_patch(state, run_id, patch).await?,
+            ));
+        }
+    }
+    let Some(last) = checkpoints.last().filter(|_| !entries.is_empty()) else {
         return Ok(empty_envelope(
             RunFilesMetaSource::FinalPatch,
             RunFilesMetaScope::Committed,
         ));
     };
-    Ok(build_fallback_response(
-        projection, &patch, reason, run_id, start,
-    ))
+    let mut response = build_patch_backed_response(
+        &entries,
+        PatchBackedResponseMeta {
+            source:              RunFilesMetaSource::FinalPatch,
+            scope:               RunFilesMetaScope::Committed,
+            degraded:            true,
+            degraded_reason:     Some(reason),
+            to_sha:              Some(to_sha_wrapper(last.sha)),
+            to_sha_committed_at: Some(last.record.checkpoint.timestamp),
+        },
+        run_id,
+        start,
+    );
+    if let Some(whole) = last.record.cumulative_diff_summary {
+        response.meta.total_changed = whole.files_changed;
+        response.meta.stats = DiffStats {
+            additions: whole.additions,
+            deletions: whole.deletions,
+        };
+    }
+    Ok(response)
 }
 
 /// Build the degraded response from resolved patch text. Full file contents
@@ -845,11 +1107,6 @@ fn build_fallback_response(
     run_id: &RunId,
     start: Instant,
 ) -> PaginatedRunFileList {
-    let entries: Vec<String> = split_patch_sections(patch)
-        .into_iter()
-        .map(|section| section.text.to_string())
-        .collect();
-
     let to_sha = projection
         .conclusion
         .as_ref()
@@ -862,7 +1119,7 @@ fn build_fallback_response(
     let to_sha_committed_at = projection.conclusion.as_ref().map(|c| c.timestamp);
 
     build_patch_backed_response(
-        &entries,
+        &patch_entries(patch),
         PatchBackedResponseMeta {
             source: RunFilesMetaSource::FinalPatch,
             scope: RunFilesMetaScope::Committed,
@@ -1236,12 +1493,11 @@ async fn load_projection(
     state.load_run_projection(run_id).await
 }
 
-/// The run's sandbox from its record, attached and running. A sandbox the
-/// provider no longer has is a 409, which the caller degrades to the stored
-/// patch.
-async fn reconnect_run_sandbox(
+/// The run's sandbox from its record, attached. One that is not running, or
+/// that the provider no longer has, is a 409, which the caller degrades to
+/// the stored patches: reading a run's files never starts its sandbox.
+async fn read_run_sandbox(
     state: &Arc<AppState>,
-    run_id: &RunId,
     projection: &fabro_store::RunProjection,
 ) -> std::result::Result<SandboxCheckout, ApiError> {
     let record = projection
@@ -1249,13 +1505,9 @@ async fn reconnect_run_sandbox(
         .as_ref()
         .and_then(fabro_types::RunSandbox::instance)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Run sandbox was not created."))?;
-    let access = state
-        .provider_access()
-        .await
-        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    let handle = sandbox_access::attach_running_run_sandbox(&access, record, *run_id)
-        .await
-        .map_err(|err| ApiError::new(StatusCode::CONFLICT, format!("{err:#}")))?;
+    let handle = state
+        .read_run_sandbox(projection, record, IDLE_STOP_AFTER)
+        .await?;
     Ok(SandboxCheckout::new(
         handle,
         record.runtime.working_directory.clone(),

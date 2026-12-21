@@ -762,9 +762,9 @@ where
             "Reconciled stale in-flight runs on startup"
         );
     }
-    state
-        .petri_projector
-        .startup_pass()
+    // Boxed: the pass's future is large enough to trip clippy's
+    // `large_futures` on the startup stack.
+    Box::pin(state.petri_projector.startup_pass())
         .await
         .context("catching Petri projections up at startup")?;
     spawn_scheduler(Arc::clone(&state));

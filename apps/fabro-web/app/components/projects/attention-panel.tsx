@@ -9,10 +9,18 @@ import { Panel } from "../settings-panel";
 
 const REFRESH_MS = 10_000;
 
-const KIND_LABELS: Record<AttentionKind, string> = {
+export const ATTENTION_KIND_LABELS: Record<AttentionKind, string> = {
   question: "Question",
   approval: "Approval",
   failed: "Failed",
+};
+
+/** Questions and approvals read as blocked runs do (amber); failures as
+ * failures (coral). */
+export const ATTENTION_KIND_CLASSES: Record<AttentionKind, string> = {
+  question: "text-amber",
+  approval: "text-amber",
+  failed: "text-coral",
 };
 
 /** Runs on the project waiting on a person: questions, approvals, failures. */
@@ -59,18 +67,14 @@ export function AttentionPanel({ projectId }: { projectId: string }) {
   );
 }
 
-function AttentionRow({ item, now }: { item: AttentionItem; now: number }) {
+export function AttentionRow({ item, now }: { item: AttentionItem; now: number }) {
   return (
     <Link
       to={`/runs/${encodeURIComponent(item.run_id)}`}
       className="flex items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-overlay"
     >
-      <span
-        className={`w-20 shrink-0 text-xs font-medium ${
-          item.kind === "failed" ? "text-coral" : "text-mint"
-        }`}
-      >
-        {KIND_LABELS[item.kind]}
+      <span className={`w-20 shrink-0 text-xs font-medium ${ATTENTION_KIND_CLASSES[item.kind]}`}>
+        {ATTENTION_KIND_LABELS[item.kind]}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-fg-2">{item.title}</span>

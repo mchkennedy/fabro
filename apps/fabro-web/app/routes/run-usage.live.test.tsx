@@ -78,7 +78,7 @@ for (const mode of ["coordinated", "fallback"] as const) {
         source.onmessage!({ data: JSON.stringify(makePebbleItem(
           1, "2026-10-08T16:57:43Z", { name: "agent" }, "AssistantMessage", {},
         )) });
-        jest.advanceTimersByTime(300);
+        jest.advanceTimersByTime(2_000);
       });
       expect(retrieve).toHaveBeenCalledTimes(fetchesBeforeProgress + 1);
       // Stage row, page total, model row and model total all use the new snapshot.

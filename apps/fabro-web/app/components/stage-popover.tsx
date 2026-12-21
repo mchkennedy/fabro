@@ -1,5 +1,6 @@
 import { Link } from "react-router";
-import type { StageState } from "@qltysh/fabro-api-client";
+import { ChatBubbleLeftEllipsisIcon } from "@heroicons/react/20/solid";
+import { StageState } from "@qltysh/fabro-api-client";
 
 import { stagePath } from "../lib/stage-routes";
 import { formatTokenCount } from "../lib/format";
@@ -15,8 +16,12 @@ import { PopoverHeader, PopoverRow, PopoverRows } from "./ui";
 function StatusPill({ status }: { status: StageState }) {
   return (
     <span
-      className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${stageStatusTone(status)}`}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${stageStatusTone(status)}`}
     >
+      {/* Static amber: only the dock's dot animates for awaiting input. */}
+      {status === StageState.AWAITING_INPUT && (
+        <ChatBubbleLeftEllipsisIcon className="size-3" aria-hidden="true" />
+      )}
       {stageStatusLabel(status)}
     </span>
   );
@@ -57,6 +62,7 @@ function TokensRow({ usage }: { usage: Stage["usage"] }) {
 function StatusTail({ stage }: { stage: Stage }) {
   switch (stage.status) {
     case "running":
+    case "awaiting_input":
     case "failed":
       return <ModelRow providerUsed={stage.providerUsed} />;
     case "succeeded":

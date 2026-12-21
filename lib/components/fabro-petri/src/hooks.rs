@@ -963,14 +963,15 @@ impl FabroHooks {
                 .append(
                     &self.run_id,
                     &PlatformRecord::Checkpoint(CheckpointRecord {
-                        execution:      key.execution,
-                        firing:         key.firing,
-                        attempt:        Some(key.attempt),
-                        workspace:      None,
-                        git_commit_sha: None,
-                        diff_summary:   None,
-                        patch_blob:     None,
-                        operation:      Some(key.operation()),
+                        execution:               key.execution,
+                        firing:                  key.firing,
+                        attempt:                 Some(key.attempt),
+                        workspace:               None,
+                        git_commit_sha:          None,
+                        diff_summary:            None,
+                        patch_blob:              None,
+                        operation:               Some(key.operation()),
+                        cumulative_diff_summary: None,
                     }),
                     Some(StagePosition {
                         execution: key.execution,
@@ -1024,6 +1025,21 @@ impl FabroHooks {
                 (None, None)
             }
         };
+        let cumulative_diff_summary = match self.cumulative_diff(&site, &workspace, &sha).await {
+            Ok(summary) => summary,
+            Err(error) => {
+                // Like the stage's diff, a view: the run summary falls back
+                // to the per-stage diffs without it.
+                warn!(
+                    run_id = %self.run_id,
+                    workspace,
+                    sha,
+                    error = %error.render(),
+                    "the checkpoint's cumulative diff was not computed"
+                );
+                None
+            }
+        };
         let record = PlatformRecord::Checkpoint(CheckpointRecord {
             execution: key.execution,
             firing: key.firing,
@@ -1033,6 +1049,7 @@ impl FabroHooks {
             diff_summary,
             patch_blob,
             operation: Some(key.operation()),
+            cumulative_diff_summary,
         });
         self.records
             .append(
@@ -1081,6 +1098,50 @@ impl FabroHooks {
             .map_err(failed)?;
         let patch_blob = self.patch_blob(&diff).await?;
         Ok((Some(diff.summary), patch_blob))
+    }
+
+    /// The workspace's whole change at a checkpoint: the commit against the
+    /// base the run branch started from, as the run's diff measures it at
+    /// the end, so a stage that changed nothing still shows the run's
+    /// change so far. Only the summary is kept; the patch is the run diff's.
+    /// `None` before the branch is recorded, and for a workspace other than
+    /// the branch's (a nested invocation's), whose commits are not on it.
+    async fn cumulative_diff(
+        &self,
+        site: &Site,
+        workspace: &str,
+        sha: &str,
+    ) -> Result<Option<DiffSummary>, HookError> {
+        let Some(branch) = self.known_branch().await? else {
+            return Ok(None);
+        };
+        let Some(base_sha) = branch.base_sha.as_deref() else {
+            return Ok(None);
+        };
+        if branch
+            .workspace
+            .as_deref()
+            .is_some_and(|branched| branched != workspace)
+        {
+            return Ok(None);
+        }
+        let diff = self
+            .workspaces
+            .diff(site, Some(base_sha), sha)
+            .await
+            .map_err(|source| HookError::Diff {
+                what: "cumulative diff",
+                source,
+            })?;
+        Ok(Some(diff.summary))
+    }
+
+    /// The run branch this process recorded, else the one the store holds.
+    async fn known_branch(&self) -> Result<Option<RunBranchRecord>, HookError> {
+        match self.checkpoints.branch.get() {
+            Some(branch) => Ok(Some(branch.clone())),
+            None => self.stored_branch().await,
+        }
     }
 
     /// The patch of a diff in the blob table, when the diff is not empty
@@ -1395,11 +1456,7 @@ impl FabroHooks {
     /// never checkpointed.
     async fn record_run_diff(&self) -> Result<Option<Publication>, HookError> {
         self.recorded_checkpoints().await?;
-        let branch = match self.checkpoints.branch.get() {
-            Some(branch) => Some(branch.clone()),
-            None => self.stored_branch().await?,
-        };
-        let Some(branch) = branch else {
+        let Some(branch) = self.known_branch().await? else {
             debug!(run_id = %self.run_id, "no run branch is recorded; no run diff");
             return Ok(None);
         };
@@ -2051,7 +2108,8 @@ mod tests {
         assert_eq!(records.records(&run).len(), 2);
 
         // A fork has its own run ID and no inherited capture records. The same
-        // payload must be captured under that run, without a cross-run reference.
+        // payload must be captured under that run, without a cross-run
+        // reference.
         let fork = RunId::new();
         let fork_hooks = artifact_hooks(
             root.path(),

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, setSystemTime, test } from "bun:test";
 import { createElement } from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import {
@@ -12,6 +12,7 @@ import {
   QuestionType,
 } from "@qltysh/fabro-api-client";
 
+import { SteerBar } from "../components/steer-bar";
 import { ToastProvider } from "../components/toast";
 import { DemoModeProvider } from "../lib/demo-mode";
 import { TEST_PRINCIPAL, makeUsage } from "../lib/test-fixtures";
@@ -88,6 +89,8 @@ mock.module("../lib/queries", () => ({
     mutate:       mock(() => Promise.resolve(null)),
   }),
   useProviders: () => ({ data: null }),
+  useRunStages: () => ({ data: undefined }),
+  useRunStream: () => ({ data: undefined }),
 }));
 
 mock.module("../lib/run-events", () => ({
@@ -241,6 +244,7 @@ function makeRunSummary({
   askFabro = null as any,
   automation = null as any,
   pendingControl = null as any,
+  startedAt = null as string | null,
 }: {
   status?: string;
   diffSummary?: any;
@@ -249,6 +253,7 @@ function makeRunSummary({
   askFabro?: any;
   automation?: any;
   pendingControl?: any;
+  startedAt?: string | null;
 } = {}) {
   const apiStatus =
     status === "succeeded"
@@ -285,7 +290,7 @@ function makeRunSummary({
     source_directory: null,
     timestamps:       {
       created_at:     "2026-04-20T12:00:00Z",
-      started_at:     null,
+      started_at:     startedAt,
       last_event_at:  null,
       completed_at:   null,
     },
@@ -330,6 +335,7 @@ async function renderRunDetailHarness({
   askFabro = null,
   automation = null,
   pendingControl = null,
+  startedAt = null,
 }: {
   initialEntry: string;
   status?: string;
@@ -340,6 +346,7 @@ async function renderRunDetailHarness({
   askFabro?: any;
   automation?: any;
   pendingControl?: any;
+  startedAt?: string | null;
 }) {
   currentRunSummary = makeRunSummary({
     status,
@@ -349,6 +356,7 @@ async function renderRunDetailHarness({
     askFabro,
     automation,
     pendingControl,
+    startedAt,
   });
   currentQuestions = questions;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -952,6 +960,74 @@ describe("RunDetail and run actions", () => {
     expect(statuses.map(textFromTestNode)).toContain(
       "Interrupted — waiting for steering",
     );
+  });
+
+  const steerButtons = (renderer: TestRenderer.ReactTestRenderer) =>
+    renderer.root.findAll(
+      (node) =>
+        node.type === "textarea" ||
+        (node.type === "button" && /^(Steer|Interrupt)$/.test(node.props["aria-label"] ?? "")),
+    );
+
+  test("shows the steer bar while the run is running", async () => {
+    const renderer = await renderRunDetail({ initialEntry: "/runs/run_1", status: "running" });
+    expect(renderer.root.findAllByType(SteerBar)).toHaveLength(1);
+    expect(steerButtons(renderer).length).toBeGreaterThan(0);
+  });
+
+  for (const status of [
+    "submitted", "pending", "runnable", "starting", "blocked", "paused",
+    "succeeded", "failed", "dead", "archived",
+  ]) {
+    test(`hides the steer bar on a ${status} run, even with an interrupted stage`, async () => {
+      currentRunState = {
+        stages: { "code@1": { state: "running", agent: { activity: "waiting_for_steer" } } },
+      };
+      const renderer = await renderRunDetail({ initialEntry: "/runs/run_1", status });
+      expect(renderer.root.findAllByType(SteerBar)).toHaveLength(0);
+      expect(steerButtons(renderer)).toHaveLength(0);
+    });
+  }
+
+  test("a stage awaiting input does not read as waiting for steering", async () => {
+    currentRunState = {
+      stages: { "ask@1": { state: "awaiting_input", agent: { activity: "waiting_for_steer" } } },
+    };
+    const renderer = await renderRunDetail({ initialEntry: "/runs/run_1", status: "running" });
+    expect(renderer.root.findByType(SteerBar).props.waitingForSteer).toBe(false);
+  });
+
+  test("ticks the header clock every second while the run is live", async () => {
+    const intervals: unknown[] = [];
+    const realSetInterval = globalThis.setInterval;
+    let tick: (() => void) | undefined;
+    globalThis.setInterval = ((callback: () => void, ms: number) => {
+      intervals.push(ms);
+      if (ms === 1_000) tick = callback;
+      return realSetInterval(() => undefined, 1 << 30);
+    }) as unknown as typeof setInterval;
+    const start = Date.parse("2026-04-20T12:00:00Z");
+    try {
+      setSystemTime(new Date(start + 65_000));
+      const renderer = await renderRunDetail({
+        initialEntry: "/runs/run_1",
+        status:       "running",
+        startedAt:    "2026-04-20T12:00:00Z",
+      });
+      expect(textFromNode(renderer.toJSON())).toContain("1m 5s");
+      expect(intervals.filter((ms) => ms === 1_000)).toHaveLength(1);
+
+      setSystemTime(new Date(start + 66_000));
+      await act(async () => tick!());
+      expect(textFromNode(renderer.toJSON())).toContain("1m 6s");
+
+      intervals.length = 0;
+      await renderRunDetail({ initialEntry: "/runs/run_1", status: "succeeded" });
+      expect(intervals).not.toContain(1_000);
+    } finally {
+      setSystemTime();
+      globalThis.setInterval = realSetInterval;
+    }
   });
 
   test("defers steer bar focus until after the Actions menu item click settles", async () => {

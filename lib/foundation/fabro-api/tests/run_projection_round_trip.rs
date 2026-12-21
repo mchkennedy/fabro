@@ -26,7 +26,12 @@ fn run_projection_round_trips_populated_projection() {
                 "current_node": "build",
                 "git_commit_sha": "abc123"
                 },
-                "diff": {}
+                "diff": {},
+                "cumulative_diff_summary": {
+                    "files_changed": 4,
+                    "additions": 20,
+                    "deletions": 3
+                }
             }
         ],
         "conclusion": null,

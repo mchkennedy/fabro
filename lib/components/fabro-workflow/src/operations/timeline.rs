@@ -220,6 +220,7 @@ mod tests {
                     decision: DecisionRef::AttemptStart { firing, attempt: 1 },
                     effect: "checkpoint".to_string(),
                 }),
+                cumulative_diff_summary: None,
             }),
             position: None,
         }

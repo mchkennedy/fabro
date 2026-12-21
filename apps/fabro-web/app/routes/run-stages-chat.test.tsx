@@ -152,3 +152,99 @@ describe("StageChatView", () => {
     expect(html).toContain("1 tool call in progress");
   });
 });
+
+describe("StageChatView on a live ACP stage", () => {
+  const prompt = { kind: "system" as const, ts: "2026-04-09T12:00:00Z", content: "Implement it" };
+  const message = {
+    kind: "assistant" as const,
+    ts: "2026-04-09T12:00:05Z",
+    content: "On it.",
+    inputTokens: 0,
+    outputTokens: 0,
+    toolCallCount: null,
+    reasoning: null,
+  };
+  const acpProvider = { mode: "acp", provider: "anthropic", model: "claude" } as Stage["providerUsed"];
+
+  test("a running stage with nothing recorded says it is connecting, never blank", () => {
+    const html = renderToStaticMarkup(
+      <StageChatView turns={[]} pendingTools={[]} stage={stage({ status: StageState.RUNNING, duration: "--" })} />,
+    );
+    expect(html).toContain("Connecting to agent…");
+    expect(html).not.toContain("No agent activity recorded");
+  });
+
+  test("an ACP stage says it is connecting to the ACP agent until the agent speaks", () => {
+    const html = renderToStaticMarkup(
+      <StageChatView
+        turns={[prompt]}
+        pendingTools={[]}
+        stage={stage({ status: StageState.RUNNING, providerUsed: acpProvider })}
+      />,
+    );
+    expect(html).toContain("Implement it");
+    expect(html).toContain("Connecting to ACP agent…");
+  });
+
+  test("once the agent has spoken, a live stage shows it is working", () => {
+    const html = renderToStaticMarkup(
+      <StageChatView turns={[prompt, message]} pendingTools={[]} stage={stage({ status: StageState.RUNNING })} />,
+    );
+    expect(html).toContain("On it.");
+    expect(html).toContain("Working…");
+  });
+
+  test("live tool lines replace the working indicator", () => {
+    const html = renderToStaticMarkup(
+      <StageChatView
+        turns={[prompt, message]}
+        pendingTools={[{ toolCallId: "t1", toolName: "Bash", input: '{"command":"cargo test"}' }]}
+        stage={stage({ status: StageState.RUNNING })}
+      />,
+    );
+    expect(html).toContain("cargo test");
+    expect(html).not.toContain("Working…");
+  });
+
+  test("a stage awaiting input is live but static", () => {
+    const html = renderToStaticMarkup(
+      <StageChatView
+        turns={[prompt, message]}
+        pendingTools={[{ toolCallId: "t1", toolName: "Bash", input: "{}" }]}
+        stage={stage({ status: StageState.AWAITING_INPUT })}
+      />,
+    );
+    // In flight: the tool line shows, and the final-answer footer does not.
+    expect(html).toContain("1 tool call in progress");
+    expect(html).not.toContain("1m 12s");
+
+    const idle = renderToStaticMarkup(
+      <StageChatView turns={[prompt, message]} pendingTools={[]} stage={stage({ status: StageState.AWAITING_INPUT })} />,
+    );
+    expect(idle).toContain("Awaiting input");
+    expect(idle).not.toContain("Working…");
+  });
+
+  test("a settled stage shows no live indicator", () => {
+    const html = renderToStaticMarkup(
+      <StageChatView turns={[prompt, message]} pendingTools={[]} stage={stage()} />,
+    );
+    expect(html).not.toContain("Working…");
+    expect(html).not.toContain("Connecting");
+  });
+
+  test("a thought renders as a collapsed Thinking block", () => {
+    const html = renderToStaticMarkup(
+      <StageChatView
+        turns={[prompt, { kind: "thought", ts: "2026-04-09T12:00:03Z", content: "Read the spec first." }, message]}
+        pendingTools={[]}
+        stage={stage()}
+      />,
+    );
+    expect(html).toContain("<details");
+    expect(html).not.toContain("<details open");
+    expect(html).toContain("Thinking");
+    expect(html).toContain("Read the spec first.");
+    expect(html.indexOf("Read the spec first.")).toBeLessThan(html.indexOf("On it."));
+  });
+});

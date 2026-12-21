@@ -20,6 +20,7 @@ import {
   ConfirmDialog,
 } from "../components/ui";
 import { mutateRunListCaches } from "../lib/board-cache";
+import { ApiError } from "../lib/api-client";
 import { useDemoMode } from "../lib/demo-mode";
 import { useTickingNow } from "../lib/time";
 import { useSWRConfig } from "swr";
@@ -35,7 +36,15 @@ import {
 } from "../lib/mutations";
 import { useRunEvents } from "../lib/run-events";
 import { useRunToasts } from "../hooks/use-run-toasts";
-import { useProviders, useRun, useRunQuestions, useRunState } from "../lib/queries";
+import {
+  useProviders,
+  useRun,
+  useRunQuestions,
+  useRunStages,
+  useRunState,
+  useRunStream,
+} from "../lib/queries";
+import { stageIdFromPathname } from "../lib/stage-routes";
 import { providerNamesById } from "../lib/model-offerings";
 import {
   canApprove,
@@ -49,12 +58,14 @@ import {
   focusSteerAfterMenuClose,
 } from "./run-detail/actions";
 import {
+  interviewDockSuppressed,
+  resolveDockIdentity,
   RunDetailAskFabroShell,
   RunDetailDockedControls,
 } from "./run-detail/docked-controls";
 import { buildRunFailureView } from "./run-detail/failure";
 import { RunFailureBanner } from "./run-detail/failure-banner";
-import { RunDetailHeader } from "./run-detail/header";
+import { RunDetailHeader, runClockIsLive } from "./run-detail/header";
 import {
   createLifecycleToastState,
   lifecycleActionVisibility,
@@ -71,6 +82,7 @@ import {
 export const handle = { hideHeader: true };
 
 const RUN_TIMING_REFRESH_INTERVAL_MS = 30_000;
+const LIVE_CLOCK_INTERVAL_MS = 1_000;
 
 type LifecycleTrigger = () => Promise<LifecycleMutationResult | undefined>;
 
@@ -104,9 +116,25 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   const run = summary ? buildRunDetailRun(summary) : null;
   const statusKind = runQuery.data?.lifecycle.status.kind;
   const isBlocked = statusKind === "blocked";
+  // Only a running run takes a steer or an interrupt.
+  const isRunning = statusKind === "running";
   const questionsQuery = useRunQuestions(params.id, isBlocked);
   const pendingQuestions = questionsQuery.data ?? [];
   const { pathname } = useLocation();
+  // A human gate open in the route answers its own questions in place; the
+  // stage list (shared with the stages route) says whether the open stage is
+  // one. Only read while the run is blocked on a stage route.
+  const openStageId = stageIdFromPathname(pathname) ?? null;
+  const stagesQuery = useRunStages(isBlocked && openStageId ? params.id : undefined);
+  const openStage = openStageId
+    ? stagesQuery.data?.data.find((stage) => stage.id === openStageId)
+    : undefined;
+  const dockSuppressed = interviewDockSuppressed(
+    isBlocked ? pendingQuestions : [],
+    openStage
+      ? { id: openStage.id, nodeId: openStage.node_id, handler: openStage.handler }
+      : null,
+  );
   const askFabro = summary?.ask_fabro ?? null;
   const matches = useMatches();
   const basePath = `/runs/${params.id}`;
@@ -132,21 +160,28 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   // The coding agent's fold says a round was interrupted and the prompt
   // waits for a steer; the stage's state says the stage is still running,
   // which rules out a stage that ended mid-interrupt and a run recorded
-  // before the fold saw its prompts end.
-  const waitingForSteer = Object.values(runStateQuery.data?.stages ?? {}).some(
-    (stage) =>
-      stage.state === "running" &&
-      stage.agent?.activity === AgentSessionActivity.WAITING_FOR_STEER,
-  );
+  // before the fold saw its prompts end. A stage `awaiting_input` waits for an
+  // answer, not a steer: the interview dock has it, and the run is blocked.
+  const waitingForSteer =
+    isRunning &&
+    Object.values(runStateQuery.data?.stages ?? {}).some(
+      (stage) =>
+        stage.state === "running" &&
+        stage.agent?.activity === AgentSessionActivity.WAITING_FOR_STEER,
+    );
   const tabs = buildRunDetailTabs({
     hasSandbox,
     filesCount,
     childrenCount,
   });
   const steerBarRef = useRef<SteerBarHandle | null>(null);
+  // One clock for the header: every second while the run's duration is live,
+  // else only as often as the "last event" age needs.
   const now = useTickingNow(
     summary != null && summary.timestamps.completed_at == null,
-    RUN_TIMING_REFRESH_INTERVAL_MS,
+    summary != null && runClockIsLive(summary)
+      ? LIVE_CLOCK_INTERVAL_MS
+      : RUN_TIMING_REFRESH_INTERVAL_MS,
   );
   const { fullHeight, hideSteerBar } = childRouteLayoutFlags(matches);
 
@@ -158,9 +193,13 @@ export default function RunDetail({ params }: { params: { id: string } }) {
     () => providerNamesById(providersQuery.data?.data ?? []),
     [providersQuery.data],
   );
+  // The stream only matters to a failed run's banner: it carries the human
+  // answer and route behind a rejection.
+  const streamQuery = useRunStream(statusKind === "failed" ? params.id : undefined);
   const failure = buildRunFailureView(runStateQuery.data, {
     providerNames,
     lifecycleError: runQuery.data?.lifecycle.error?.message,
+    stream: streamQuery.data,
   });
 
   const handleLifecycleMutationResult = useCallback(
@@ -235,7 +274,11 @@ export default function RunDetail({ params }: { params: { id: string } }) {
       }
     } catch (error) {
       previewWindow?.close();
-      throw error;
+      // A stopped sandbox is not started for a preview; the server says so.
+      push({
+        message: error instanceof ApiError ? error.message : "Could not open the preview.",
+        tone: "error",
+      });
     }
   };
   const handleConfirmDelete = async () => {
@@ -282,13 +325,13 @@ export default function RunDetail({ params }: { params: { id: string } }) {
         label:        "Send interrupt",
         pendingLabel: "Interrupting…",
         pending:      interruptMutation.isMutating,
-        disabled:     statusKind !== "running" || waitingForSteer,
+        disabled:     !isRunning || waitingForSteer,
         onSelect:     () => void interruptMutation.trigger(),
       },
       {
         key:      "steer",
         label:    "Send steering…",
-        disabled: statusKind !== "running" || hasPendingQuestions,
+        disabled: !isRunning || hasPendingQuestions,
         onSelect: () => {
           focusSteerAfterMenuClose(() => steerBarRef.current?.focus());
         },
@@ -354,11 +397,12 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   // Reserve exactly the dock's rendered height. The constants are only the
   // first frame, before the dock has been measured; a fixed reservation lets
   // a tall question panel cover the content it is asking about.
-  const dockIdentity = hasPendingQuestions
-    ? `${params.id}:interview`
-    : hideSteerBar
-      ? null
-      : `${params.id}:steer`;
+  const dockIdentity = resolveDockIdentity({
+    runId: params.id,
+    hasPendingQuestions,
+    dockSuppressed,
+    hideSteerBar: hideSteerBar || !isRunning,
+  });
   const dockClearance = resolveDockClearance(
     dockIdentity,
     dockMeasurement,

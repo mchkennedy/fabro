@@ -89,7 +89,9 @@ use fabro_store::{
 #[cfg(test)]
 use fabro_types::BlockedReason;
 use fabro_types::settings::RunNamespace;
-use fabro_types::settings::run::{AcpAgentCatalogEntry, NotificationRouteSettings};
+use fabro_types::settings::run::{
+    AcpAgentCatalogEntry, NotificationRouteSettings, RunEnvironmentSettings,
+};
 use fabro_types::settings::server::{
     GithubIntegrationSettings, GithubIntegrationStrategy, LogDestination,
 };
@@ -97,8 +99,9 @@ use fabro_types::usage_rollup::{ProjectionUsageRollup, usage_rollup_from_project
 use fabro_types::{
     AgentBackend, AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason,
     InterviewQuestionRecord, ModelRef, ModelTestMode, PendingReason, Principal, PullRequestLink,
-    QuestionType, RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind,
-    RunStreamItem, RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
+    QuestionType, RunControlAction, RunId, RunRunnableSource, RunSandboxInstance, RunStatus,
+    RunStatusKind, RunStreamItem, RunStreamItemKind, SandboxProviderKind, ServerSettings,
+    SuccessReason,
 };
 use fabro_util::error::{SharedError, collect_chain, render_compact_with_causes};
 use fabro_util::version::FABRO_VERSION;
@@ -111,6 +114,7 @@ use fabro_workflow::{Error as WorkflowError, operations, pull_request};
 use futures_util::future::join_all;
 use lithos_llm::catalog::ProviderId;
 use lithos_llm::types::Usage;
+use sandbox_driver::Sandbox;
 use tempfile::NamedTempFile;
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
@@ -152,7 +156,7 @@ use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
 use crate::sandbox_access::{
     self, DAYTONA_CREDENTIAL_PROBE_TIMEOUT, DaytonaCredentials, DaytonaKeyCheck, ProviderAccess,
-    SandboxInventory,
+    SandboxInventory, SandboxReadError,
 };
 use crate::server_secrets::ServerSecrets;
 use crate::slack_threads::SlackThreadStore;
@@ -166,8 +170,8 @@ use crate::worker_token::{
     McpGrant, WorkerScopeSet, WorkerTokenKeys, issue_mcp_token, issue_worker_token_with_scopes,
 };
 use crate::{
-    canonical_host, demo, diagnostics, run_agent_default, run_manifest, security_headers,
-    static_files, web_auth,
+    canonical_host, demo, diagnostics, project_attention, run_agent_default, run_manifest,
+    security_headers, static_files, web_auth,
 };
 
 mod automation_scheduler;
@@ -179,6 +183,7 @@ mod project_integrations;
 mod pull_request_supervisor;
 pub(crate) mod resource_sampler;
 pub(crate) mod run_records;
+pub(crate) mod sandbox_idle;
 mod session_runtime;
 pub(crate) mod slack_commands;
 pub(crate) mod slack_supervisor;
@@ -1365,6 +1370,8 @@ pub struct AppState {
     active_config_path: PathBuf,
     http_client: Option<fabro_http::HttpClient>,
     sandbox_inventory: SandboxInventory,
+    /// The retained sandboxes this server started and will stop when idle.
+    pub(crate) sandbox_idle: sandbox_idle::SandboxIdleTimers,
     shutdown: CancellationToken,
     shutting_down: AtomicBool,
     /// Test switch: execute runs in this process instead of a worker.
@@ -1577,6 +1584,25 @@ impl AppState {
 
 pub(crate) struct AskFabroReadiness {
     default_model: Option<String>,
+}
+
+/// Fills a run's served-time fields: Ask Fabro readiness and its project.
+pub(crate) struct RunDecorator {
+    ask_fabro: AskFabroReadiness,
+    projects:  Vec<fabro_project::Project>,
+}
+
+impl RunDecorator {
+    pub(crate) fn decorate(&self, run: fabro_types::Run) -> fabro_types::Run {
+        let mut run = self.ask_fabro.decorate(run);
+        run.project = project_attention::project_of(&run, &self.projects).map(|project| {
+            fabro_types::ProjectRef {
+                id:   project.id.to_string(),
+                name: project.name.clone(),
+            }
+        });
+        run
+    }
 }
 
 impl AskFabroReadiness {
@@ -1802,17 +1828,35 @@ impl AppState {
     }
 
     pub(crate) async fn decorate_run_summary(&self, run: fabro_types::Run) -> fabro_types::Run {
-        self.ask_fabro_readiness().await.decorate(run)
+        self.run_decorator().await.decorate(run)
     }
 
     pub(crate) async fn decorate_run_summaries(
         &self,
         runs: Vec<fabro_types::Run>,
     ) -> Vec<fabro_types::Run> {
-        let readiness = self.ask_fabro_readiness().await;
+        let decorator = self.run_decorator().await;
         runs.into_iter()
-            .map(|run| readiness.decorate(run))
+            .map(|run| decorator.decorate(run))
             .collect()
+    }
+
+    /// What a served run is decorated with: Ask Fabro readiness and the
+    /// projects a run's repository is matched against. Resolve it once per
+    /// request; it reads credentials and the project table.
+    pub(crate) async fn run_decorator(&self) -> RunDecorator {
+        let ask_fabro = self.ask_fabro_readiness().await;
+        let projects = match self.project_store().list().await {
+            Ok(projects) => projects,
+            Err(err) => {
+                tracing::warn!(error = %err, "Listing projects to decorate runs failed");
+                Vec::new()
+            }
+        };
+        RunDecorator {
+            ask_fabro,
+            projects,
+        }
     }
 
     pub(crate) async fn ask_fabro_readiness(&self) -> AskFabroReadiness {
@@ -1890,6 +1934,97 @@ impl AppState {
                 .map(|api_key| self.daytona_credentials(api_key)),
             storage_root: Some(self.server_storage_dir()),
         })
+    }
+
+    /// The run's sandbox from its record, in whatever state it is: attaching
+    /// never starts it.
+    pub(crate) async fn attach_run_sandbox(
+        &self,
+        record: &RunSandboxInstance,
+        run_id: RunId,
+    ) -> Result<Arc<dyn Sandbox>, SandboxReadError> {
+        #[cfg(test)]
+        if let Some(provider) = self.sandbox_inventory.connected(&record.provider) {
+            return sandbox_access::attach_run_sandbox_on(provider, record, run_id)
+                .await
+                .map_err(SandboxReadError::Unavailable);
+        }
+        let access = self.provider_access().await?;
+        sandbox_access::attach_run_sandbox(&access, record, run_id)
+            .await
+            .map_err(SandboxReadError::Unavailable)
+    }
+
+    /// The run's sandbox for a read: attached, and refused unless it is
+    /// already running. A use of a finished run's sandbox keeps it up for
+    /// `keep` before it is stopped as idle.
+    pub(crate) async fn read_run_sandbox(
+        self: &Arc<Self>,
+        projection: &fabro_store::RunProjection,
+        record: &RunSandboxInstance,
+        keep: Duration,
+    ) -> Result<Arc<dyn Sandbox>, SandboxReadError> {
+        let sandbox = self
+            .attach_run_sandbox(record, projection.spec.run_id)
+            .await?;
+        sandbox_access::require_running(sandbox.as_ref(), record).await?;
+        sandbox_idle::note_use(self, projection, keep);
+        Ok(sandbox)
+    }
+
+    /// The run's sandbox brought to running, for a caller that acts on it. A
+    /// sandbox this starts is stopped again once unused for `keep`. A host
+    /// sandbox works in any state and is not the server's to start.
+    pub(crate) async fn start_run_sandbox(
+        self: &Arc<Self>,
+        projection: &fabro_store::RunProjection,
+        record: &RunSandboxInstance,
+        keep: Duration,
+    ) -> Result<Arc<dyn Sandbox>, SandboxReadError> {
+        let run_id = projection.spec.run_id;
+        let _lifecycle = self.sandbox_idle.lock_lifecycle(run_id).await;
+        let sandbox = self.attach_run_sandbox(record, run_id).await?;
+        if record.provider == SandboxProviderKind::LOCAL {
+            return Ok(sandbox);
+        }
+        let started = sandbox_access::activate(sandbox.as_ref())
+            .await
+            .map_err(|error| {
+                SandboxReadError::Unavailable(
+                    anyhow::Error::new(error)
+                        .context(format!("Failed to start {} sandbox", record.provider)),
+                )
+            })?;
+        if started {
+            tracing::info!(run_id = %run_id, provider = %record.provider, "Started a run sandbox");
+            sandbox_idle::arm(self, run_id, keep);
+        } else {
+            sandbox_idle::note_use(self, projection, keep);
+        }
+        Ok(sandbox)
+    }
+
+    /// Stop every sandbox an exited worker left running, as the run's
+    /// environment asks.
+    async fn stop_exited_worker_sandboxes(
+        &self,
+        environment: &RunEnvironmentSettings,
+        run_id: RunId,
+    ) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if let Some(provider) = self.sandbox_inventory.connected(&environment.provider) {
+            if sandbox_access::stops_on_terminal(environment) {
+                sandbox_access::stop_run_sandboxes_on(provider, run_id).await?;
+                self.sandbox_idle.cancel(run_id);
+            }
+            return Ok(());
+        }
+        let access = self.provider_access().await?;
+        sandbox_access::stop_run_sandboxes(&access, environment, run_id).await?;
+        if sandbox_access::stops_on_terminal(environment) {
+            self.sandbox_idle.cancel(run_id);
+        }
+        Ok(())
     }
 
     pub(crate) async fn check_daytona_api_key(
@@ -3066,6 +3201,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         active_config_path,
         http_client,
         sandbox_inventory,
+        sandbox_idle: sandbox_idle::SandboxIdleTimers::default(),
         shutdown,
         shutting_down: AtomicBool::new(false),
         execute_in_process,
@@ -3192,6 +3328,7 @@ async fn delete_run_internal(
         .delete_for_run(id)
         .await
         .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    state.sandbox_idle.cancel(id);
     match delete_outcome {
         SandboxDeleteOutcome::Preserved(response) => Ok(DeleteRunOutcome::Preserved(response)),
         SandboxDeleteOutcome::Cleaned => Ok(DeleteRunOutcome::Deleted),
@@ -4779,15 +4916,10 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
     // running forever; the surviving supervisor must enforce the terminal
     // stop policy after deciding that this execution will not be resumed.
     if !worker_exit.succeeded() && final_state.status.is_terminal() {
-        let cleanup = async {
-            let access = state.provider_access().await?;
-            sandbox_access::stop_run_sandboxes(
-                &access,
-                &final_state.spec.settings.run.environment,
-                run_id,
-            )
-            .await
-        };
+        // No `scope.released` follows a dead worker, so nothing records that
+        // the sandbox was kept: a read of it says so from the sandbox itself.
+        let cleanup =
+            state.stop_exited_worker_sandboxes(&final_state.spec.settings.run.environment, run_id);
         match timeout(Duration::from_secs(30), cleanup).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::warn!(

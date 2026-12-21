@@ -22,6 +22,7 @@ export const StageState = {
     PENDING: 'pending',
     RUNNING: 'running',
     RETRYING: 'retrying',
+    AWAITING_INPUT: 'awaiting_input',
     SUCCEEDED: 'succeeded',
     PARTIALLY_SUCCEEDED: 'partially_succeeded',
     FAILED: 'failed',

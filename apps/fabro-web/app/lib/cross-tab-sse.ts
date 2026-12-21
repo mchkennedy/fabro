@@ -1,12 +1,14 @@
 import { queryKeys } from "./query-keys";
 import {
   createBrowserEventSource,
+  deliverTo,
   type EventInvalidation,
   type EventPayload,
   type EventSourceLike,
+  InvalidationQueue,
+  type InvalidationTiming,
   type KeyOrMatcher,
   type MutateFn,
-  sseKeyDedupeId,
 } from "./sse";
 import { getNumber, getString, isRecord, type UnknownRecord } from "./unknown";
 
@@ -109,15 +111,12 @@ export interface CrossTabSseCoordinatorOptions {
   timing?: Partial<TimingOptions>;
 }
 
-interface SubscribeOptions<TPayload extends EventPayload> {
+interface SubscribeOptions<TPayload extends EventPayload> extends Partial<InvalidationTiming> {
   subscriptionKey: string;
   mutate: MutateFn;
   resolveInvalidation: (payload: TPayload) => EventInvalidation;
   resyncKeys: () => KeyOrMatcher[];
   fallbackSubscribe: () => () => void;
-  debounceMs?: number;
-  /** Flush pending keys within this interval, even while events keep arriving. */
-  maxWaitMs?: number;
 }
 
 export interface SubscribeToCrossTabSseOptions<TPayload extends EventPayload>
@@ -135,11 +134,8 @@ interface LocalSubscription {
   refcount: number;
   mutators: Map<MutateFn, number>;
   fallbacks: Map<MutateFn, FallbackEntry>;
-  pendingKeys: Map<string, KeyOrMatcher>;
-  debounceTimer: ReturnType<typeof setTimeout> | null;
-  debounceMs: number;
-  maxWaitMs?: number;
-  maxWaitTimer: ReturnType<typeof setTimeout> | null;
+  queue: InvalidationQueue;
+  timing: InvalidationTiming;
   resolveInvalidation: (payload: EventPayload) => EventInvalidation;
   resyncKeys: () => KeyOrMatcher[];
 }
@@ -258,7 +254,7 @@ export class CrossTabSseCoordinator {
     this.clearNoLeaderTimer();
     this.shutdownTimersAndChannel();
     this.closeFallbacks();
-    this.clearSubscriptionTimers();
+    this.clearQueues();
     this.subscriptions.clear();
     this.candidates.clear();
     this.resetIdleState();
@@ -292,15 +288,17 @@ export class CrossTabSseCoordinator {
   ): LocalSubscription {
     let subscription = this.subscriptions.get(options.subscriptionKey);
     if (!subscription) {
+      const mutators = new Map<MutateFn, number>();
       subscription = {
         refcount: 0,
-        mutators: new Map(),
+        mutators,
         fallbacks: new Map(),
-        pendingKeys: new Map(),
-        debounceTimer: null,
-        debounceMs: options.debounceMs ?? 300,
-        maxWaitMs: options.maxWaitMs,
-        maxWaitTimer: null,
+        queue: new InvalidationQueue(deliverTo(mutators)),
+        timing: {
+          debounceMs: options.debounceMs ?? 300,
+          maxWaitMs: options.maxWaitMs,
+          coalesceMs: options.coalesceMs,
+        },
         resolveInvalidation: options.resolveInvalidation as (payload: EventPayload) => EventInvalidation,
         resyncKeys: options.resyncKeys,
       };
@@ -309,8 +307,12 @@ export class CrossTabSseCoordinator {
       subscription.resolveInvalidation =
         options.resolveInvalidation as (payload: EventPayload) => EventInvalidation;
       subscription.resyncKeys = options.resyncKeys;
-      subscription.debounceMs = options.debounceMs ?? subscription.debounceMs;
-      subscription.maxWaitMs = options.maxWaitMs ?? subscription.maxWaitMs;
+      const { timing } = subscription;
+      subscription.timing = {
+        debounceMs: options.debounceMs ?? timing.debounceMs,
+        maxWaitMs: options.maxWaitMs ?? timing.maxWaitMs,
+        coalesceMs: options.coalesceMs ?? timing.coalesceMs,
+      };
     }
 
     subscription.refcount += 1;
@@ -355,7 +357,7 @@ export class CrossTabSseCoordinator {
 
     subscription.refcount -= 1;
     if (subscription.refcount <= 0) {
-      this.clearSubscriptionTimer(subscription);
+      subscription.queue.clear();
       this.subscriptions.delete(subscriptionKey);
     }
 
@@ -687,59 +689,16 @@ export class CrossTabSseCoordinator {
 
   private dispatchPayload(payload: EventPayload) {
     for (const subscription of this.subscriptions.values()) {
-      const invalidation = subscription.resolveInvalidation(payload);
-      this.queueInvalidations(subscription, invalidation.keys, {
-        immediate: invalidation.immediate,
-      });
-    }
-  }
-
-  private queueInvalidations(
-    subscription: LocalSubscription,
-    keys: KeyOrMatcher[],
-    { immediate = false }: { immediate?: boolean } = {},
-  ) {
-    if (keys.length === 0) return;
-    for (const key of keys) {
-      subscription.pendingKeys.set(sseKeyDedupeId(key), key);
-    }
-
-    if (immediate || subscription.debounceMs <= 0) {
-      this.flushInvalidations(subscription);
-      return;
-    }
-
-    if (subscription.maxWaitMs !== undefined && subscription.maxWaitTimer === null) {
-      subscription.maxWaitTimer = setTimeout(
-        () => this.flushInvalidations(subscription),
-        subscription.maxWaitMs,
-      );
-    }
-    if (subscription.debounceTimer) {
-      clearTimeout(subscription.debounceTimer);
-    }
-    subscription.debounceTimer = setTimeout(() => {
-      subscription.debounceTimer = null;
-      this.flushInvalidations(subscription);
-    }, subscription.debounceMs);
-  }
-
-  private flushInvalidations(subscription: LocalSubscription) {
-    this.clearSubscriptionTimer(subscription);
-    if (subscription.pendingKeys.size === 0) return;
-    const keys = [...subscription.pendingKeys.values()];
-    subscription.pendingKeys.clear();
-
-    for (const mutator of subscription.mutators.keys()) {
-      for (const key of keys) {
-        void mutator(key);
-      }
+      subscription.queue.add(subscription.resolveInvalidation(payload), subscription.timing);
     }
   }
 
   private resyncAll() {
     for (const subscription of this.subscriptions.values()) {
-      this.queueInvalidations(subscription, subscription.resyncKeys(), { immediate: true });
+      subscription.queue.add(
+        { keys: subscription.resyncKeys(), immediate: true },
+        subscription.timing,
+      );
     }
   }
 
@@ -947,17 +906,10 @@ export class CrossTabSseCoordinator {
     }
   }
 
-  private clearSubscriptionTimers() {
+  private clearQueues() {
     for (const subscription of this.subscriptions.values()) {
-      this.clearSubscriptionTimer(subscription);
+      subscription.queue.clear();
     }
-  }
-
-  private clearSubscriptionTimer(subscription: LocalSubscription) {
-    if (subscription.debounceTimer !== null) clearTimeout(subscription.debounceTimer);
-    if (subscription.maxWaitTimer !== null) clearTimeout(subscription.maxWaitTimer);
-    subscription.debounceTimer = null;
-    subscription.maxWaitTimer = null;
   }
 
   private resetIdleState() {

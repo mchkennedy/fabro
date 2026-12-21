@@ -36,8 +36,8 @@ pub mod types {
         RepoFacts as ProjectRepoFacts, Stack as ProjectStack,
     };
     pub use fabro_types::settings::run::{
-        McpHttpProtocol, RunIntegrationsGithubSettings, RunIntegrationsSettings, RunModelControls,
-        RunModelSettings,
+        McpHttpProtocol, PullRequestSettings, RunIntegrationsGithubSettings,
+        RunIntegrationsSettings, RunModelControls, RunModelSettings,
     };
     pub use fabro_types::settings::server::{
         GithubIntegrationSettings, GithubIntegrationStrategy, IntegrationWebhooksSettings,
@@ -69,7 +69,7 @@ pub mod types {
         PairMessageId, PairMessageRecord, PairMessageRequest, PairRecord, PairStartRequest,
         PairStatus, PairTarget, PairTranscriptEntry, PairTranscriptResponse, ParallelBranchId,
         ParallelBranchResult, PendingInterviewRecord, PermissionLevel, PetriAdmission,
-        PetriGraphRef, Principal, Provider, PullRequest, PullRequestCreation,
+        PetriGraphRef, Principal, ProjectRef, Provider, PullRequest, PullRequestCreation,
         PullRequestCreationId, PullRequestCreationStatus, PullRequestDetails,
         PullRequestDetailsStatus, PullRequestDetailsUnavailableReason, PullRequestLink,
         PullRequestMeta, PullRequestResponse, QuestionType, RepositoryRef, ReviewTarget,

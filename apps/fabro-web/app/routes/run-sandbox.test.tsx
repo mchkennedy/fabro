@@ -7,12 +7,15 @@ import type { SandboxDetails } from "@qltysh/fabro-api-client";
 
 let currentDetails: SandboxDetails | null = null;
 let currentRunState: any = null;
+let currentRun: any = null;
+let startRunSandbox = mock((_id: string): Promise<any> => Promise.resolve({ data: null }));
+const mutateDetails = mock((_details?: unknown, _options?: unknown) => Promise.resolve(null));
 let currentLoading = false;
 let currentError: Error | null = null;
 
 mock.module("../lib/queries", () => ({
   useRun: () => ({
-    data:         null,
+    data:         currentRun,
     error:        null,
     isLoading:    false,
     isValidating: false,
@@ -30,7 +33,7 @@ mock.module("../lib/queries", () => ({
     error:        currentError,
     isLoading:    currentLoading,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve(currentDetails)),
+    mutate:       mutateDetails,
   }),
   // FilesystemPanel and VncPanel import these. They never run in this
   // file's tests, but the export shape needs to exist for module evaluation.
@@ -64,7 +67,7 @@ mock.module("../lib/queries", () => ({
 mock.module("../components/terminal-view", () => ({
   // Render the leading slot so the mode toggle (now hosted inside each panel
   // header) is reachable from outer tab-presence assertions.
-  default: ({ leading }: { leading?: ReactNode }) => <div>{leading}</div>,
+  default: ({ leading }: { leading?: ReactNode }) => <div data-terminal-view>{leading}</div>,
   TERMINAL_DOCK_CLEARANCE_CLASS: "",
 }));
 
@@ -72,7 +75,7 @@ mock.module("../components/terminal-view", () => ({
 // leading slot so tab-presence assertions reach the mode toggle without
 // pulling in the panel's own data-fetching dependencies.
 mock.module("./run-sandbox/services-panel", () => ({
-  default: ({ leading }: { leading?: ReactNode }) => <div>{leading}</div>,
+  default: ({ leading }: { leading?: ReactNode }) => <div data-services-panel>{leading}</div>,
 }));
 
 // Stub @pierre/trees and @pierre/diffs runtime so the filesystem panel can
@@ -98,6 +101,8 @@ mock.module("@pierre/diffs/react", () => ({
 const { default: RunSandbox, normalizeSandboxMode } =
   await import("./run-sandbox");
 const { formatBytesAsMemory } = await import("../lib/format");
+const { humanInTheLoopApi } = await import("../lib/api-client");
+humanInTheLoopApi.startRunSandbox = (id: string) => startRunSandbox(id);
 mock.restore();
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
@@ -177,6 +182,9 @@ afterEach(() => {
   }
   currentDetails = null;
   currentRunState = null;
+  currentRun = null;
+  startRunSandbox = mock((_id: string) => Promise.resolve({ data: null }));
+  mutateDetails.mockClear();
   currentLoading = false;
   currentError = null;
 });
@@ -465,6 +473,103 @@ describe("RunSandbox route", () => {
     );
     const selected = tabs.find((tab) => tab.props["aria-selected"] === true);
     expect(selected?.children.find((c) => typeof c === "string")).toBe("Filesystem");
+  });
+});
+
+describe("a sandbox that is not running", () => {
+  const instance = { id: "abc", working_directory: "/workspace" };
+  const endedRun = { lifecycle: { status: { kind: "succeeded", reason: "completed" } } };
+
+  function mounted(renderer: TestRenderer.ReactTestRenderer, marker: string) {
+    return renderer.root.findAll(
+      (node) => typeof node.type === "string" && marker in node.props,
+    ).length;
+  }
+
+  function startButton(renderer: TestRenderer.ReactTestRenderer) {
+    return renderer.root.findAll(
+      (node) => node.type === "button" && node.props.role !== "tab",
+    )[0];
+  }
+
+  test("asks for a start instead of connecting the terminal, and keeps its details", () => {
+    currentDetails = sandboxDetails({
+      sandbox: { provider: "docker", runtime: instance, retained: true },
+      status:  { state: "stopped", resources: { cpu_cores: 2, memory_mb: 4096, disk_mb: null, gpus: null } },
+    });
+    const renderer = renderRoute();
+
+    expect(mounted(renderer, "data-terminal-view")).toBe(0);
+    expect(startButton(renderer)?.children).toEqual(["Start & connect terminal"]);
+    const copy = textContent(renderer);
+    expect(copy).toContain("Sandbox is stopped");
+    expect(copy).toContain("Overview");
+    expect(copy).toContain("4 GiB");
+    expect(startRunSandbox).not.toHaveBeenCalled();
+  });
+
+  test("does not read services from a stopped sandbox", () => {
+    currentDetails = sandboxDetails({ sandbox: { runtime: instance }, status: { state: "stopped" } });
+    const renderer = renderRoute("/runs/run_1/sandbox?mode=services");
+
+    expect(mounted(renderer, "data-services-panel")).toBe(0);
+    expect(startButton(renderer)?.children).toEqual(["Start sandbox"]);
+  });
+
+  test("starts it on request and hands the running details to the page", async () => {
+    currentDetails = sandboxDetails({ sandbox: { runtime: instance }, status: { state: "stopped" } });
+    const running = sandboxDetails({ sandbox: { runtime: instance }, status: { state: "running" } });
+    startRunSandbox = mock(() => Promise.resolve({ data: running }));
+    const renderer = renderRoute();
+
+    await act(async () => startButton(renderer)!.props.onClick());
+
+    expect(startRunSandbox).toHaveBeenCalledWith("run_1");
+    expect(mutateDetails).toHaveBeenCalledWith(running, { revalidate: false });
+
+    currentDetails = running;
+    expect(mounted(renderRoute(), "data-terminal-view")).toBe(1);
+  });
+
+  test("shows why it could not be started and allows another try", async () => {
+    currentDetails = sandboxDetails({ sandbox: { runtime: instance }, status: { state: "stopped" } });
+    startRunSandbox = mock(() => Promise.reject(new Error("no such container")));
+    const renderer = renderRoute();
+
+    await act(async () => startButton(renderer)!.props.onClick());
+
+    expect(textContent(renderer)).toContain("no such container");
+    expect(startButton(renderer)?.props.disabled).toBe(false);
+    expect(mutateDetails).not.toHaveBeenCalled();
+  });
+
+  test("waits for the sandbox's state before connecting on an ended run", () => {
+    currentRun = endedRun;
+    currentRunState = { sandbox: { kind: "ready", instance: { provider: "docker", runtime: instance } } };
+    currentLoading = true;
+    expect(mounted(renderRoute(), "data-terminal-view")).toBe(0);
+
+    currentLoading = false;
+    currentError = new Error("sandbox provider unreachable");
+    const failed = renderRoute();
+    expect(mounted(failed, "data-terminal-view")).toBe(0);
+    expect(textContent(failed)).toContain("Sandbox is not running");
+  });
+
+  test("offers no start for a deleted sandbox", () => {
+    currentDetails = sandboxDetails({ sandbox: { runtime: instance }, status: { state: "deleted" } });
+    const renderer = renderRoute();
+    expect(startButton(renderer)).toBeUndefined();
+    expect(textContent(renderer)).toContain("Sandbox deleted");
+  });
+
+  test("a local sandbox is always open", () => {
+    currentRun = endedRun;
+    currentDetails = sandboxDetails({
+      sandbox: { provider: "local", runtime: instance },
+      status:  { state: "stopped" },
+    });
+    expect(mounted(renderRoute(), "data-terminal-view")).toBe(1);
   });
 });
 

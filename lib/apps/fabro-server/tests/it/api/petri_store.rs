@@ -364,14 +364,15 @@ async fn a_worker_appends_and_reads_platform_records_over_the_api() {
         HttpPlatformRecords::new(worker_client(&base_url, &token, Duration::from_secs(5)).await);
 
     let checkpoint = PlatformRecord::Checkpoint(CheckpointRecord {
-        execution:      0,
-        firing:         3,
-        attempt:        Some(1),
-        workspace:      Some("invocation-0-scope-0".to_string()),
-        git_commit_sha: Some("abc123".to_string()),
-        diff_summary:   None,
-        patch_blob:     None,
-        operation:      Some(OperationKey {
+        execution:               0,
+        firing:                  3,
+        attempt:                 Some(1),
+        workspace:               Some("invocation-0-scope-0".to_string()),
+        git_commit_sha:          Some("abc123".to_string()),
+        diff_summary:            None,
+        cumulative_diff_summary: None,
+        patch_blob:              None,
+        operation:               Some(OperationKey {
             execution: 0,
             decision:  DecisionRef::AttemptStart {
                 firing:  3,

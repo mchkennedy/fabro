@@ -1,4 +1,5 @@
 import {
+  CloseButton,
   Disclosure,
   DisclosureButton,
   DisclosurePanel,
@@ -6,17 +7,92 @@ import {
   MenuButton,
   MenuItem,
   MenuItems,
+  Popover,
+  PopoverButton,
+  PopoverPanel,
 } from "@headlessui/react";
 import {
   Bars3Icon,
+  ChatBubbleLeftEllipsisIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
+import type { AttentionItem } from "@qltysh/fabro-api-client";
 import { Link, Outlet, useLocation, useMatches } from "react-router";
+import {
+  ATTENTION_KIND_CLASSES,
+  ATTENTION_KIND_LABELS,
+} from "../components/projects/attention-panel";
 import { ErrorState } from "../components/state";
 import { TooltipProvider } from "../components/ui";
 import { DemoModeProvider } from "../lib/demo-mode";
-import { useAuthMe } from "../lib/queries";
+import { useAttention, useAuthMe } from "../lib/queries";
 import { navigation } from "./navigation";
+
+const ATTENTION_REFRESH_MS = 30_000;
+
+/** The attention items a person can unblock now: questions and approvals.
+ * Failures stay on the projects pages; they are not waiting on anyone. */
+export function waitingOnInput(items: readonly AttentionItem[]): AttentionItem[] {
+  return items.filter((item) => item.kind === "question" || item.kind === "approval");
+}
+
+/** Amber count of runs waiting on a person, opening a list of them. Hidden
+ * when nothing waits. */
+export function AttentionBadge() {
+  const attention = useAttention({ refreshInterval: ATTENTION_REFRESH_MS });
+  const waiting = waitingOnInput(attention.data?.data ?? []);
+  if (waiting.length === 0) return null;
+  const label = `${waiting.length} ${waiting.length === 1 ? "run is" : "runs are"} waiting for input`;
+  return (
+    <Popover className="relative">
+      <PopoverButton
+        aria-label={label}
+        title={label}
+        className="inline-flex items-center gap-1.5 rounded-full bg-amber/15 px-2.5 py-1 text-xs font-medium text-amber outline-1 -outline-offset-1 outline-amber/30 transition-colors hover:bg-amber/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+      >
+        <ChatBubbleLeftEllipsisIcon className="size-4" aria-hidden="true" />
+        <span className="tabular-nums">{waiting.length}</span>
+      </PopoverButton>
+      <PopoverPanel
+        anchor={{ to: "bottom end", gap: 8 }}
+        className="z-30 w-80 max-w-[calc(100vw-2rem)] rounded-md bg-panel py-1 shadow-xl shadow-black/40 outline-1 -outline-offset-1 outline-line-strong"
+      >
+        <p className="px-4 pt-2 pb-1 text-xs font-medium text-fg-muted">Waiting for input</p>
+        <ul>
+          {waiting.map((item) => (
+            <li key={`${item.kind}-${item.run_id}`}>
+              <CloseButton
+                as={Link}
+                to={`/runs/${encodeURIComponent(item.run_id)}`}
+                className="block px-4 py-2 text-sm transition-colors hover:bg-overlay focus-visible:bg-overlay focus-visible:outline-hidden"
+              >
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="min-w-0 truncate text-fg-2">{item.title}</span>
+                  <span className={`shrink-0 text-xs font-medium ${ATTENTION_KIND_CLASSES[item.kind]}`}>
+                    {ATTENTION_KIND_LABELS[item.kind]}
+                  </span>
+                </span>
+                <span className="block truncate text-xs text-fg-3">
+                  {item.workflow ? `${item.workflow} · ` : ""}
+                  {item.summary}
+                </span>
+              </CloseButton>
+            </li>
+          ))}
+        </ul>
+        <div className="border-t border-line px-4 pt-2 pb-1.5">
+          <CloseButton
+            as={Link}
+            to="/projects"
+            className="text-xs text-fg-3 hover:text-fg"
+          >
+            All projects
+          </CloseButton>
+        </div>
+      </PopoverPanel>
+    </Popover>
+  );
+}
 
 function activeFor(item: (typeof navigation)[number], pathname: string): boolean {
   return pathname.startsWith(item.href);
@@ -105,6 +181,8 @@ export default function AppShell() {
                 </div>
               </div>
             </div>
+            <div className="flex items-center gap-2">
+            <AttentionBadge />
             <div className="hidden md:block">
               <div className="ml-4 flex items-center gap-3 md:ml-6">
                 <Menu as="div" className="relative">
@@ -157,6 +235,7 @@ export default function AppShell() {
                   className="hidden size-6 group-data-open:block"
                 />
               </DisclosureButton>
+            </div>
             </div>
           </div>
         </div>

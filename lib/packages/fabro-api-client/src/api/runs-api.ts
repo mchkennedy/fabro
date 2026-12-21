@@ -72,6 +72,8 @@ import type { RewindResponse } from '../models';
 // @ts-ignore
 import type { Run } from '../models';
 // @ts-ignore
+import type { RunGraphFilesResponse } from '../models';
+// @ts-ignore
 import type { RunIntent } from '../models';
 // @ts-ignore
 import type { RunManifest } from '../models';
@@ -801,6 +803,46 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
+         * Returns the source of every workflow graph the run was created with: the root workflow first, then each imported or child workflow by path.
+         * @summary List workflow graph files
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listRunGraphFiles: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('listRunGraphFiles', 'id', id)
+            const localVarPath = `/api/v1/runs/{id}/graph/files`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Returns durable run summaries from the backing store, including runs persisted before the current server boot. Supports per-status filtering and sorting for both list and kanban renderings. Archived runs are hidden by default; pass `include_archived=true` (or `status=archived`) to include them. Runs in the `removing` bucket are hidden unless explicitly requested via `status=removing`.
          * @summary List Runs
          * @param {number} [pageLimit] Maximum number of items to return per page.
@@ -1130,10 +1172,11 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
          * @summary Render SVG
          * @param {string} id Unique run identifier (ULID).
          * @param {RetrieveRunGraphDirectionEnum} [direction] Optional Graphviz rank direction override for the rendered graph.
+         * @param {string} [expand] Imported subworkflows to render expanded: a comma-separated list of node-ID prefixes (e.g. &#x60;implement,implement.checks&#x60;), or &#x60;all&#x60; to expand every subworkflow. Omitted, subworkflows render collapsed.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        retrieveRunGraph: async (id: string, direction?: RetrieveRunGraphDirectionEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        retrieveRunGraph: async (id: string, direction?: RetrieveRunGraphDirectionEnum, expand?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'id' is not null or undefined
             assertParamExists('retrieveRunGraph', 'id', id)
             const localVarPath = `/api/v1/runs/{id}/graph`
@@ -1157,6 +1200,10 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
 
             if (direction !== undefined) {
                 localVarQueryParameter['direction'] = direction;
+            }
+
+            if (expand !== undefined) {
+                localVarQueryParameter['expand'] = expand;
             }
 
             localVarHeaderParameter['Accept'] = 'image/svg+xml,application/json';
@@ -1860,6 +1907,19 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Returns the source of every workflow graph the run was created with: the root workflow first, then each imported or child workflow by path.
+         * @summary List workflow graph files
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listRunGraphFiles(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<RunGraphFilesResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listRunGraphFiles(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['RunsApi.listRunGraphFiles']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Returns durable run summaries from the backing store, including runs persisted before the current server boot. Supports per-status filtering and sorting for both list and kanban renderings. Archived runs are hidden by default; pass `include_archived=true` (or `status=archived`) to include them. Runs in the `removing` bucket are hidden unless explicitly requested via `status=removing`.
          * @summary List Runs
          * @param {number} [pageLimit] Maximum number of items to return per page.
@@ -1963,11 +2023,12 @@ export const RunsApiFp = function(configuration?: Configuration) {
          * @summary Render SVG
          * @param {string} id Unique run identifier (ULID).
          * @param {RetrieveRunGraphDirectionEnum} [direction] Optional Graphviz rank direction override for the rendered graph.
+         * @param {string} [expand] Imported subworkflows to render expanded: a comma-separated list of node-ID prefixes (e.g. &#x60;implement,implement.checks&#x60;), or &#x60;all&#x60; to expand every subworkflow. Omitted, subworkflows render collapsed.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async retrieveRunGraph(id: string, direction?: RetrieveRunGraphDirectionEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.retrieveRunGraph(id, direction, options);
+        async retrieveRunGraph(id: string, direction?: RetrieveRunGraphDirectionEnum, expand?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.retrieveRunGraph(id, direction, expand, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['RunsApi.retrieveRunGraph']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -2304,6 +2365,16 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.linkRunPullRequest(id, linkRunPullRequestRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * Returns the source of every workflow graph the run was created with: the root workflow first, then each imported or child workflow by path.
+         * @summary List workflow graph files
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listRunGraphFiles(id: string, options?: RawAxiosRequestConfig): AxiosPromise<RunGraphFilesResponse> {
+            return localVarFp.listRunGraphFiles(id, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Returns durable run summaries from the backing store, including runs persisted before the current server boot. Supports per-status filtering and sorting for both list and kanban renderings. Archived runs are hidden by default; pass `include_archived=true` (or `status=archived`) to include them. Runs in the `removing` bucket are hidden unless explicitly requested via `status=removing`.
          * @summary List Runs
          * @param {number} [pageLimit] Maximum number of items to return per page.
@@ -2386,11 +2457,12 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
          * @summary Render SVG
          * @param {string} id Unique run identifier (ULID).
          * @param {RetrieveRunGraphDirectionEnum} [direction] Optional Graphviz rank direction override for the rendered graph.
+         * @param {string} [expand] Imported subworkflows to render expanded: a comma-separated list of node-ID prefixes (e.g. &#x60;implement,implement.checks&#x60;), or &#x60;all&#x60; to expand every subworkflow. Omitted, subworkflows render collapsed.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        retrieveRunGraph(id: string, direction?: RetrieveRunGraphDirectionEnum, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.retrieveRunGraph(id, direction, options).then((request) => request(axios, basePath));
+        retrieveRunGraph(id: string, direction?: RetrieveRunGraphDirectionEnum, expand?: string, options?: RawAxiosRequestConfig): AxiosPromise<string> {
+            return localVarFp.retrieveRunGraph(id, direction, expand, options).then((request) => request(axios, basePath));
         },
         /**
          * Returns the raw Graphviz DOT source for the workflow graph (the contents of the workflow\'s `.fabro` file).
@@ -2706,6 +2778,17 @@ export class RunsApi extends BaseAPI {
     }
 
     /**
+     * Returns the source of every workflow graph the run was created with: the root workflow first, then each imported or child workflow by path.
+     * @summary List workflow graph files
+     * @param {string} id Unique run identifier (ULID).
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listRunGraphFiles(id: string, options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).listRunGraphFiles(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Returns durable run summaries from the backing store, including runs persisted before the current server boot. Supports per-status filtering and sorting for both list and kanban renderings. Archived runs are hidden by default; pass `include_archived=true` (or `status=archived`) to include them. Runs in the `removing` bucket are hidden unless explicitly requested via `status=removing`.
      * @summary List Runs
      * @param {number} [pageLimit] Maximum number of items to return per page.
@@ -2795,11 +2878,12 @@ export class RunsApi extends BaseAPI {
      * @summary Render SVG
      * @param {string} id Unique run identifier (ULID).
      * @param {RetrieveRunGraphDirectionEnum} [direction] Optional Graphviz rank direction override for the rendered graph.
+     * @param {string} [expand] Imported subworkflows to render expanded: a comma-separated list of node-ID prefixes (e.g. &#x60;implement,implement.checks&#x60;), or &#x60;all&#x60; to expand every subworkflow. Omitted, subworkflows render collapsed.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public retrieveRunGraph(id: string, direction?: RetrieveRunGraphDirectionEnum, options?: RawAxiosRequestConfig) {
-        return RunsApiFp(this.configuration).retrieveRunGraph(id, direction, options).then((request) => request(this.axios, this.basePath));
+    public retrieveRunGraph(id: string, direction?: RetrieveRunGraphDirectionEnum, expand?: string, options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).retrieveRunGraph(id, direction, expand, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

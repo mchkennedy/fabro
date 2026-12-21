@@ -16,6 +16,11 @@ export interface EventSourceLike {
 
 export interface EventInvalidation {
   keys: KeyOrMatcher[];
+  /**
+   * Keys that are costly to refetch and change with every progress chunk.
+   * They flush at most once per coalesce window, not with `keys`.
+   */
+  coalescedKeys?: KeyOrMatcher[];
   close?: boolean;
   immediate?: boolean;
 }
@@ -27,9 +32,118 @@ export interface SharedEventSubscription {
   refcount: number;
   mutators: Map<MutateFn, number>;
   resolvers: Map<symbol, EventResolver>;
-  pendingKeys: Map<string, KeyOrMatcher>;
-  debounceTimer: ReturnType<typeof setTimeout> | null;
-  maxWaitTimer: ReturnType<typeof setTimeout> | null;
+  queue: InvalidationQueue;
+}
+
+/** How often `coalescedKeys` flush while events keep arriving. */
+export const DEFAULT_COALESCE_MS = 2_000;
+
+export interface InvalidationTiming {
+  debounceMs: number;
+  /** Flush pending keys within this interval, even while events keep arriving. */
+  maxWaitMs?: number;
+  /** The window `coalescedKeys` collect in, from the first one queued. */
+  coalesceMs?: number;
+}
+
+/**
+ * Collects the keys a subscription's events invalidate and delivers each one
+ * once per flush. `keys` flush after a quiet `debounceMs` (at most `maxWaitMs`
+ * after the first); `coalescedKeys` wait out their own, longer window.
+ */
+export class InvalidationQueue {
+  private readonly pending = new Map<string, KeyOrMatcher>();
+  private readonly coalesced = new Map<string, KeyOrMatcher>();
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly deliver: (keys: KeyOrMatcher[]) => void) {}
+
+  add(
+    { keys, coalescedKeys = [], immediate = false }: EventInvalidation,
+    { debounceMs, maxWaitMs, coalesceMs = DEFAULT_COALESCE_MS }: InvalidationTiming,
+  ) {
+    for (const key of keys) {
+      const id = sseKeyDedupeId(key);
+      this.pending.set(id, key);
+      // The sooner flush covers it.
+      this.coalesced.delete(id);
+    }
+    for (const key of coalescedKeys) {
+      const id = sseKeyDedupeId(key);
+      if (!this.pending.has(id)) this.coalesced.set(id, key);
+    }
+
+    if (immediate) {
+      this.flush();
+      return;
+    }
+    if (this.coalesced.size > 0) {
+      this.coalesceTimer ??= setTimeout(() => this.flushCoalesced(), coalesceMs);
+    }
+    if (keys.length === 0) return;
+    if (debounceMs <= 0) {
+      this.flushPending();
+      return;
+    }
+    if (maxWaitMs !== undefined) {
+      this.maxWaitTimer ??= setTimeout(() => this.flushPending(), maxWaitMs);
+    }
+    if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => this.flushPending(), debounceMs);
+  }
+
+  /** Deliver everything now, coalesced keys included. */
+  flush() {
+    this.flushPending();
+    this.flushCoalesced();
+  }
+
+  /** Drop everything undelivered. */
+  clear() {
+    this.takePending();
+    this.takeCoalesced();
+  }
+
+  private flushPending() {
+    const keys = this.takePending();
+    if (keys.length > 0) this.deliver(keys);
+  }
+
+  private flushCoalesced() {
+    const keys = this.takeCoalesced();
+    if (keys.length > 0) this.deliver(keys);
+  }
+
+  private takePending(): KeyOrMatcher[] {
+    if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
+    if (this.maxWaitTimer !== null) clearTimeout(this.maxWaitTimer);
+    this.debounceTimer = null;
+    this.maxWaitTimer = null;
+    const keys = [...this.pending.values()];
+    this.pending.clear();
+    return keys;
+  }
+
+  private takeCoalesced(): KeyOrMatcher[] {
+    if (this.coalesceTimer !== null) clearTimeout(this.coalesceTimer);
+    this.coalesceTimer = null;
+    const keys = [...this.coalesced.values()];
+    this.coalesced.clear();
+    return keys;
+  }
+}
+
+/** Deliver keys to every mutator subscribed, each once however often it subscribed. */
+export function deliverTo(mutators: ReadonlyMap<MutateFn, number>) {
+  return (keys: KeyOrMatcher[]) => {
+    for (const mutator of mutators.keys()) {
+      for (const key of keys) {
+        void mutator(key);
+      }
+    }
+  };
 }
 
 export function sseKeyDedupeId(key: KeyOrMatcher): string {
@@ -49,6 +163,7 @@ export function subscribeToSharedEventSource<TPayload extends EventPayload>({
   eventSourceFactory = createBrowserEventSource,
   debounceMs = 300,
   maxWaitMs,
+  coalesceMs,
 }: {
   subscriptions: Map<string, SharedEventSubscription>;
   subscriptionKey: string;
@@ -56,21 +171,17 @@ export function subscribeToSharedEventSource<TPayload extends EventPayload>({
   mutate: MutateFn;
   resolveInvalidation: (payload: TPayload) => EventInvalidation;
   eventSourceFactory?: (url: string) => EventSourceLike;
-  debounceMs?: number;
-  /** Flush pending keys within this interval, even while events keep arriving. */
-  maxWaitMs?: number;
-}): () => void {
+} & Partial<InvalidationTiming>): () => void {
   let subscription = subscriptions.get(subscriptionKey);
   if (!subscription) {
     const source = eventSourceFactory(url);
+    const mutators = new Map<MutateFn, number>();
     subscription = {
       source,
       refcount: 0,
-      mutators: new Map(),
+      mutators,
       resolvers: new Map(),
-      pendingKeys: new Map(),
-      debounceTimer: null,
-      maxWaitTimer: null,
+      queue: new InvalidationQueue(deliverTo(mutators)),
     };
     subscriptions.set(subscriptionKey, subscription);
 
@@ -85,19 +196,22 @@ export function subscribeToSharedEventSource<TPayload extends EventPayload>({
         return;
       }
 
-      const keys = new Map<string, KeyOrMatcher>();
+      const keys: KeyOrMatcher[] = [];
+      const coalescedKeys: KeyOrMatcher[] = [];
       let close = false;
       let immediate = false;
       for (const resolver of current.resolvers.values()) {
         const invalidation = resolver(payload);
-        for (const key of invalidation.keys) {
-          keys.set(sseKeyDedupeId(key), key);
-        }
+        keys.push(...invalidation.keys);
+        coalescedKeys.push(...(invalidation.coalescedKeys ?? []));
         close ||= Boolean(invalidation.close);
         immediate ||= Boolean(invalidation.immediate);
       }
 
-      queueInvalidations(current, [...keys.values()], { debounceMs, maxWaitMs, immediate });
+      current.queue.add(
+        { keys, coalescedKeys, immediate },
+        { debounceMs, maxWaitMs, coalesceMs },
+      );
 
       if (close) {
         closeSharedEventSource(subscriptions, subscriptionKey, { flushPending: true });
@@ -133,54 +247,6 @@ export function subscribeToSharedEventSource<TPayload extends EventPayload>({
   };
 }
 
-function queueInvalidations(
-  subscription: SharedEventSubscription,
-  keys: KeyOrMatcher[],
-  {
-    debounceMs,
-    maxWaitMs,
-    immediate,
-  }: {
-    debounceMs: number;
-    maxWaitMs?: number;
-    immediate?: boolean;
-  },
-) {
-  if (keys.length === 0) return;
-  for (const key of keys) {
-    subscription.pendingKeys.set(sseKeyDedupeId(key), key);
-  }
-
-  if (immediate || debounceMs <= 0) {
-    flushInvalidations(subscription);
-    return;
-  }
-
-  if (maxWaitMs !== undefined && subscription.maxWaitTimer === null) {
-    subscription.maxWaitTimer = setTimeout(() => flushInvalidations(subscription), maxWaitMs);
-  }
-  if (subscription.debounceTimer) {
-    clearTimeout(subscription.debounceTimer);
-  }
-  subscription.debounceTimer = setTimeout(() => {
-    subscription.debounceTimer = null;
-    flushInvalidations(subscription);
-  }, debounceMs);
-}
-
-function flushInvalidations(subscription: SharedEventSubscription) {
-  clearInvalidationTimers(subscription);
-  if (subscription.pendingKeys.size === 0) return;
-  const keys = [...subscription.pendingKeys.values()];
-  subscription.pendingKeys.clear();
-
-  for (const mutator of subscription.mutators.keys()) {
-    for (const key of keys) {
-      void mutator(key);
-    }
-  }
-}
-
 function closeSharedEventSource(
   subscriptions: Map<string, SharedEventSubscription>,
   subscriptionKey: string,
@@ -189,19 +255,10 @@ function closeSharedEventSource(
   const subscription = subscriptions.get(subscriptionKey);
   if (!subscription) return;
 
-  if (flushPending) {
-    flushInvalidations(subscription);
-  }
-  clearInvalidationTimers(subscription);
+  if (flushPending) subscription.queue.flush();
+  subscription.queue.clear();
   subscription.source.close();
   subscriptions.delete(subscriptionKey);
-}
-
-function clearInvalidationTimers(subscription: SharedEventSubscription) {
-  if (subscription.debounceTimer !== null) clearTimeout(subscription.debounceTimer);
-  if (subscription.maxWaitTimer !== null) clearTimeout(subscription.maxWaitTimer);
-  subscription.debounceTimer = null;
-  subscription.maxWaitTimer = null;
 }
 
 function stringifyKeyValue(value: unknown): string {

@@ -1,0 +1,57 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import TestRenderer, { act } from "react-test-renderer";
+import { MemoryRouter } from "react-router";
+import type { AttentionItem } from "@qltysh/fabro-api-client";
+
+import { makeAttentionItem } from "../../lib/project-fixtures";
+import { setupReactTestEnv, textContent } from "../../lib/test-utils";
+
+let attention: AttentionItem[] = [];
+let renderer: TestRenderer.ReactTestRenderer;
+let teardown: () => void;
+
+mock.module("../../lib/queries", () => ({
+  useProjectAttention: () => ({ data: { data: attention }, isLoading: false, error: undefined }),
+}));
+
+const { AttentionPanel } = await import("./attention-panel");
+mock.restore();
+
+function kindLabel(text: string) {
+  return renderer.root.find(
+    (node) => node.type === "span" && typeof node.props.className === "string"
+      && node.props.className.includes("w-20") && textContent(node) === text,
+  );
+}
+
+describe("AttentionPanel", () => {
+  beforeEach(() => {
+    teardown = setupReactTestEnv();
+  });
+
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    teardown();
+  });
+
+  test("colors questions and approvals amber, failures coral", () => {
+    attention = [
+      makeAttentionItem({ kind: "question", run_id: "run-q", workflow: "Deliver" }),
+      makeAttentionItem({ kind: "approval", run_id: "run-a" }),
+      makeAttentionItem({ kind: "failed", run_id: "run-f" }),
+    ];
+    act(() => {
+      renderer = TestRenderer.create(
+        <MemoryRouter>
+          <AttentionPanel projectId="web-app" />
+        </MemoryRouter>,
+      );
+    });
+
+    expect(kindLabel("Question").props.className).toContain("text-amber");
+    expect(kindLabel("Approval").props.className).toContain("text-amber");
+    expect(kindLabel("Failed").props.className).toContain("text-coral");
+    expect(kindLabel("Question").props.className).not.toContain("text-mint");
+    expect(textContent(renderer.root)).toContain("Deliver");
+  });
+});

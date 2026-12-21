@@ -15,10 +15,12 @@ export function RunFailureBanner({ failure }: { failure: RunFailureView }) {
             <span className="block text-sm/5 font-medium text-fg">
               {failure.stage ? (
                 <>
-                  Stopped at <span className="font-mono text-[0.8125rem]">{failure.stage}</span>
-                  <span className="mx-2 text-fg-muted" aria-hidden="true">
+                  Stopped at <span className="font-mono text-[0.8125rem]">{failure.stage}</span>{" "}
+                  {/* Real spaces around the dot, so copied text reads
+                      "Stopped at spec.rejected · …". */}
+                  <span className="mx-1 text-fg-muted" aria-hidden="true">
                     ·
-                  </span>
+                  </span>{" "}
                 </>
               ) : null}
               {failure.headline}

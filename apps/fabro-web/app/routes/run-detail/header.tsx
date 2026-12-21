@@ -7,6 +7,7 @@ import {
   FolderIcon,
   RectangleStackIcon,
   SignalIcon,
+  Squares2X2Icon,
 } from "@heroicons/react/20/solid";
 import { Link } from "react-router";
 
@@ -32,12 +33,14 @@ import type { Run } from "../../data/runs";
 import {
   formatAbsoluteTs,
   formatDurationMs,
+  formatDurationSecs,
   formatRelativeTime,
 } from "../../lib/format";
 import { classNames } from "../../lib/class-names";
 import { pullRequestStatus } from "../../lib/pull-request-status";
 import { useRunPullRequest } from "../../lib/queries";
 import { sandboxRuntime } from "../../lib/run-sandbox-lifecycle";
+import { elapsedSecsSince } from "../../lib/time";
 import { ActionsMenu, type ActionsMenuProps } from "./actions";
 import type { RunDetailRun } from "./model";
 
@@ -49,6 +52,37 @@ export interface RunDetailHeaderActions {
   };
   menu: ActionsMenuProps;
   askTrigger: ReactNode;
+}
+
+/** The header's status phrase: a run blocked on a person reads "Blocked ·
+ * Awaiting input", in the stage vocabulary for a human gate. */
+export function runHeaderStatusLabel(summary: Pick<Run, "lifecycle">, label: string): string {
+  const status = summary.lifecycle.status;
+  if (status.kind === "blocked" && status.blocked_reason === "human_input_required") {
+    return "Blocked · Awaiting input";
+  }
+  return label;
+}
+
+const LIVE_CLOCK_STATUSES: ReadonlySet<string> = new Set(["starting", "running", "blocked"]);
+
+/** Whether the run's duration is still growing, so the header counts it up. */
+export function runClockIsLive(summary: Pick<Run, "lifecycle" | "timestamps">): boolean {
+  return (
+    summary.timestamps.completed_at == null &&
+    LIVE_CLOCK_STATUSES.has(summary.lifecycle.status.kind)
+  );
+}
+
+/** The run's duration as of `now`, in the stage sidebar's format, while it is
+ * live; `null` once it is settled or when the run has not started. */
+export function liveRunElapsed(
+  summary: Pick<Run, "lifecycle" | "timestamps">,
+  now: number,
+): string | null {
+  if (!runClockIsLive(summary)) return null;
+  const secs = elapsedSecsSince(summary.timestamps.started_at, now);
+  return secs === null ? null : formatDurationSecs(secs);
 }
 
 export function RunDetailHeader({
@@ -74,10 +108,19 @@ export function RunDetailHeader({
     summary.workflow.node_count > 0 ||
     summary.workflow.edge_count > 0 ||
     Object.keys(summary.labels).length > 0;
+  const elapsed = liveRunElapsed(summary, now) ?? run.elapsed;
+  const durationChip = elapsed ? (
+    <span className="flex items-center gap-1.5 font-mono text-xs text-fg-muted tabular-nums">
+      <ClockIcon className="size-3.5" aria-hidden="true" />
+      {elapsed}
+    </span>
+  ) : null;
   const statusBadge = (
     <span className="flex items-center gap-1.5">
       <span className={`size-2 rounded-full ${run.statusDot}`} />
-      <span className={`font-medium ${run.statusText}`}>{run.statusLabel}</span>
+      <span className={`font-medium ${run.statusText}`}>
+        {runHeaderStatusLabel(summary, run.statusLabel)}
+      </span>
     </span>
   );
   const repoChip = (
@@ -86,6 +129,21 @@ export function RunDetailHeader({
       {run.repo}
     </span>
   );
+  const project = summary.project;
+  const projectHref = project ? `/projects/${encodeURIComponent(project.id)}` : null;
+  const projectMatchesRepo =
+    project != null && project.name.toLowerCase() === run.repo.toLowerCase();
+  const projectChip =
+    project && projectHref ? (
+      <Link
+        to={projectHref}
+        title={`Open project ${project.name}`}
+        className="flex items-center gap-1.5 text-xs text-fg-3 hover:text-fg"
+      >
+        <Squares2X2Icon className="size-3.5" aria-hidden="true" />
+        {project.name}
+      </Link>
+    ) : null;
   const workflowChip = (
     <span className="flex items-center gap-1.5 font-mono text-xs text-fg-muted">
       <RectangleStackIcon className="size-3.5" aria-hidden="true" />
@@ -99,12 +157,23 @@ export function RunDetailHeader({
   return (
     <>
       <nav
+        aria-label="Breadcrumb"
         className={classNames(
           "mb-4 flex items-center gap-1 text-sm text-fg-muted",
           fullHeight && "shrink-0",
         )}
       >
-        <Link to="/runs" className="text-fg-3 hover:text-fg">Runs</Link>
+        {project && projectHref ? (
+          <>
+            <Link to="/projects" className="text-fg-3 hover:text-fg">Projects</Link>
+            <ChevronRightIcon className="size-3" aria-hidden="true" />
+            <Link to={projectHref} className="text-fg-3 hover:text-fg">
+              {project.name}
+            </Link>
+          </>
+        ) : (
+          <Link to="/runs" className="text-fg-3 hover:text-fg">Runs</Link>
+        )}
         <ChevronRightIcon className="size-3" />
         <Link
           to={`/runs?workflow=${encodeURIComponent(run.workflow)}`}
@@ -132,19 +201,39 @@ export function RunDetailHeader({
             ) : (
               statusBadge
             )}
-            {summary.repository ? (
-              <HoverCard
-                content={
-                  <RepositoryPopover
-                    repository={summary.repository}
-                    cloneBranch={sandboxRuntime(summary.sandbox)?.clone_branch}
-                  />
-                }
-              >
-                {repoChip}
-              </HoverCard>
+            {projectMatchesRepo ? (
+              summary.repository ? (
+                <HoverCard
+                  content={
+                    <RepositoryPopover
+                      repository={summary.repository}
+                      cloneBranch={sandboxRuntime(summary.sandbox)?.clone_branch}
+                    />
+                  }
+                >
+                  {projectChip}
+                </HoverCard>
+              ) : (
+                projectChip
+              )
             ) : (
-              repoChip
+              <>
+                {projectChip}
+                {summary.repository ? (
+                  <HoverCard
+                    content={
+                      <RepositoryPopover
+                        repository={summary.repository}
+                        cloneBranch={sandboxRuntime(summary.sandbox)?.clone_branch}
+                      />
+                    }
+                  >
+                    {repoChip}
+                  </HoverCard>
+                ) : (
+                  repoChip
+                )}
+              </>
             )}
             {showWorkflowPopover ? (
               <HoverCard
@@ -157,7 +246,7 @@ export function RunDetailHeader({
             ) : (
               workflowChip
             )}
-            {run.elapsed && summary.timing && (
+            {durationChip && summary.timing ? (
               <HoverCard
                 content={
                   <DurationPopover
@@ -168,11 +257,10 @@ export function RunDetailHeader({
                   />
                 }
               >
-                <span className="flex items-center gap-1.5 font-mono text-xs text-fg-muted">
-                  <ClockIcon className="size-3.5" aria-hidden="true" />
-                  {run.elapsed}
-                </span>
+                {durationChip}
               </HoverCard>
+            ) : (
+              durationChip
             )}
             {run.lastEventAt && (
               <Tooltip label={`Last event ${formatAbsoluteTs(run.lastEventAt)}`}>

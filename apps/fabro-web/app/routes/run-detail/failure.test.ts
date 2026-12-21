@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { RunProjection } from "@qltysh/fabro-api-client";
+import type { RunProjection, RunStreamItem } from "@qltysh/fabro-api-client";
 
-import { buildRunFailureView } from "./failure";
+import { buildRunFailureView, humanRejection } from "./failure";
 
 type State = Pick<RunProjection, "status" | "conclusion" | "stages">;
 
@@ -214,5 +214,105 @@ describe("buildRunFailureView", () => {
   test("shows nothing for runs that didn't fail", () => {
     expect(buildRunFailureView({ status: { kind: "succeeded" }, stages: {} } as State)).toBeNull();
     expect(buildRunFailureView(null)).toBeNull();
+  });
+});
+
+// The deliver workflow's spec gate: `[A] Approve` goes on, `[X] Reject` routes
+// to `spec.rejected`, whose script exits 1.
+const GATE_NODE = {
+  name: "spec.gate",
+  kind: "attractor/human",
+  meta: {
+    kind: "human",
+    edges: {
+      "5": { to: "spec.done", label: "[A] Approve" },
+      "6": { to: "spec.rejected", label: "[X] Reject" },
+    },
+  },
+};
+
+function petri(seq: number, subjectNode: unknown, body: unknown, derived: unknown): RunStreamItem {
+  return {
+    kind: "petri",
+    stream_seq: seq,
+    recorded_at: seq,
+    item: { subject: { node: subjectNode, firing: 2 }, record: { body }, derived },
+  } as unknown as RunStreamItem;
+}
+
+function platform(seq: number, record: unknown): RunStreamItem {
+  return { kind: "platform", stream_seq: seq, recorded_at: seq, item: { seq, record } } as unknown as RunStreamItem;
+}
+
+function rejectionStream(edge = 6, target = "spec.rejected"): RunStreamItem[] {
+  return [
+    petri(1, GATE_NODE, { event: "step.progress.recorded" }, {
+      parsed: { kind: "question", question: { id: "spec.gate#2", text: "Review the spec." } },
+    }),
+    petri(2, GATE_NODE, { event: "control.requested" }, { answer: { question: "spec.gate#2", choice: "X" } }),
+    platform(3, {
+      kind: "interview.answered",
+      question: "spec.gate#2",
+      principal: { kind: "user", login: "mkennedy" },
+      answer: "X",
+    }),
+    petri(4, GATE_NODE, { event: "route.applied", kind: "edge", edge }, { target: { name: target } }),
+  ];
+}
+
+const rejectedRun = failedRun(
+  {
+    message: "script exited with status 1",
+    exec_output_tail: { stderr: "the spec was rejected by the reviewer\n" },
+  },
+  {
+    runStages: stages(
+      ["spec.gate@1", "succeeded", "2026-12-21T10:00:00Z"],
+      ["spec.rejected@1", "failed", "2026-12-21T10:05:00Z"],
+    ),
+  },
+);
+
+describe("a run a reviewer rejected", () => {
+  test("reads the gate's route and answer, not the step's exit status", () => {
+    const failure = buildRunFailureView(rejectedRun, { stream: rejectionStream() });
+    expect(failure).toMatchObject({
+      stage: "spec.rejected",
+      headline: "Spec rejected by reviewer",
+    });
+    expect(failure?.headline).not.toContain("exited with status");
+    expect(failure?.nextStep).toBe(
+      "mkennedy chose “Reject” at spec.gate, which stops the run. To run it again, choose Retry from Actions.",
+    );
+    // The step's own words stay under Details.
+    expect(failure?.output).toContain("the spec was rejected by the reviewer");
+  });
+
+  test("names the gate itself when it sits outside an imported workflow", () => {
+    const node = { ...GATE_NODE, name: "gate" };
+    const stream = rejectionStream().map((item) => {
+      const inner = (item as unknown as { item: { subject?: { node: unknown } } }).item;
+      if (inner.subject) inner.subject.node = node;
+      return item;
+    });
+    const run = failedRun(
+      { message: "script exited with status 1" },
+      { runStages: stages(["gate@1", "succeeded", "2026-12-21T10:00:00Z"], ["spec.rejected@1", "failed", "2026-12-21T10:05:00Z"]) },
+    );
+    expect(buildRunFailureView(run, { stream })?.headline).toBe("Rejected at gate");
+  });
+
+  test("keeps the exit status for a step reached on an approval", () => {
+    const run = failedRun(
+      { message: "script exited with status 1" },
+      { runStages: stages(["spec.gate@1", "succeeded", "2026-12-21T10:00:00Z"], ["spec.done@1", "failed", "2026-12-21T10:05:00Z"]) },
+    );
+    const failure = buildRunFailureView(run, { stream: rejectionStream(5, "spec.done") });
+    expect(failure?.headline).toBe("The step's command exited with status 1");
+    expect(humanRejection(rejectionStream(5, "spec.done"), "spec.done@1")).toBeNull();
+  });
+
+  test("falls back to the exit status before the stream has loaded", () => {
+    expect(buildRunFailureView(rejectedRun)?.headline).toBe("The step's command exited with status 1");
   });
 });

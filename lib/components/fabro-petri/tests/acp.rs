@@ -265,6 +265,60 @@ async fn prompt_stages_on_the_settings_default_backend_project_the_agents_answer
     assert_on_acp(&stages);
 }
 
+/// An agent stage on ACP projects its session the way a Pebble stage
+/// does: the tool it called, the file the call read (its input arriving on
+/// an update after the call was created empty), the agent's commands as
+/// skills, the context window its `usage_update` reported, and the model
+/// that report names in place of the agent's program.
+#[tokio::test]
+async fn an_acp_agent_stage_projects_its_session_like_a_pebble_stage() {
+    let quote = |text: &str| serde_json::to_string(text).expect("a string serializes");
+    let settings = format!(
+        "_version = 1\n\n[run.agent]\nbackend = \"acp\"\n\n[run.agent.acp.config]\n\
+         command = \"python3\"\nargs = [{script}]\n\
+         env = {{ ACP_REPLIES = {replies}, ACP_TELEMETRY = \"1\" }}\n",
+        script = quote(&agent_script().display().to_string()),
+        replies = quote(&replies()),
+    );
+
+    let stages = run_and_project("", "", Some(settings)).await;
+    for stage in &stages {
+        let agent = stage.agent.as_ref().expect("the agent projection");
+        let tools: Vec<_> = stage
+            .agent_tools
+            .iter()
+            .map(|tool| (tool.name.as_str(), tool.invoked))
+            .collect();
+        assert_eq!(tools, [("Read", true)], "{:?}", stage.agent_tools);
+        assert_eq!(agent.totals.files_touched, ["/workspace/README.md"]);
+        assert_eq!(agent.tools["Read"].open, 0, "the call was retired");
+        let skills: Vec<_> = agent
+            .skills
+            .available
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect();
+        assert_eq!(skills, ["review"]);
+        let window = agent
+            .totals
+            .context_window
+            .as_ref()
+            .expect("the reported context window");
+        assert_eq!(window.context_window_tokens, 200_000);
+        assert_eq!(window.model, "claude-sonnet-5-5");
+        let used = stage.provider_used.as_ref().expect("the ACP identity");
+        assert_eq!(used.mode, StageModelUsage::MODE_ACP, "{used:?}");
+        assert_eq!(used.model.as_deref(), Some("claude-sonnet-5-5"), "{used:?}");
+        assert!(stage.tool_batch.is_none() && stage.acp_started_at.is_none());
+    }
+    // The agent stage's two turns (the answer, then its repair) each
+    // called the tool.
+    let review = &stages[2];
+    let agent = review.agent.as_ref().expect("the agent projection");
+    assert_eq!(agent.tools["Read"].calls, 2);
+    assert!(review.timing.is_some(), "the finished stage's timing");
+}
+
 /// A catalog agent named by `id`, with the catalog's default model and
 /// effort: every stage asks the agent for them, and each projected stage
 /// names the model and effort the agent then reports. A stage's own

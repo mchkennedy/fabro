@@ -238,8 +238,11 @@ describe("a human gate answered through the API", () => {
       />,
     );
     expect(html).toContain("Go?");
-    expect(html).toContain("[Y] Yes");
-    expect(html).toContain("[N] No");
+    // Each option shows its key once, as a keycap, beside the label without
+    // the label's own `[Y]` accelerator.
+    expect(html).toContain('"Yes"');
+    expect(html).toContain('"No"');
+    expect(html).not.toContain("[Y] Yes");
     expect(html).toContain("dev");
     expect(html).not.toContain("pending");
   });

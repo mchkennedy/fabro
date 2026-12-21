@@ -3,16 +3,17 @@ use std::collections::HashMap;
 
 use chrono::{TimeZone, Utc};
 use fabro_api::types::{
-    AutomationRef as ApiAutomationRef, RepositoryRef as ApiRepositoryRef, Run as ApiRun,
-    RunApproval as ApiRunApproval, RunApprovalState as ApiRunApprovalState,
-    RunRunnableSource as ApiRunRunnableSource, RunSize as ApiRunSize,
+    AutomationRef as ApiAutomationRef, ProjectRef as ApiProjectRef,
+    RepositoryRef as ApiRepositoryRef, Run as ApiRun, RunApproval as ApiRunApproval,
+    RunApprovalState as ApiRunApprovalState, RunRunnableSource as ApiRunRunnableSource,
+    RunSize as ApiRunSize,
 };
 use fabro_types::status::{RunStatus, SuccessReason};
 use fabro_types::{
-    AgentBackend, AskFabro, AskFabroUnavailableReason, AutomationRef, DiffSummary, PullRequestLink,
-    RepositoryProvider, RepositoryRef, ResolvedAutomationGitWorkflowSource, Run, RunApproval,
-    RunApprovalState, RunId, RunLifecycle, RunLinks, RunOrigin, RunRunnableSource, RunSize,
-    RunTimestamps, RunTiming, WorkflowRef, fixtures, test_support,
+    AgentBackend, AskFabro, AskFabroUnavailableReason, AutomationRef, DiffSummary, ProjectRef,
+    PullRequestLink, RepositoryProvider, RepositoryRef, ResolvedAutomationGitWorkflowSource, Run,
+    RunApproval, RunApprovalState, RunId, RunLifecycle, RunLinks, RunOrigin, RunRunnableSource,
+    RunSize, RunTimestamps, RunTiming, WorkflowRef, fixtures, test_support,
 };
 use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
 use serde_json::json;
@@ -26,6 +27,61 @@ fn run_summary_reuses_domain_types() {
     assert_same_type::<ApiRunRunnableSource, RunRunnableSource>();
     assert_same_type::<ApiRunSize, RunSize>();
     assert_same_type::<ApiAutomationRef, AutomationRef>();
+    assert_same_type::<ApiProjectRef, ProjectRef>();
+}
+
+#[test]
+fn project_ref_json_matches_openapi_shape() {
+    let project = ProjectRef {
+        id:   "fabro".to_string(),
+        name: "Fabro".to_string(),
+    };
+    let value = serde_json::to_value(&project).unwrap();
+    assert_eq!(value, json!({ "id": "fabro", "name": "Fabro" }));
+    assert_eq!(
+        serde_json::from_value::<ProjectRef>(value).unwrap(),
+        project
+    );
+}
+
+#[test]
+fn run_project_is_optional_on_the_wire() {
+    let mut value = json!({
+        "id": RunId::with_timestamp(Utc.with_ymd_and_hms(2026, 4, 20, 12, 0, 0).unwrap(), 7)
+            .to_string(),
+        "goal": "ship it",
+        "title": "ship it",
+        "workflow": { "slug": null, "name": null, "graph_name": null },
+        "origin": { "kind": "api" },
+        "labels": {},
+        "lifecycle": { "status": { "kind": "running" }, "archived": false },
+        "created_by": test_support::test_principal(),
+        "models": [],
+        "timestamps": {
+            "created_at": "2026-04-20T12:00:00Z",
+            "started_at": null,
+            "last_event_at": null,
+            "completed_at": null
+        },
+        "links": { "web": null }
+    });
+    let run: Run = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(run.project, None);
+    assert!(serde_json::to_value(&run).unwrap().get("project").is_none());
+
+    value["project"] = json!({ "id": "fabro", "name": "Fabro" });
+    let run: Run = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        run.project,
+        Some(ProjectRef {
+            id:   "fabro".to_string(),
+            name: "Fabro".to_string(),
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&run).unwrap()["project"],
+        json!({ "id": "fabro", "name": "Fabro" })
+    );
 }
 
 #[test]
@@ -96,6 +152,7 @@ fn run_summary_json_matches_openapi_shape() {
             origin_url: None,
             provider:   RepositoryProvider::Unknown,
         }),
+        project:          None,
         created_by:       test_support::test_principal(),
         origin:           RunOrigin::default(),
         labels:           HashMap::from([("team".to_string(), "core".to_string())]),

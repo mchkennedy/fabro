@@ -181,24 +181,27 @@ fn demo_catalog(project: &Project) -> ProjectWorkflowCatalog {
         commit:    "4f1c2a9e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39".to_string(),
         workflows: vec![
             ProjectWorkflow {
-                slug:        "brief".to_string(),
-                description: Some(
+                slug:         "brief".to_string(),
+                description:  Some(
                     "Investigate a request and report findings, assumptions and unknowns"
                         .to_string(),
                 ),
-                inputs:      request_inputs(),
+                inputs:       request_inputs(),
+                pull_request: None,
             },
             ProjectWorkflow {
-                slug:        "explore".to_string(),
-                description: Some(
+                slug:         "explore".to_string(),
+                description:  Some(
                     "Compare options with cheap spikes and write up the decision".to_string(),
                 ),
-                inputs:      request_inputs(),
+                inputs:       request_inputs(),
+                pull_request: None,
             },
             ProjectWorkflow {
-                slug:        "implement".to_string(),
-                description: Some("Implement an approved plan".to_string()),
-                inputs:      vec![input("slug", serde_json::Value::Null, true)],
+                slug:         "implement".to_string(),
+                description:  Some("Implement an approved plan".to_string()),
+                inputs:       vec![input("slug", serde_json::Value::Null, true)],
+                pull_request: None,
             },
         ],
     }

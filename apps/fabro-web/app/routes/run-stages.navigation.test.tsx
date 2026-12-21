@@ -64,6 +64,8 @@ mock.module("../lib/queries", () => ({
   useRunState: () => ({ data: projection }),
   useRunStream: () => ({ data: stream }),
   useRunStageContextWindow: () => ({ data: undefined }),
+  useRunQuestions: () => ({ data: undefined }),
+  useRunFiles: () => ({ data: undefined }),
   useRunStageLog: (_runId: string, stageId: string) => {
     logRequests.push(stageId);
     const output = Buffer.from(`output:${stageId}`, "utf8");

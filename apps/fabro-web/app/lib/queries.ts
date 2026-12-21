@@ -39,6 +39,7 @@ import type {
   PullRequestResponse,
   RunAgentDefault,
   RunArtifactListResponse,
+  RunGraphFilesResponse,
   RunProjection,
   Run,
   RunStreamItem,
@@ -93,6 +94,7 @@ import {
   type RunGraphDirection,
 } from "./query-keys";
 import { isTerminalRunStatus } from "./run-actions";
+import { readRunStream } from "./run-stream";
 
 const immutableOptions: SWRConfiguration = {
   revalidateIfStale: false,
@@ -351,10 +353,35 @@ export function useRunStages(id: string | undefined) {
   );
 }
 
-export function useRunGraph(id: string | undefined, direction?: RunGraphDirection) {
+/**
+ * The run's rendered graph SVG. `expand` is the comma-separated list of
+ * subworkflow prefixes to draw as clusters (or `all`); omitted draws every
+ * subworkflow collapsed. The previous SVG stays while an expand/collapse
+ * refetches, so the graph never blanks.
+ */
+export function useRunGraph(
+  id: string | undefined,
+  direction?: RunGraphDirection,
+  expand?: string,
+) {
+  // The collapsed render keeps the shared key, which run events invalidate.
+  const key = id
+    ? expand
+      ? ([...queryKeys.runs.graph(id, direction), expand] as const)
+      : queryKeys.runs.graph(id, direction)
+    : null;
   return useSWR<string | null>(
-    id ? queryKeys.runs.graph(id, direction) : null,
-    () => apiNullableData(() => runsApi.retrieveRunGraph(id!, direction)),
+    key,
+    () => apiNullableData(() => runsApi.retrieveRunGraph(id!, direction, expand)),
+    { keepPreviousData: true },
+  );
+}
+
+/** Every workflow file the run's graph was built from: the root first, then imports. */
+export function useRunGraphFiles(id: string | undefined) {
+  return useSWR<RunGraphFilesResponse | null>(
+    id ? ([...queryKeys.runs.graphSource(id), "files"] as const) : null,
+    () => apiNullableData(() => runsApi.listRunGraphFiles(id!)),
   );
 }
 
@@ -487,29 +514,16 @@ export function useRunStageContextWindow(
 }
 
 const STREAM_PAGE_LIMIT = 1000;
-const STREAM_MAX_PAGES = 50;
 
 /**
- * Every item of a run's stream (`GET /runs/{id}/events`), paged by `after`
- * (the last `stream_seq` seen).
+ * Every item of a run's stream (`GET /runs/{id}/events`). The first read
+ * pages from the start; later ones ask only for what follows the last
+ * `stream_seq` read, until a rewind resets it (`run-stream.ts`).
  */
-async function fetchRunStream(id: string): Promise<RunStreamItem[]> {
-  const items: RunStreamItem[] = [];
-  let after = 0;
-  for (let pages = 0; pages < STREAM_MAX_PAGES; pages += 1) {
-    const page = await apiData(() =>
-      runInternalsApi.listRunEvents(id, STREAM_PAGE_LIMIT, after),
-    );
-    if (page.data.length === 0) return items;
-    items.push(...page.data);
-    const last = page.data[page.data.length - 1];
-    if (!page.meta.has_more || last.stream_seq <= after) return items;
-    after = last.stream_seq;
-  }
-  console.warn(
-    `Stopped run stream fetch for ${id} after ${STREAM_MAX_PAGES} pages and ${items.length} items because the safety cap was reached.`,
+export function fetchRunStream(id: string): Promise<RunStreamItem[]> {
+  return readRunStream(id, (after) =>
+    apiData(() => runInternalsApi.listRunEvents(id, STREAM_PAGE_LIMIT, after)),
   );
-  return items;
 }
 
 /** A run's stream: Petri's events and Fabro's platform records, in order. */
@@ -517,6 +531,9 @@ export function useRunStream(id: string | undefined) {
   return useSWR<RunStreamItem[]>(
     id ? queryKeys.runs.stream(id) : null,
     () => fetchRunStream(id!),
+    // An unchanged stream is the same array, so identity is the comparison;
+    // the default would hash every item on every revalidation.
+    { compare: Object.is },
   );
 }
 

@@ -3,9 +3,25 @@ import {
   FailureReason,
   type ExecOutputTail,
   type RunProjection,
+  type RunStreamItem,
 } from "@qltysh/fabro-api-client";
 
+import { labelTone } from "../../components/interview-answer-model";
+import { displayLabel } from "../../components/interview-label";
+import { principalLabel } from "../../components/stage-renderers/helpers";
+import {
+  isPlatformItem,
+  petriEventName,
+  petriParsed,
+  platformRecordKind,
+} from "../../lib/petri-stream";
 import { formatStageLabel } from "../../lib/stage-sidebar";
+import {
+  getObject,
+  getString,
+  isRecord,
+  type UnknownRecord,
+} from "../../lib/unknown";
 
 /** Lines of a failed command's output shown on the page. */
 const OUTPUT_LINES = 12;
@@ -35,6 +51,12 @@ export interface RunFailureContext {
   providerNames?: ReadonlyMap<string, string>;
   /** The run summary's `lifecycle.error`, the only reason a dead run records. */
   lifecycleError?: string | null;
+  /**
+   * The run's stream, when loaded. A step a human gate routed to on a
+   * rejection reads as that rejection, from the gate's route and answer,
+   * rather than as the step's own exit status.
+   */
+  stream?: readonly RunStreamItem[] | null;
 }
 
 /**
@@ -44,7 +66,7 @@ export interface RunFailureContext {
  */
 export function buildRunFailureView(
   state: FailureState | null | undefined,
-  { providerNames = new Map(), lifecycleError = null }: RunFailureContext = {},
+  { providerNames = new Map(), lifecycleError = null, stream = null }: RunFailureContext = {},
 ): RunFailureView | null {
   const kind = state?.status?.kind;
   if (!state || (kind !== "failed" && kind !== "dead")) return null;
@@ -61,8 +83,10 @@ export function buildRunFailureView(
     outputTail(failure.detail.exec_output_tail) ??
     (request || !stage ? null : lastLines(state.stages[stage]?.output));
   const name = (id: string) => providerNames.get(id) ?? id;
+  const rejection = stage && stream ? humanRejection(stream, stage) : null;
   const advice =
     reasonAdvice(failure.reason, category) ??
+    (rejection ? rejectionAdvice(rejection) : null) ??
     (request
       ? requestAdvice(request, message, name(request.provider))
       : stepAdvice(message, failure.reason, category, output));
@@ -116,6 +140,132 @@ function reasonAdvice(reason: FailureReason, category: FailureCategory): Advice 
     return { headline: "The run couldn't start", nextStep: "The message under Details says why." };
   }
   return null;
+}
+
+/** A human gate's answer that routed the run to the step it stopped at. */
+export interface HumanRejection {
+  /** The gate node, e.g. `spec.gate`. */
+  gate: string;
+  /** The answer's label as the gate offered it, e.g. `Reject`. */
+  choice: string | null;
+  /** Who answered, when the answer record names them. */
+  answeredBy: string | null;
+}
+
+const REJECT_NODE_NAMES = new Set(["reject", "rejected", "deny", "denied"]);
+
+function lastSegment(node: string): string {
+  return node.slice(node.lastIndexOf(".") + 1);
+}
+
+function itemBody(item: RunStreamItem): UnknownRecord | undefined {
+  const inner = (item as { item?: unknown }).item;
+  return isRecord(inner) ? inner : undefined;
+}
+
+function subjectNodeOf(item: RunStreamItem): UnknownRecord | undefined {
+  return getObject(getObject(itemBody(item), "subject"), "node");
+}
+
+function isHumanNode(node: UnknownRecord | undefined): boolean {
+  return (
+    getString(node, "kind") === "attractor/human" ||
+    getString(getObject(node, "meta"), "kind") === "human"
+  );
+}
+
+/**
+ * The rejection behind the step a run stopped at, read from the stream: the
+ * latest route into that step from a human gate, taken on an answer the gate
+ * labels as a rejection (or into a step named for one), with who gave it.
+ * Null when the step wasn't reached that way.
+ */
+export function humanRejection(
+  stream: readonly RunStreamItem[],
+  stoppedKey: string,
+): HumanRejection | null {
+  const at = stoppedKey.lastIndexOf("@");
+  const stoppedNode = at > 0 ? stoppedKey.slice(0, at) : stoppedKey;
+
+  let taken: { index: number; gate: string; choice: string | null } | null = null;
+  for (const [index, item] of stream.entries()) {
+    if (petriEventName(item) !== "route.applied") continue;
+    const body = itemBody(item);
+    const target = getString(getObject(getObject(body, "derived"), "target"), "name");
+    if (target !== stoppedNode) continue;
+    const node = subjectNodeOf(item);
+    const gate = getString(node, "name");
+    if (!gate || !isHumanNode(node)) continue;
+    const edge = getObject(getObject(body, "record"), "body")?.edge;
+    const edges = getObject(getObject(node, "meta"), "edges");
+    const label =
+      typeof edge === "number" || typeof edge === "string"
+        ? getString(getObject(edges, String(edge)), "label")
+        : undefined;
+    taken = { index, gate, choice: label ? displayLabel(label) : null };
+  }
+  if (!taken) return null;
+
+  const rejected =
+    (taken.choice !== null && labelTone(taken.choice) === "danger") ||
+    REJECT_NODE_NAMES.has(lastSegment(stoppedNode).toLowerCase());
+  if (!rejected) return null;
+
+  // The last question the gate asked before routing, and who answered it.
+  let questionId: string | null = null;
+  for (let index = taken.index - 1; index >= 0 && questionId === null; index -= 1) {
+    const item = stream[index]!;
+    if (petriEventName(item) !== "step.progress.recorded") continue;
+    const parsed = petriParsed(item);
+    if (getString(parsed, "kind") !== "question") continue;
+    if (getString(subjectNodeOf(item), "name") !== taken.gate) continue;
+    questionId = getString(getObject(parsed, "question"), "id") ?? null;
+  }
+  let answeredBy: string | null = null;
+  if (questionId !== null) {
+    for (const item of stream) {
+      if (!isPlatformItem(item) || platformRecordKind(item) !== "interview.answered") continue;
+      const record = getObject(itemBody(item), "record");
+      if (getString(record, "question") !== questionId) continue;
+      const principal = getObject(record, "principal");
+      answeredBy = getString(principal, "login") ?? principalLabel(principal);
+    }
+  }
+  return { gate: taken.gate, choice: taken.choice, answeredBy };
+}
+
+const REJECTION_VERBS: Record<string, string> = {
+  reject: "rejected",
+  deny: "denied",
+  decline: "declined",
+  stop: "stopped",
+  abort: "aborted",
+};
+
+function humanize(segment: string): string {
+  const words = segment.replace(/[_-]+/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * `Spec rejected by reviewer` for a gate inside an imported workflow (named
+ * for the workflow), else `Rejected at <gate>`.
+ */
+export function rejectionAdvice({ gate, choice, answeredBy }: HumanRejection): Advice {
+  const first = choice?.toLowerCase().match(/^[a-z]+/)?.[0] ?? "reject";
+  const verb = REJECTION_VERBS[first] ?? (first.endsWith("ed") ? first : "rejected");
+  // A gate inside an imported workflow (`spec.gate`) is named for it.
+  const dot = gate.lastIndexOf(".");
+  const subject = dot > 0 ? humanize(lastSegment(gate.slice(0, dot))) : null;
+  const headline = subject
+    ? `${subject} ${verb} by reviewer`
+    : `${humanize(verb)} at ${gate}`;
+  const who = answeredBy ?? "The reviewer";
+  const chose = choice ? `chose “${choice}”` : "answered";
+  return {
+    headline,
+    nextStep: `${who} ${chose} at ${gate}, which stops the run. To run it again, ${RETRY}.`,
+  };
 }
 
 interface ModelRequest {

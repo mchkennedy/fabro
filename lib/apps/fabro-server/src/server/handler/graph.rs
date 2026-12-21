@@ -1,4 +1,14 @@
+use std::collections::HashMap;
 use std::sync::Arc;
+
+use fabro_api::types::{RunGraphFile, RunGraphFilesResponse};
+use fabro_dot::{GraphPosition, GraphReferenceKind, WorkflowGraph};
+use fabro_petri::admission;
+use fabro_petri::check::Admitted;
+use fabro_petri::run_graph::{self, ExpandSelection};
+use fabro_types::PetriAdmission;
+use fabro_workflow::ManifestPath;
+use fabro_workflow::workflow_bundle::RunDefinition;
 
 use super::super::{
     ApiError, AppState, AsyncWriteExt, Command, EnvVars, IntoResponse, Json, LazyLock, Path,
@@ -15,6 +25,7 @@ pub(super) fn run_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/runs/{id}/graph", get(get_graph))
         .route("/runs/{id}/graph/source", get(get_graph_source))
+        .route("/runs/{id}/graph/files", get(list_graph_files))
 }
 
 const RENDER_ERROR_PREFIX: &[u8] = b"RENDER_ERROR:";
@@ -247,16 +258,20 @@ pub(in crate::server) async fn render_graph_bytes_with_exe_override(
 struct GraphParams {
     #[serde(default)]
     direction: Option<String>,
+    #[serde(default)]
+    expand:    Option<String>,
+}
+
+/// The DOT source of a run the server is executing, when it holds one.
+fn live_run_dot_source(state: &AppState, id: &RunId) -> Option<String> {
+    let runs = state.runs.lock().expect("runs lock poisoned");
+    runs.get(id)
+        .map(|managed_run| managed_run.dot_source.clone())
+        .filter(|dot| !dot.is_empty())
 }
 
 async fn load_run_dot_source(state: &AppState, id: &RunId) -> Result<String, Response> {
-    let live_dot_source = {
-        let runs = state.runs.lock().expect("runs lock poisoned");
-        runs.get(id)
-            .map(|managed_run| managed_run.dot_source.clone())
-    };
-
-    let dot_source = if let Some(dot) = live_dot_source.filter(|d| !d.is_empty()) {
+    let dot_source = if let Some(dot) = live_run_dot_source(state, id) {
         Some(dot)
     } else {
         state
@@ -272,6 +287,55 @@ async fn load_run_dot_source(state: &AppState, id: &RunId) -> Result<String, Res
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Graph not found.").into_response())
 }
 
+/// The DOT the run page draws: the admitted graph with its imported
+/// subworkflows collapsed or expanded as `selection` says.
+async fn load_run_graph_dot(
+    state: &AppState,
+    id: &RunId,
+    selection: &ExpandSelection,
+) -> Result<String, Response> {
+    let live_source = live_run_dot_source(state, id);
+    let projection = match state.load_run_projection(id).await {
+        Ok(projection) => projection,
+        Err(err) => return live_source.ok_or_else(|| err.into_response()),
+    };
+    let spec = &projection.spec;
+    let root_source = live_source.or_else(|| spec.graph_source.clone());
+    admitted_dot_or_source(state, id, &spec.admission, root_source, selection)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Graph not found.").into_response())
+}
+
+/// The admitted graph as DOT, or `root_source` as written when the
+/// admission cannot be loaded. The admitted graph is unredacted, so its DOT
+/// passes through the redaction stored events get before it is drawn.
+async fn admitted_dot_or_source(
+    state: &AppState,
+    id: &RunId,
+    admission: &PetriAdmission,
+    root_source: Option<String>,
+    selection: &ExpandSelection,
+) -> Option<String> {
+    let graphs = match admission::load(&state.store_ref().blobs(), admission).await {
+        Ok(graphs) => graphs,
+        Err(err) => {
+            tracing::warn!(
+                run_id = %id,
+                error = %err,
+                "Run admission did not load; drawing the graph source"
+            );
+            return root_source;
+        }
+    };
+    let admitted = Admitted {
+        graph:    graphs.graph,
+        children: graphs.children,
+        warnings: Vec::new(),
+    };
+    let dot = run_graph::render_admitted_dot(&admitted, root_source.as_deref(), selection);
+    Some(fabro_redact::redact_string(&dot))
+}
+
 async fn get_graph(
     _auth: RequiredUser,
     State(state): State<Arc<AppState>>,
@@ -283,7 +347,8 @@ async fn get_graph(
         Err(response) => return response,
     };
 
-    let dot = match load_run_dot_source(&state, &id).await {
+    let selection = ExpandSelection::parse(params.expand.as_deref());
+    let dot = match load_run_graph_dot(&state, &id, &selection).await {
         Ok(dot) => dot,
         Err(response) => return response,
     };
@@ -312,5 +377,447 @@ async fn get_graph_source(
     match load_run_dot_source(&state, &id).await {
         Ok(dot) => (StatusCode::OK, [("content-type", "text/vnd.graphviz")], dot).into_response(),
         Err(response) => response,
+    }
+}
+
+/// The path a run's only graph file is served under when the run records no
+/// definition to name it.
+const FALLBACK_GRAPH_FILE_PATH: &str = "workflow.fabro";
+
+async fn list_graph_files(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let id = match parse_run_id_path(&id) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+
+    let projection = match state.load_run_projection(&id).await {
+        Ok(projection) => projection,
+        Err(err) => return err.into_response(),
+    };
+
+    let definition = match projection.spec.definition_blob.as_ref() {
+        Some(hash) => match state.store_ref().blobs().read(hash).await {
+            Ok(Some(bytes)) => match serde_json::from_slice::<RunDefinition>(&bytes) {
+                Ok(definition) => Some(definition),
+                Err(err) => {
+                    tracing::warn!(run_id = %id, error = %err, "Run definition blob did not parse; serving the graph source");
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(err) => {
+                return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+
+    let files = if let Some(definition) = definition {
+        graph_files_of(&definition)
+    } else {
+        match load_run_dot_source(&state, &id).await {
+            Ok(dot) => vec![RunGraphFile {
+                path:     FALLBACK_GRAPH_FILE_PATH.to_string(),
+                contents: dot,
+            }],
+            Err(response) => return response,
+        }
+    };
+
+    (StatusCode::OK, Json(RunGraphFilesResponse { files })).into_response()
+}
+
+/// Every workflow graph in `definition`, root first, then the rest by path:
+/// the workflows themselves and the graphs they import, which the
+/// definition holds among each workflow's other files (its prompts,
+/// scripts and config). The definition blob is unredacted, so each source
+/// passes through the redaction stored events get before it is served.
+fn graph_files_of(definition: &RunDefinition) -> Vec<RunGraphFile> {
+    let root = &definition.workflow_path;
+    let mut graphs = HashMap::<ManifestPath, &str>::new();
+    for (path, workflow) in &definition.workflows {
+        graphs.insert(path.clone(), &workflow.source);
+    }
+    for (path, workflow) in &definition.workflows {
+        let mut pending = imported_paths(path, &workflow.source);
+        while let Some(import) = pending.pop() {
+            if graphs.contains_key(&import) {
+                continue;
+            }
+            if let Some(source) = workflow.files.get(&import) {
+                pending.extend(imported_paths(&import, source));
+                graphs.insert(import, source);
+            }
+        }
+    }
+    let mut graphs = graphs.into_iter().collect::<Vec<_>>();
+    graphs.sort_by_cached_key(|(path, _)| (path != root, path.to_string()));
+    graphs
+        .into_iter()
+        .map(|(path, source)| RunGraphFile {
+            path:     path.to_string(),
+            contents: fabro_redact::redact_string(source),
+        })
+        .collect()
+}
+
+/// The graph files the graph at `path` imports. A graph that does not parse
+/// names none: its own source is still served.
+fn imported_paths(path: &ManifestPath, source: &str) -> Vec<ManifestPath> {
+    let Ok(graph) = WorkflowGraph::parse(&path.to_string(), source) else {
+        return Vec::new();
+    };
+    // The references are the same at either position but for the
+    // entrypoint's goal and stylesheet, which name no graph.
+    let Ok(references) = graph.references(GraphPosition::Imported) else {
+        return Vec::new();
+    };
+    references
+        .into_iter()
+        .filter_map(|reference| match reference.kind {
+            GraphReferenceKind::Import { reference } => {
+                ManifestPath::from_reference(path.parent_or_dot(), reference)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod graph_files_tests {
+    use std::collections::HashMap;
+
+    use fabro_workflow::ManifestPath;
+    use fabro_workflow::workflow_bundle::{BundledWorkflow, RunDefinition};
+
+    use super::graph_files_of;
+
+    fn workflow(path: &str, source: &str) -> (ManifestPath, BundledWorkflow) {
+        let path = ManifestPath::from_wire(path).unwrap();
+        (path.clone(), BundledWorkflow {
+            path,
+            source: source.to_string(),
+            config: None,
+            files: HashMap::new(),
+        })
+    }
+
+    #[test]
+    fn root_workflow_is_listed_first_then_others_by_path() {
+        let definition = RunDefinition {
+            workflow_path: ManifestPath::from_wire("workflow.fabro").unwrap(),
+            workflows:     HashMap::from([
+                workflow("lib/verify.fabro", "digraph verify {}"),
+                workflow("workflow.fabro", "digraph root {}"),
+                workflow("lib/checks.fabro", "digraph checks {}"),
+            ]),
+        };
+
+        let files = graph_files_of(&definition);
+
+        let paths = files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [
+            "workflow.fabro",
+            "lib/checks.fabro",
+            "lib/verify.fabro"
+        ]);
+        assert_eq!(files[0].contents, "digraph root {}");
+    }
+
+    #[test]
+    fn imported_graphs_are_listed_and_other_files_are_not() {
+        let path = |path: &str| ManifestPath::from_wire(path).unwrap();
+        let (root, mut workflow) = workflow(
+            "deliver/workflow.fabro",
+            r#"digraph deliver { spec [import="../spec/workflow.fabro"] }"#,
+        );
+        workflow.files = HashMap::from([
+            (
+                path("spec/workflow.fabro"),
+                r#"digraph spec {
+                    draft [prompt="@prompts/draft.md"]
+                    checks [import="../_shared/checks.fabro"]
+                }"#
+                .to_string(),
+            ),
+            // An import cycle is refused at admission; the walk still ends.
+            (
+                path("_shared/checks.fabro"),
+                r#"digraph checks { again [import="../spec/workflow.fabro"] }"#.to_string(),
+            ),
+            (path("spec/prompts/draft.md"), "Draft it".to_string()),
+            (path("unused.fabro"), "digraph unused {}".to_string()),
+        ]);
+        let definition = RunDefinition {
+            workflow_path: root.clone(),
+            workflows:     HashMap::from([(root, workflow)]),
+        };
+
+        let paths = graph_files_of(&definition)
+            .into_iter()
+            .map(|file| file.path)
+            .collect::<Vec<_>>();
+
+        assert_eq!(paths, [
+            "deliver/workflow.fabro",
+            "_shared/checks.fabro",
+            "spec/workflow.fabro",
+        ]);
+    }
+}
+
+#[cfg(test)]
+mod graph_route_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use axum::Router;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use fabro_petri::run_graph::ExpandSelection;
+    use fabro_types::{BlobHash, RunId, WorkflowPath, WorkflowVersion, fixtures};
+    use serde_json::json;
+    use tower::ServiceExt as _;
+
+    use super::{admitted_dot_or_source, load_run_graph_dot};
+    use crate::server::AppState;
+    use crate::test_support;
+
+    const ROOT: &str = r#"digraph Deliver {
+        graph [goal="Ship", rankdir=TB]
+        start [shape=Mdiamond]
+        implement [import="lib/implement.fabro"]
+        exit [shape=Msquare]
+        start -> implement -> exit
+    }"#;
+
+    const IMPLEMENT: &str = r#"digraph Implement {
+        start [shape=Mdiamond]
+        code [prompt="Write code"]
+        checks [import="checks.fabro"]
+        exit [shape=Msquare]
+        start -> code -> checks -> exit
+    }"#;
+
+    const CHECKS: &str = r#"digraph Checks {
+        start [shape=Mdiamond]
+        verify [shape=parallelogram, script="make test"]
+        report [shape=parallelogram, script="true"]
+        exit [shape=Msquare]
+        start -> verify -> report -> exit
+    }"#;
+
+    const FLAT: &str = r#"digraph Flat {
+        graph [goal="Plan"]
+        start [shape=Mdiamond]
+        plan [prompt="Plan"]
+        exit [shape=Msquare]
+        start -> plan -> exit
+    }"#;
+
+    async fn create_run(app: &Router, files: &[(&str, &str)]) -> RunId {
+        let entrypoint = WorkflowPath::new(files[0].0).unwrap();
+        let files = files
+            .iter()
+            .map(|(path, source)| (WorkflowPath::new(*path).unwrap(), (*source).to_string()))
+            .collect::<BTreeMap<_, _>>();
+        let version = WorkflowVersion::new(entrypoint, files, BTreeMap::new()).unwrap();
+        let version_id = test_support::test_register_workflow_version(app, &version, None).await;
+        let intent =
+            json!({"workflow_version_id": version_id, "target": {"kind": "none"}, "args": {}});
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/runs")
+                    .header("content-type", "application/json")
+                    .body(Body::from(intent.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        body["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn app() -> (Arc<AppState>, Router) {
+        let state = test_support::test_app_state();
+        let app = test_support::build_test_router(Arc::clone(&state));
+        (state, app)
+    }
+
+    const NESTED: &[(&str, &str)] = &[
+        ("workflow.fabro", ROOT),
+        ("lib/implement.fabro", IMPLEMENT),
+        ("lib/checks.fabro", CHECKS),
+    ];
+
+    #[tokio::test]
+    async fn graph_dot_collapses_and_expands_imported_subworkflows() {
+        let (state, app) = app();
+        let run_id = create_run(&app, NESTED).await;
+
+        let collapsed = load_run_graph_dot(&state, &run_id, &ExpandSelection::None)
+            .await
+            .unwrap_or_else(|_| panic!("the graph should load"));
+        assert!(collapsed.contains("rankdir=TB"), "{collapsed}");
+        assert!(
+            collapsed.contains(r#""implement" [label="implement", class="subworkflow collapsed""#),
+            "{collapsed}"
+        );
+        assert!(
+            collapsed.contains(r#""start" -> "implement""#),
+            "{collapsed}"
+        );
+        assert!(
+            collapsed.contains(r#""implement" -> "exit""#),
+            "{collapsed}"
+        );
+
+        let expanded = load_run_graph_dot(
+            &state,
+            &run_id,
+            &ExpandSelection::parse(Some("implement.checks")),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("the graph should load"));
+        assert!(
+            expanded.contains(r#"subgraph "cluster_implement" {"#),
+            "{expanded}"
+        );
+        assert!(
+            expanded.contains(r#"subgraph "cluster_implement_checks" {"#),
+            "{expanded}"
+        );
+        assert!(
+            expanded.contains(r#""implement.code" -> "implement.checks.verify""#),
+            "{expanded}"
+        );
+    }
+
+    #[tokio::test]
+    async fn graph_dot_of_a_flat_workflow_is_its_source() {
+        let (state, app) = app();
+        let run_id = create_run(&app, &[("workflow.fabro", FLAT)]).await;
+
+        let dot = load_run_graph_dot(&state, &run_id, &ExpandSelection::All)
+            .await
+            .unwrap_or_else(|_| panic!("the graph should load"));
+        assert_eq!(dot, FLAT);
+    }
+
+    #[tokio::test]
+    async fn graph_dot_falls_back_to_the_source_without_an_admission() {
+        let (state, app) = app();
+        let run_id = create_run(&app, NESTED).await;
+        let projection = state.load_run_projection(&run_id).await.unwrap();
+        let mut admission = projection.spec.admission.clone();
+        admission.graph.blob = BlobHash::new(b"never stored");
+
+        let dot = admitted_dot_or_source(
+            &state,
+            &run_id,
+            &admission,
+            Some(ROOT.to_string()),
+            &ExpandSelection::All,
+        )
+        .await;
+        assert_eq!(dot.as_deref(), Some(ROOT));
+
+        let dot =
+            admitted_dot_or_source(&state, &run_id, &admission, None, &ExpandSelection::All).await;
+        assert_eq!(dot, None);
+    }
+
+    #[tokio::test]
+    async fn graph_svg_honours_expand() {
+        let (_state, app) = app();
+        let run_id = create_run(&app, NESTED).await;
+
+        let (status, svg) = get(&app, &format!("/api/v1/runs/{run_id}/graph")).await;
+        assert_eq!(status, StatusCode::OK, "{svg}");
+        assert!(svg.contains("<title>implement</title>"), "{svg}");
+        assert!(svg.contains("subworkflow collapsed"), "{svg}");
+        assert!(!svg.contains("<title>implement.code</title>"), "{svg}");
+
+        let (status, svg) = get(
+            &app,
+            &format!("/api/v1/runs/{run_id}/graph?expand=implement&direction=LR"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{svg}");
+        assert!(svg.contains(r#"id="cluster_implement""#), "{svg}");
+        assert!(svg.contains("subworkflow expanded"), "{svg}");
+        assert!(svg.contains("<title>implement.code</title>"), "{svg}");
+        assert!(svg.contains("<title>implement.checks</title>"), "{svg}");
+
+        let (status, svg) = get(&app, &format!("/api/v1/runs/{run_id}/graph?expand=all")).await;
+        assert_eq!(status, StatusCode::OK, "{svg}");
+        assert!(svg.contains(r#"id="cluster_implement.checks""#), "{svg}");
+        assert!(
+            svg.contains("<title>implement.checks.verify</title>"),
+            "{svg}"
+        );
+        assert!(!svg.contains("subworkflow collapsed"), "{svg}");
+    }
+
+    #[tokio::test]
+    async fn graph_files_lists_the_root_workflow_first() {
+        let (_state, app) = app();
+        let run_id = create_run(&app, NESTED).await;
+
+        let (status, body) = get(&app, &format!("/api/v1/runs/{run_id}/graph/files")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let files = body["files"].as_array().unwrap();
+        let paths = files
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [
+            "workflow.fabro",
+            "lib/checks.fabro",
+            "lib/implement.fabro"
+        ]);
+        assert_eq!(files[0]["contents"], ROOT);
+    }
+
+    #[tokio::test]
+    async fn graph_files_of_a_missing_run_is_not_found() {
+        let (_state, app) = app();
+        let (status, _) = get(
+            &app,
+            &format!("/api/v1/runs/{}/graph/files", fixtures::RUN_64),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

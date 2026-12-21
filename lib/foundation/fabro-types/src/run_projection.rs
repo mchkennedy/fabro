@@ -13,11 +13,11 @@ use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::agent_props::{AgentSessionActivatedProps, StagePromptProps};
 use crate::{
-    AgentBackend, ArtifactSource, Checkpoint, Conclusion, GitIdentity, InterviewQuestionRecord,
-    InvalidTransition, ModelRef, ModelUsage, ParallelBranchId, PullRequestCreation,
-    PullRequestLink, RunApproval, RunControlAction, RunDiff, RunId, RunSandbox, RunSpec, RunStatus,
-    RunTiming, StageCompletion, StageHandler, StageId, StageState, StageTiming, StartRecord,
-    timing,
+    AgentBackend, ArtifactSource, Checkpoint, Conclusion, DiffSummary, GitIdentity,
+    InterviewQuestionRecord, InvalidTransition, ModelRef, ModelUsage, ParallelBranchId,
+    PullRequestCreation, PullRequestLink, RunApproval, RunControlAction, RunDiff, RunId,
+    RunSandbox, RunSpec, RunStatus, RunTiming, StageCompletion, StageHandler, StageId, StageState,
+    StageTiming, StartRecord, timing,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -101,10 +101,14 @@ pub struct ForkOrigin {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckpointRecord {
-    pub seq:        u32,
-    pub checkpoint: Checkpoint,
+    pub seq:                     u32,
+    pub checkpoint:              Checkpoint,
     #[serde(default)]
-    pub diff:       RunDiff,
+    pub diff:                    RunDiff,
+    /// The workspace's whole change at this checkpoint, measured against the
+    /// run's base commit; absent on checkpoints recorded before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cumulative_diff_summary: Option<DiffSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -496,7 +500,8 @@ impl StageProjection {
 
     /// Live wall-clock time in milliseconds.
     ///
-    /// While the stage is non-terminal (`Pending`, `Running`, or `Retrying`),
+    /// While the stage is non-terminal (`Pending`, `Running`, `Retrying`, or
+    /// `AwaitingInput`),
     /// this returns the elapsed time since `started_at` so the UI can tick
     /// client-side. Once terminal, the stored `timing.wall_time_ms` is
     /// returned. This also handles retries safely: a new `StageStarted` resets
@@ -507,7 +512,10 @@ impl StageProjection {
         let state = self.effective_state();
         if matches!(
             state,
-            StageState::Running | StageState::Retrying | StageState::Pending
+            StageState::Running
+                | StageState::Retrying
+                | StageState::AwaitingInput
+                | StageState::Pending
         ) {
             return self
                 .started_at
