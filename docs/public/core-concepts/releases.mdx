@@ -35,7 +35,8 @@ Fabro reads GitHub again about once a minute and after a push. **Refresh** reads
 it now.
 
 A project with more than one [track](#tracks) shows one track at a time. Choose
-it at the top.
+it at the top. **Metrics**, beside **Releases**, shows how the track's releases
+have gone; see [Metrics](#metrics).
 
 ## Plan a release
 
@@ -271,6 +272,49 @@ When a promotion or a rollback is refused, the message says what to do:
 | The track already has a rollback going | Follow that one. |
 | There is no earlier release to go back to | Fix what is wrong in a new release instead. |
 | The project has no `rollback` workflow | Add it with `fabro repo init --pack sdlc --force`. That also overwrites the project's other workflows from the pack. |
+
+## Metrics
+
+**Metrics** under the Releases tab shows one track over the last 30 days, 90 days
+or year. Each measure has its number, how many releases it is based on, a trend
+line once four releases have a value, and **How this is counted**. A published
+release's page shows the same figures for that release alone, under **Figures**.
+
+A release belongs to a period by its publication: the date of its GitHub Release,
+or else the end of the run that cut it. A release with neither date is in no
+period; the page says how many there are.
+
+| Measure | What is counted |
+|---|---|
+| Releases | The track's published releases in the period, those made outside Fabro included. |
+| Lead time to release | For each change a Fabro run made: from the creation of the first run on its pull request to the release's publication. The median over every such change in the period, not a median of medians. |
+| Lead time to deployment | The same, to the first time the release was seen on the track's [deploy target](#where-a-release-is-deployed). Only for a track with one. |
+| Unplanned changes | The changes of a release that belong to no item planned into it, as its [planned and actual](#planned-and-actual) list decides, as a share of all its changes. |
+| Cut more than once | Releases with more than one release run: a run that was retried, or a release cut again after it failed. |
+| Rolled back | Releases a [rollback](#roll-a-release-back) was started for through Fabro, whatever came of it. |
+| Gate answers | The answers people gave to questions in a release's runs, every cut included. The mean per release. |
+| Cost per release | What the runs behind a release's changes cost, with its own release runs, each run counted once. The median per release, and the total. |
+
+A measure leaves out a release it cannot know, and says how many it left out and
+why. It never counts one as zero.
+
+- A change that no run made has no start, so it is not in a lead time. It still
+  counts in the release's changes, and it is unplanned.
+- A release made outside Fabro has no plan and no release runs. It counts in
+  releases, lead time, rollbacks and cost, and is left out of the rest.
+- A release whose change list was cut at its limit is left out of lead time,
+  unplanned changes and cost, because its oldest changes would be missing.
+- A release with nothing planned into it is left out of unplanned changes rather
+  than shown as all unplanned.
+- A run with no known cost is left out of the cost, and the number of such runs is
+  shown. A release none of whose runs has a known cost is left out. A release
+  with no Fabro run at all, neither behind its changes nor cutting it, cost
+  nothing in runs and counts as $0: that is known, not missing.
+
+Metrics are worked out from what Fabro has stored; reading them makes no request
+to GitHub for each release. A published release whose changes Fabro has not worked
+out yet is left out of the measures that need them. Opening the page works out up
+to ten such releases in the background, so they are counted the next time.
 
 ## In Slack
 
