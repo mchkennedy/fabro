@@ -729,8 +729,9 @@ cannot tell what shipped is a to-do list.
 
 - **A release gate may wait for days.** Whether a run blocked on a gate
   survives its sandbox stopping (`auto_stop`) and resumes to run the publish
-  stage has not been verified by either assessment. `deliver` has the same
-  exposure at its spec gate, so this must work regardless; phase 0 tests it. If
+  stage was not verified by either assessment. `deliver` has the same
+  exposure at its spec gate, so this must work regardless. Phase 0 looked into
+  it (see Progress): a crash is survived, a graceful server stop is not. If
   it cannot be made reliable, the fallback is two short runs (prepare, then
   publish on approval) with the approval held on the release record, at the
   cost of a server-side step that is no longer in the workflow graph.
@@ -889,6 +890,63 @@ None. Questions about users, the admin and flags are in
 
 Each phase records here what was built, with its commits, when it lands.
 
+### Phase 0: the workflow (7e97bac11)
+
+The sdlc pack has a `release` workflow, written by `fabro repo init --pack sdlc`
+and cut with `fabro run release -I version=1.4.0` or from the launch dialog. It
+pins the commit, lists what is in it, runs the shared checks, has an agent write
+the changelog entry and the risk brief, asks a person, and creates the tag and
+the GitHub Release. `prompts/changelog.md` and `changelog-template.md` are plain
+files a project edits. The pack's README and the public docs describe it.
+
+Tests: `workflow::release_pack` runs each command stage against a throwaway
+repository and a fake GitHub; `scenario::release` runs the whole workflow on a
+server, with typed feedback and a crash while the gate waits. Nothing has been
+published to the real GitHub yet; phase 2 is the first time.
+
+**What happens to a run that waits at a gate:**
+
+- Nothing stops its sandbox. Petri turns Daytona's own auto-stop off for run
+  sandboxes, Docker and local have none, and the server's idle stop touches
+  finished runs only. So a waiting run also keeps its sandbox running, and it
+  counts against the server's limit of concurrent runs.
+- **A crash of the server and its worker is survived** (tested, local
+  environment): the restarted server resumes the run, the gate asks again, and
+  the answer runs the stages after it.
+- **A graceful server stop is not** (tried by hand, same environment): shutdown
+  marks every live run failed (`persist_shutdown_run_failures`). `fabro resume`
+  is then accepted by the server, but the worker refuses with "run already
+  finished" (`fabro-cli/src/commands/run/runner.rs`). An upgrade therefore ends
+  every run that waits at a gate, `deliver` included. A release loses only the
+  drafted entry, because running it again publishes what is missing, but this
+  should be fixed before phase 1 docks the gate on the release page.
+- Not tried: a Daytona or Docker sandbox stopped from outside while the gate
+  waits. From the code, the next stage fails, and a deleted sandbox cannot be
+  resumed.
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
+
+### Phase 0, from D4
+
+- **More stages than five.** A `candidate` stage validates the inputs and pins
+  the commit before the inventory, so nothing runs on a release that would be
+  refused at the end. Publishing is two stages, `tag` and `publish`, after a
+  small one that takes the entry out of the agent's reply, because a command
+  stage can read only one value from the run's context.
+- **A check that repairs the code stops the release.** The shared checks have an
+  agent that fixes failures, and an immutable candidate cannot take a fix. An
+  `unchanged` stage compares the files with the pinned commit after the checks.
+- **No optional end-to-end or smoke command.** A project adds a stage to the
+  graph, or a command to the shared checks.
+- **No `changelog_path` or `changelog_mode`, and no question about them at
+  init.** They need the release pull request mode, so they arrive with it.
+- **`head_sha`, `base_tag` and the other inputs have defaults**, since a person
+  types them in this phase. Only `version` is required. The default base is the
+  latest earlier release of the same kind: a beta follows the last beta.
+- **Versions have three numbers.** `fabro run -I version=1.10` reads the value as
+  the number 1.1, so two-part versions are refused.
+- **A release that already exists gets the approved text.** A build that the tag
+  starts may create it first. The text it had is printed in the stage's output.
+- **Publishing uses the REST API from `python3`.** The default image has no `gh`.
