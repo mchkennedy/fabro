@@ -37,6 +37,7 @@ pub(crate) fn attention_items(
             Some(AttentionItem {
                 run_id: Some(run.id.to_string()),
                 release_id: None,
+                rollback: false,
                 project_id: project.id.to_string(),
                 kind,
                 title: run.title.clone(),

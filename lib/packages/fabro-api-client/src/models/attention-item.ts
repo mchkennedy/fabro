@@ -26,9 +26,13 @@ export interface AttentionItem {
      */
     'run_id': string | null;
     /**
-     * The release this is about: the one that is due or approved, or the one the run cuts. Null for any other run.
+     * The release this is about: the one that is due or approved, or the one the run cuts or rolls back. It is the tag of a release that was made outside Fabro. Null for any other run.
      */
     'release_id': string | null;
+    /**
+     * Whether the run rolls the release back. It cuts it otherwise.
+     */
+    'rollback': boolean;
     'project_id': string;
     'kind': AttentionKind;
     'title': string;

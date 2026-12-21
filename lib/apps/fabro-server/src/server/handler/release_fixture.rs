@@ -12,8 +12,9 @@ use chrono::Utc;
 use fabro_static::EnvVars;
 use fabro_store::{RunProjection, RunSummaryStore};
 use fabro_types::{
-    BlockedReason, Conclusion, DirtyStatus, FailureReason, GitContext, GitRunTarget, RunId,
-    RunStatus, StageHandler, StageOutcome, SuccessReason, test_support as types_test_support,
+    BlockedReason, Conclusion, DirtyStatus, FailureReason, GitContext, GitRunTarget,
+    InterviewQuestionRecord, PendingInterviewRecord, RunId, RunStatus, StageHandler, StageOutcome,
+    SuccessReason, test_support as types_test_support,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -750,6 +751,17 @@ impl Fixture {
         projection.status = RunStatus::Blocked {
             blocked_reason: BlockedReason::HumanInputRequired,
         };
+        let question = InterviewQuestionRecord {
+            id: "q-gate".to_string(),
+            text: "Go on?".to_string(),
+            ..InterviewQuestionRecord::default()
+        };
+        projection
+            .pending_interviews
+            .insert(question.id.clone(), PendingInterviewRecord {
+                question,
+                started_at: Utc::now(),
+            });
         self.store_run(&projection).await;
     }
 

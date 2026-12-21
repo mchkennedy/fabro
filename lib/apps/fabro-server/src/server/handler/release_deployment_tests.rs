@@ -562,6 +562,16 @@ async fn a_rollback_goes_back_to_what_ran_before_and_is_remembered() {
     .await;
     assert_eq!(code(&active), "rollback_active");
 
+    // While it asks, the attention list says which release it rolls back. That
+    // one has no record, so it goes by its tag.
+    fixture.ask(run_id).await;
+    let release = fixture.get("/releases/v1.2.0").await;
+    assert_eq!(release["rollbacks"][0]["status"], "waiting_for_approval");
+    let attention = fixture.get("/attention").await;
+    assert_eq!(list_of(&attention, "run_id"), [run_id]);
+    assert_eq!(attention["data"][0]["release_id"], "v1.2.0");
+    assert_eq!(attention["data"][0]["rollback"], true);
+
     let done = json!({"context_updates": {"rollback": {"by": "command"}}});
     fixture
         .end_with(run_id, &format!("Rolled back\n{done}\n"))
@@ -917,7 +927,7 @@ async fn the_demo_shows_where_releases_run_and_what_can_be_done() {
     let current = get("/v1.4.0").await;
     assert_eq!(current["status"], "deployed");
     assert_eq!(current["promoted_from"]["tag"], "v1.4.0-beta.2");
-    assert_eq!(current["rollbacks"][0]["status"], "in_progress");
+    assert_eq!(current["rollbacks"][0]["status"], "waiting_for_approval");
     let replaced = get("/v1.3.0").await;
     assert_eq!(replaced["status"], "published");
     assert_eq!(replaced["deployments"]["data"][0]["state"], "replaced");

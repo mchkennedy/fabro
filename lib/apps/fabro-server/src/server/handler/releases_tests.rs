@@ -718,6 +718,7 @@ async fn a_release_follows_its_run_to_the_question_and_to_a_retry() {
         .run_id
         .to_string()]);
     assert_eq!(attention["data"][0]["release_id"], planned["id"]);
+    assert_eq!(attention["data"][0]["rollback"], false);
     assert_eq!(
         fixture.cut_refused(id, StatusCode::CONFLICT).await,
         "release_run_active"
@@ -1663,6 +1664,18 @@ async fn the_demo_has_a_release_in_every_status() {
     let asked = listed.iter().find(|item| item["run_id"] == waiting["id"]);
     assert_eq!(asked.unwrap()["release_id"], releases["data"][1]["id"]);
     assert!(listed.iter().any(|item| item["kind"] == "release_approved"));
+
+    // The rollback of the release that is out asks too, on the same page.
+    let out = get("/projects/api-server/releases/v1.4.0").await;
+    let rollback = &out["rollbacks"][0];
+    assert_eq!(rollback["status"], "waiting_for_approval");
+    let run = text(&rollback["run_id"]);
+    let asks = listed.iter().find(|item| item["run_id"] == run).unwrap();
+    assert_eq!(asks["release_id"], out["id"]);
+    assert_eq!(asks["rollback"], true);
+    let questions = get(&format!("/runs/{run}/questions")).await;
+    let shown = text(&questions["data"][0]["context_display"]);
+    assert!(shown.contains("### Undone"), "{shown}");
 
     // Nothing is stored, but cutting a new release leads to a page that
     // follows its run.

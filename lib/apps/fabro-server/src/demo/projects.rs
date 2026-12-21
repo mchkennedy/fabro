@@ -272,11 +272,15 @@ fn demo_attention(projects: &[Project], mine: bool) -> Vec<fabro_api::types::Att
     let runs = [runs::summaries(), releases::run_summaries()].concat();
     let mut items = crate::project_attention::attention_items(&runs, projects, None, Utc::now());
     for item in &mut items {
-        item.release_id = item.run_id.as_deref().and_then(|run| {
+        let release = item.run_id.as_deref().and_then(|run| {
             projects
                 .iter()
                 .find_map(|project| releases::release_of_run(project, run))
         });
+        if let Some((release_id, rollback)) = release {
+            item.release_id = Some(release_id);
+            item.rollback = rollback;
+        }
     }
     items.extend(projects.iter().filter_map(releases::due_release));
     items.extend(projects.iter().filter_map(releases::approved_release));

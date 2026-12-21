@@ -101,6 +101,7 @@ export function makeAttentionItem(overrides: Partial<AttentionItem> = {}): Atten
   return {
     run_id: "run-1",
     release_id: null,
+    rollback: false,
     project_id: "web-app",
     kind: "question",
     title: "Investigate login",

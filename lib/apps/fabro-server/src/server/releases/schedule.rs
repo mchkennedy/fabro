@@ -636,6 +636,7 @@ pub(super) async fn due_releases(
         items.push(AttentionItem {
             run_id: None,
             release_id: Some(record.id.to_string()),
+            rollback: false,
             project_id: record.project_id.to_string(),
             kind: AttentionKind::ReleaseDue,
             title: format!("Release {}", track.tag_of(&record.version)),

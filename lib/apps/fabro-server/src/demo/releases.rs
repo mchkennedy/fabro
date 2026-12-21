@@ -74,6 +74,34 @@ const GATE_CONTEXT: &str = "\
 - **Rolling back**: redeploy v1.4.0. Retries that are already queued are dropped.
 ";
 
+/// What the rollback workflow shows at its gate: the reply of its summary
+/// stage.
+const ROLLBACK_CONTEXT: &str = "\
+## Roll back v1.4.0 to v1.3.0 on production
+
+Approving runs the rollback command of this project for v1.3.0:
+
+    gh workflow run deploy.yml -f tag=\"$TAG\"
+
+**Migrations: going back does not undo them.** Check that v1.3.0 works with the database as it is now:
+
+- db/migrations/20260224_audit_log_cursor.sql
+
+### Undone: 2 changes in 9 files
+
+- 5b8e1f0 Page through audit log exports (#398)
+- 9c2d774 Fix token refresh on clock skew (#395)
+";
+
+fn gate_option(label: &str) -> InterviewOption {
+    InterviewOption {
+        key:         label.to_ascii_lowercase(),
+        label:       label.to_string(),
+        description: None,
+        preview:     None,
+    }
+}
+
 /// A commit id that is the same on every request.
 fn sha(seed: u32) -> String {
     format!(
@@ -375,6 +403,7 @@ pub(super) fn due_release(project: &Project) -> Option<AttentionItem> {
     Some(AttentionItem {
         run_id:     None,
         release_id: Some(release.id),
+        rollback:   false,
         project_id: project.id.to_string(),
         kind:       AttentionKind::ReleaseDue,
         title:      format!("Release {}", release.tag),
@@ -395,6 +424,7 @@ pub(super) fn approved_release(project: &Project) -> Option<AttentionItem> {
     Some(AttentionItem {
         run_id:     None,
         release_id: Some(release.id),
+        rollback:   false,
         project_id: project.id.to_string(),
         kind:       AttentionKind::ReleaseApproved,
         title:      format!("Release {}", release.tag),
@@ -407,17 +437,17 @@ pub(super) fn approved_release(project: &Project) -> Option<AttentionItem> {
     })
 }
 
-/// The demo release that `run_id` cuts.
-pub(super) fn release_of_run(project: &Project, run_id: &str) -> Option<String> {
-    releases(project)
-        .into_iter()
-        .find(|release| {
-            release
-                .run
-                .as_ref()
-                .is_some_and(|run| run.id.to_string() == run_id)
-        })
-        .map(|release| release.id)
+/// The demo release that `run_id` cuts or rolls back, and whether it is the
+/// latter.
+pub(super) fn release_of_run(project: &Project, run_id: &str) -> Option<(String, bool)> {
+    let is_run = |run: Option<&ReleaseRun>| run.is_some_and(|run| run.id.to_string() == run_id);
+    releases(project).into_iter().find_map(|release| {
+        let rollback = release
+            .rollbacks
+            .iter()
+            .any(|rollback| is_run(rollback.run.as_ref()));
+        (rollback || is_run(release.run.as_ref())).then_some((release.id, rollback))
+    })
 }
 
 /// The releases in the order they are listed, with their changes.
@@ -430,19 +460,13 @@ fn releases(project: &Project) -> Vec<Release> {
             blocked_reason: BlockedReason::HumanInputRequired,
         });
         run.stage = Some(stage("gate@1", "Gate"));
-        let option = |key: &str| InterviewOption {
-            key:         key.to_ascii_lowercase(),
-            label:       key.to_string(),
-            description: None,
-            preview:     None,
-        };
         run.question = Some(InterviewQuestionRecord {
             id: "q-release-gate".to_string(),
             text: "Publish this release? Approve it to create the tag and the GitHub Release."
                 .to_string(),
             stage: "gate".to_string(),
             question_type: QuestionType::MultipleChoice,
-            options: vec![option("Approve"), option("Hold")],
+            options: vec![gate_option("Approve"), gate_option("Hold")],
             allow_freeform: true,
             context_display: Some(GATE_CONTEXT.to_string()),
             ..InterviewQuestionRecord::default()
@@ -809,6 +833,15 @@ fn rollback(
         title: format!("Roll back v{from} to v{to}"),
         stage: (status == RollbackStatus::InProgress)
             .then(|| stage("command@1", "Run the rollback command")),
+        question: (status == RollbackStatus::WaitingForApproval).then(|| InterviewQuestionRecord {
+            id: "q-rollback-gate".to_string(),
+            text: format!("Roll v{from} back to v{to}? Read above what is undone and how."),
+            stage: "gate".to_string(),
+            question_type: QuestionType::MultipleChoice,
+            options: vec![gate_option("Approve"), gate_option("Hold")],
+            context_display: Some(ROLLBACK_CONTEXT.to_string()),
+            ..InterviewQuestionRecord::default()
+        }),
         created_at,
         completed_at: run_status
             .is_terminal()
@@ -844,7 +877,7 @@ fn add_life(project: &Project, release: &mut Release) {
                 201,
                 "1.4.0",
                 "1.3.0",
-                RollbackStatus::InProgress,
+                RollbackStatus::WaitingForApproval,
                 "2026-03-06T14:10:00Z",
             )];
         }
