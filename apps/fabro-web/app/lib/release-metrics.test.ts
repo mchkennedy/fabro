@@ -39,6 +39,7 @@ describe("release metrics text", () => {
     );
     expect(coverageText(3, 3)).toBe("Based on all 3 releases");
     expect(coverageText(1, 1)).toBe("Based on 1 release");
+    expect(coverageText(2, 2)).toBe("Based on both releases");
     expect(coverageText(2, 5)).toBe("Based on 2 of 5 releases");
   });
 

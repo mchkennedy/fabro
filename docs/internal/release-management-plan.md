@@ -1562,10 +1562,16 @@ Choices the plan left open:
   to the track's metrics.
 
 Demo mode: the production track has eight releases from 15 December 2025 to 25
-February 2026, with a recut, rollbacks, one release made outside Fabro and
-deployments; the beta track has two, one with changes not worked out, too few
-for a trend. The demo measures against a fixed clock, 10 March 2026, so its
-90 days take in its history.
+February 2026, with a recut, two rollbacks, three releases made outside Fabro,
+one whose changes are not worked out and deployments; the beta track has three,
+too few for a trend. Every release measured is one the demo's release list has,
+under the same id, date and record, so the table's links open it; five older
+production releases (v1.0.0 to v1.2.1) were added to the list for this. The demo
+measures against a fixed clock, 10 March 2026, so its 90 days take in its history.
+The browser check was made against a temporary server (its own storage directory
+and settings, port 38517, dev token, demo cookie), stopped afterwards: the Metrics
+view of both tracks at desktop and phone width, the period and track links, the
+table's links, and the Figures panel of v1.1.0.
 
 Tests: `fabro-release/src/metrics_tests.rs` has each measure on hand-built
 histories (the period bounds, pooled medians, deployment, unplanned with and
@@ -1594,6 +1600,9 @@ Known limits:
 - **Changes are worked out 10 releases per read**, so a project with a long
   history that was never worked out fills in over several reads.
 - **The demo's figures do not change with the date**, as its clock is fixed.
+- **The demo's older releases are thinner on their own pages than in their
+  figures**: they have no deployments, planned items or release run there, while
+  the metrics give them deployments, a plan and cuts.
 
 ## Departures
 

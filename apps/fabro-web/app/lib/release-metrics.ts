@@ -114,7 +114,9 @@ export function leftOutText(gaps: readonly MetricGapCount[]): string | null {
 export function coverageText(covered: number, releases: number): string {
   if (releases === 0) return "No releases";
   if (covered === releases) {
-    return releases === 1 ? "Based on 1 release" : `Based on all ${releases} releases`;
+    if (releases === 1) return "Based on 1 release";
+    if (releases === 2) return "Based on both releases";
+    return `Based on all ${releases} releases`;
   }
   return `Based on ${covered} of ${releases} releases`;
 }
@@ -268,7 +270,9 @@ export function measureViews(metrics: ReleaseMetrics, deployTarget?: string | nu
     sentence:
       cost.median_usd_micros == null
         ? "No release's cost is known."
-        : `Half of releases cost ${formatUsdMicros(cost.median_usd_micros)} or less; ${formatUsdMicros(cost.total_usd_micros)} in all.${unpriced}`,
+        : cost.covered === 1
+          ? `The one release whose cost is known cost ${formatUsdMicros(cost.total_usd_micros)}.${unpriced}`
+          : `Half of releases cost ${formatUsdMicros(cost.median_usd_micros)} or less; ${formatUsdMicros(cost.total_usd_micros)} in all.${unpriced}`,
     definition:
       "What the runs behind a release's changes cost, with its own release runs, each run counted once. The median per release. A release whose changes are not all known is left out, and so is one none of whose runs has a known cost.",
     covered: cost.covered,

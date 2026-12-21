@@ -225,7 +225,7 @@ describe("Release metrics", () => {
     expect(text).toContain("2 releases in the last 30 days");
     expect(text).toContain("they show what happened, not a trend");
     expect(text).toContain("Too few releases for a trend");
-    expect(text).toContain("Based on all 2 releases");
+    expect(text).toContain("Based on both releases");
     expect(sparklines()).toHaveLength(0);
   });
 

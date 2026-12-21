@@ -481,10 +481,32 @@ async fn the_demo_has_metrics_with_plenty_of_history_and_with_too_little() {
     assert!(production["recut"]["count"].as_u64().unwrap() > 0);
     assert!(production["rolled_back"]["count"].as_u64().unwrap() > 0);
     let beta = get("track=beta").await;
-    assert_eq!(beta["releases"], 2);
-    assert_eq!(left_out(&beta["lead_time"]), [("changes_unknown", 1)]);
+    assert_eq!(beta["releases"], 3);
+    assert!(
+        beta["releases"].as_u64().unwrap() < 4,
+        "too few for a trend"
+    );
+    assert_eq!(left_out(&production["lead_time"]), [
+        ("changes_unknown", 1),
+        ("no_run_changes", 1)
+    ]);
     let one = get("release=v1.4.0").await;
     assert_eq!(one["series"][0]["release"]["tag"], "v1.4.0");
+    // Every release measured is one the demo lists, under the same id.
+    for point in production["series"].as_array().unwrap() {
+        let id = point["release"]["id"].as_str().unwrap();
+        let path = format!("/api/v1/projects/api-server/releases/{id}");
+        let request = axum::http::Request::get(&path)
+            .header("X-Fabro-Demo", "1")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app.clone(), request)
+            .await
+            .unwrap();
+        let release = fabro_test::expect_axum_json(response, StatusCode::OK, &path).await;
+        assert_eq!(release["recorded"], point["recorded"], "{id}");
+        assert_eq!(release["tag"], point["release"]["tag"]);
+    }
     let elsewhere = get("days=30").await;
     assert_eq!(elsewhere["releases"], 2);
 }

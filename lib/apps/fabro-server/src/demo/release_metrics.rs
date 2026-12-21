@@ -1,8 +1,10 @@
 //! Release metrics in demo mode: a history for each track of `api-server`,
 //! worked out by the same definitions as on a real server.
 //!
-//! Production has three months of releases of every kind. Beta has two, so
-//! the page's thin-data state can be seen. The demo's releases are dated in
+//! Production has three months of releases of every kind, one of them with
+//! changes not worked out. Beta has three, so the page's thin-data state can
+//! be seen. Each release is one the demo's release list has, with the same
+//! date and the same record or none. The demo's releases are dated in
 //! early 2026, so the period ends at [`DEMO_NOW`] and not today.
 
 use std::sync::Arc;
@@ -110,12 +112,12 @@ const PRODUCTION: &[Demo] = &[
     Demo {
         version:   "1.2.0",
         at:        "2026-01-20T10:00:00Z",
-        recorded:  true,
-        changes:   Some(&[Some(40), Some(60), Some(72), Some(110), None, None]),
-        unplanned: Some(2),
+        recorded:  false,
+        changes:   None,
+        unplanned: None,
         deployed:  Some(4),
-        cuts:      &[1],
-        rollbacks: 1,
+        cuts:      &[],
+        rollbacks: 0,
         truncated: false,
     },
     Demo {
@@ -132,19 +134,19 @@ const PRODUCTION: &[Demo] = &[
     Demo {
         version:   "1.3.0",
         at:        "2026-02-10T10:00:00Z",
-        recorded:  true,
-        changes:   Some(&[Some(26), Some(30), Some(44), Some(70)]),
-        unplanned: Some(0),
+        recorded:  false,
+        changes:   Some(&[None]),
+        unplanned: None,
         deployed:  Some(3),
-        cuts:      &[1],
-        rollbacks: 0,
+        cuts:      &[],
+        rollbacks: 1,
         truncated: false,
     },
     Demo {
         version:   "1.4.0",
         at:        "2026-02-25T10:00:00Z",
         recorded:  true,
-        changes:   Some(&[Some(22), Some(28), Some(36), Some(50), Some(64)]),
+        changes:   Some(&[Some(22), Some(50)]),
         unplanned: Some(1),
         deployed:  Some(2),
         cuts:      &[1],
@@ -155,12 +157,23 @@ const PRODUCTION: &[Demo] = &[
 
 const BETA: &[Demo] = &[
     Demo {
-        version:   "1.4.0-beta.2",
-        at:        "2026-02-20T10:00:00Z",
+        version:   "1.4.0-beta.1",
+        at:        "2026-02-23T14:00:00Z",
         recorded:  false,
-        changes:   None,
+        changes:   Some(&[Some(40)]),
         unplanned: None,
         deployed:  None,
+        cuts:      &[],
+        rollbacks: 0,
+        truncated: false,
+    },
+    Demo {
+        version:   "1.4.0-beta.2",
+        at:        "2026-02-24T16:00:00Z",
+        recorded:  false,
+        changes:   Some(&[Some(30)]),
+        unplanned: None,
+        deployed:  Some(1),
         cuts:      &[],
         rollbacks: 0,
         truncated: false,
@@ -169,8 +182,8 @@ const BETA: &[Demo] = &[
         version:   "1.6.0-beta.1",
         at:        "2026-03-05T11:00:00Z",
         recorded:  true,
-        changes:   Some(&[Some(30), Some(48), None]),
-        unplanned: Some(1),
+        changes:   Some(&[Some(30)]),
+        unplanned: Some(0),
         deployed:  Some(1),
         cuts:      &[1],
         rollbacks: 0,

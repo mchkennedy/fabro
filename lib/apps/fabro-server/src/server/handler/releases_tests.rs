@@ -1634,6 +1634,12 @@ async fn the_demo_has_a_release_in_every_status() {
         "cancelled",
         "published",
         "published",
+        // Older releases, so that release metrics have a history.
+        "published",
+        "published",
+        "published",
+        "published",
+        "published",
     ]);
     for release in releases["data"].as_array().unwrap() {
         let detail = get(&format!(

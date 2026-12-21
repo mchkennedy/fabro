@@ -395,6 +395,28 @@ fn earlier_beta(project: &Project, version: &str, seed: u32, base: &str, at: &st
     })
 }
 
+/// A production release of `api-server` older than the ones the other demo
+/// pages are about, so that release metrics have a history to measure.
+fn older_release(
+    project: &Project,
+    id: &str,
+    version: &str,
+    seed: u32,
+    base: Option<&str>,
+    at: &str,
+    change_count: u32,
+) -> Release {
+    let tag = format!("v{version}");
+    Release {
+        status: ReleaseStatus::Published,
+        base_tag: base.map(str::to_string),
+        head_sha: Some(sha(seed)),
+        publication: Some(publication(project, seed, &tag, at)),
+        change_count: Some(change_count),
+        ..planned(project, id, version)
+    }
+}
+
 /// The demo release that waits for a person to cut it.
 pub(super) fn due_release(project: &Project) -> Option<AttentionItem> {
     let release = releases(project)
@@ -635,6 +657,58 @@ fn releases(project: &Project) -> Vec<Release> {
             updated_at: None,
             ..planned(project, "v1.2.0", "1.2.0")
         },
+        Release {
+            recorded: false,
+            revision: None,
+            created_by: None,
+            created_at: None,
+            updated_at: None,
+            ..older_release(
+                project,
+                "v1.2.1",
+                "1.2.1",
+                15,
+                Some("v1.2.0"),
+                "2026-01-28T09:00:00Z",
+                2,
+            )
+        },
+        older_release(
+            project,
+            "01kjzv00000000000000000111",
+            "1.1.1",
+            14,
+            Some("v1.1.0"),
+            "2026-01-09T18:00:00Z",
+            1,
+        ),
+        older_release(
+            project,
+            "01kjzv00000000000000000110",
+            "1.1.0",
+            13,
+            Some("v1.0.1"),
+            "2026-01-06T10:00:00Z",
+            6,
+        ),
+        older_release(
+            project,
+            "01kjzv00000000000000000101",
+            "1.0.1",
+            12,
+            Some("v1.0.0"),
+            "2025-12-22T15:00:00Z",
+            2,
+        ),
+        older_release(
+            project,
+            "01kjzv00000000000000000100",
+            "1.0.0",
+            11,
+            None,
+            "2025-12-15T10:00:00Z",
+            4,
+        ),
     ];
     for release in &mut releases {
         add_life(project, release);
