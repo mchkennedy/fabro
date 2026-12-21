@@ -25,7 +25,7 @@ Open a project and choose the **Releases** tab.
 | Section | What is in it |
 |---|---|
 | Deployed | What runs on the track's [deploy target](#where-a-release-is-deployed) now, and since when. Only for a track that has one. |
-| Unreleased | The changes on the default branch since the last release, with their pull requests, the Fabro runs that made them and what those cost, and a suggested next version. A change without a run was made outside Fabro. On a track that [promotes](#promote-a-release) from another one, the release it can promote comes first. |
+| Unreleased | The changes on the default branch (or the track's [integration branch](#integration-branches)) since the last release, with their pull requests, the Fabro runs that made them and what those cost, and a suggested next version. A change without a run was made outside Fabro. On a track that [promotes](#promote-a-release) from another one, the release it can promote comes first. |
 | Planned and open | Releases that are not published yet, with their target date and status, and how many of their planned items are merged. |
 | Unscheduled | Planned items that are in no release yet. |
 | History | Published and cancelled releases. Releases that were made by hand or by CI are listed too, marked **Made outside Fabro**. |
@@ -87,6 +87,7 @@ Once a release is cut, its page compares the plan with the release:
 | Planned and included | Items whose pull requests are all in the release. |
 | Planned and missing | Items that were not merged in time, or not all of them. The release goes out without them. |
 | Unplanned | Changes that belong to no planned item. |
+| Merged into the wrong branch | Only on a track with an [integration branch](#integration-branches): missing items whose pull request merged into another branch, such as the default branch. |
 
 When the release is published, each missing item moves to the next planned release
 of the track, or to **Unscheduled** if there is none. Until then you can choose
@@ -374,6 +375,7 @@ The **Releases** panel in the project's settings controls how releases are made:
 | On the target date | Whether Fabro cuts a release that is due, or asks someone to. |
 | Cadence | Plans the next release when one is published. A cron expression in UTC: `0 9 * * 4#2` is the second Thursday of each month at 09:00. Leave it empty for none. |
 | Deploy target | The GitHub environment the track [deploys to](#where-a-release-is-deployed). Leave it empty for none. |
+| Integration branch | A standing branch the track's releases are cut from instead of the default branch. Off unless you may turn it on; see [Integration branches](#integration-branches). |
 
 ### Tracks
 
@@ -393,6 +395,71 @@ it, releases are cut from the branch.
 The default track can't be deleted. Neither can one that has a planned release or
 a run in progress, or one that another track **promotes from**.
 Deleting a track leaves its tags and GitHub Releases on GitHub.
+
+## Integration branches
+
+By default a track cuts its releases from the project's default branch. A track
+can cut them from a standing **integration branch** instead, such as `next`:
+work merges into `next`, releases are cut and approved from it, and each
+published release then lands on the default branch. The default branch only
+ever has what was released.
+
+Integration branches are off by default. Only someone who may turn them on sees
+the **Integration branch** setting: for now that is the user of a server signed
+in to with the dev token; people who sign in with GitHub cannot yet. Once a
+track has one, everyone on the project works with it, and anyone can take the
+track back to the default branch. Demo mode shows the setting, and the
+`web-dashboard` demo project releases from `next`.
+
+When the track is saved, Fabro creates the branch from the head of the default
+branch if GitHub does not have it. If the branch is deleted on GitHub later, the
+Releases tab says so, and saving the track creates it again.
+
+### Landing a release
+
+A release cut from an integration branch is not on the default branch when it
+is published. Fabro then opens a pull request that **lands** it, from the commit
+it was released at (on a branch `fabro/land/<tag>`) to the default branch: what
+merged into the integration branch after the cut is not in it. The release page
+shows the pull request and says the release has not landed until it merges; the
+history marks it **Not landed**.
+
+Merge the landing pull request **with a merge commit**. Fabro then fast-forwards
+the integration branch to the default branch, so that the next release starts
+level. Fabro does not ask GitHub which merge methods the repository allows; it
+looks at what the merge did:
+
+| What happened | What Fabro does |
+|---|---|
+| A merge commit, and nothing merged into the integration branch since the cut | Fast-forwards the integration branch to the default branch. |
+| A squash or a rebase, or work merged into the integration branch since the cut | Merges the default branch back into the integration branch. |
+| The integration branch already has the landing, or no longer exists | Nothing. |
+
+The landing's merge, a squashed landing and the merge back are not listed as
+changes of the next release.
+
+When Fabro cannot bring the branch level, because the branch is protected or the
+merge back conflicts, the release page says so with what to do: merge the default
+branch into the integration branch by hand. Fabro looks again and records the
+release as landed once the branch is level. A landing pull request closed without
+merging is shown too; reopen it and merge it.
+
+### What it costs
+
+- **The default branch no longer has everything that is merged.** A run started
+  from it does not see work waiting on the integration branch, and every release
+  reaches it only when someone merges its landing pull request.
+- **The branches drift apart.** The Releases tab and the release page say how
+  many commits the integration branch is ahead of the default branch and behind
+  it. Work merged into the default branch directly is not released, and makes the
+  next landing conflict until it is merged into the integration branch.
+- **Pull requests have to target the integration branch.** Runs started for a
+  planned item of a release on the track work on that branch, whatever branch is
+  asked for, and the launch dialog says so. An item whose pull request merged into
+  another branch is listed under **Merged into the wrong branch**.
+
+The integration branch can't be changed or removed while a release of the track is
+being cut, or while it has commits the default branch does not: land them first.
 
 The endpoints behind these pages are listed under
 [Projects → API](/core-concepts/projects#api).

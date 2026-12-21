@@ -73,6 +73,14 @@ The six flags of the release plan's D11: `releases.plan`, `releases.cut`,
 `releases.integration_branches`. The release code asks one question in one
 place, so adopting this plan changes that function and not its callers.
 
+Until then (release management phase 5), that place is
+`fabro_release::permits`: the five permission flags pass for every signed-in
+user, and `releases.integration_branches`, the one feature flag, passes only
+for a user signed in with the dev token (rule 1). `/auth/me` lists the flags
+the user holds as `flags`, from `fabro_release::held_flags`, and the web app
+reads them from there. Adopting this plan changes `permits`; the `flags` field
+then lists what the user holds.
+
 ## 6. Verification
 
 The current test environment signs in with the dev token, where rule 1 makes

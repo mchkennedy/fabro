@@ -1604,6 +1604,142 @@ Known limits:
   figures**: they have no deployments, planned items or release run there, while
   the metrics give them deployments, a plan and cuts.
 
+### Phase 5 (integration branches)
+
+A track can cut from a standing integration branch, behind the
+`releases.integration_branches` flag, with the landing of each published
+release on the default branch, in the server, the web app and demo mode.
+Built against D12; where it differs is under Departures.
+
+**The flag.** `fabro_release::permits(principal, ReleaseAction)` is the one
+place that answers: the five permission actions pass for every signed-in user,
+and `IntegrationBranches` (`is_feature()`) only for a user whose `auth_method`
+is `dev_token`. Nothing that is not a user passes anything. `held_flags`
+lists what a principal holds, and `GET /api/v1/auth/me` returns it as `flags`
+(`["releases.plan", …, "releases.integration_branches"]` for the dev-token
+user, without the last for a GitHub user). The web app keeps the list in a
+`FlagsProvider` beside the demo-mode one (`app/lib/flags.tsx`); the `branch`
+field is shown when the user holds the flag or in demo mode. When users hold
+flags, `permits` changes and nothing else.
+
+**API.**
+
+| Where | What |
+|---|---|
+| `PUT /release-tracks/{track}`, `POST /release-tracks` | `branch` is accepted. Omitted on a replace keeps it; `null` or the default branch's name is the default branch. Naming a branch the track does not have needs the flag: 403 `integration_branches_off`. A name that is no valid branch, or under `fabro/`: 422 `invalid_branch`. Changing or removing it while a cut runs: 409 `release_track_in_use`; while the branch has commits the default branch does not: 409 `integration_branch_not_level`. The branch is created from the default branch's head when GitHub lacks it (502 `integration_branch_not_created` when that fails, 422 `branch_not_found` for a repository with no commit). Keeping the branch, or going back to the default branch, needs no flag. |
+| `Release.landing` | `ReleaseLanding {branch, into, state, pull_request, level, problem}`, null for a release cut from the default branch or not yet published. `state` is `not_opened`, `open`, `closed`, `merged` (on the default branch, branch not level yet) or `landed`. `level` is `{method: fast_forward | merge_back | none, problem}`. |
+| `Release.divergence`, `UnreleasedChanges.divergence` | `BranchDivergence {branch, default_branch, exists, ahead_by, behind_by}` for a track with an integration branch, on one release's page and on the unreleased list; null otherwise and in lists. |
+| `ReleaseReconciliation.wrong_branch` | `WrongBranchItem {key, pull_request, merged_into, expected}`: missing items whose merged pull request's base is not the branch the release is cut from. |
+| `UnreleasedChanges.branch` | Already there; now the track's branch. |
+| `AuthMeResponse.flags` | The flags the user holds. |
+
+**How it works.** The cut records the branch it was cut from
+(`releases.cut_branch`, migration `2026122106_integration_branches.sql`, which
+also adds `landing_number`, `landing_url`, `landed_at_ms`, `landed_level` and a
+partial index of releases that wait to land). A release lands from where it
+was cut even if the track changes. Each automation round, after publishing and
+settling, `releases/landing.rs::land_all` looks at the releases that were cut
+from an integration branch, are settled and not landed:
+
+1. No landing yet: if the released commit is already in the default branch's
+   history (merged by hand) the release is treated as merged. Otherwise Fabro
+   creates `fabro/land/<tag>` at the released commit (refusing when that
+   branch exists elsewhere), finds or opens a pull request from it to the
+   default branch through `fabro_github::find_open_pull_request` /
+   `create_pull_request` (titled "Land release <tag> on <default>", asking for
+   a merge commit) and records it.
+2. Open: wait. Looked at again after 5 minutes, at once after a push webhook.
+3. Closed without merging: shown with "Reopen and merge it"; asked again
+   hourly.
+4. Merged: bring the integration branch level (below), then record `landed`.
+
+Bringing it level is decided from what the merge did, not from the
+repository's merge settings (`fabro_release::level_method`): if the branch
+already contains the commit the merge left on the default branch, nothing;
+else if the branch head is in the default branch's history (a merge commit and
+no work since the cut), fast-forward it (`PATCH git/refs/heads/<b>`,
+`force: false`); else (a squash or rebase, or later work on the branch) merge
+the default branch into it (`POST merges`). A fast-forward GitHub refuses as
+not a fast-forward falls back to the merge back. A merge conflict, or any
+other refusal (a protected branch), leaves the release `merged` with
+`level.problem`: what failed and "Bring <b> level with <default> by hand (merge
+<default> into <b>)". Fabro tries again (10 minutes after a failure, an hour
+after a conflict) and records `landed` once the branch is level.
+
+The landing's merge (`Merge pull request #n from …/fabro/land/…`), a squashed
+landing (`Land release … (#n)`) and the merge back (`Merge <default> into <b>
+after landing <tag>`) are release commits: not changes of the next release.
+
+**Runs for items.** A run started for a planned item (from the item, or the
+launch dialog's picker) whose release was cut from an integration branch, or is
+on a track that has one, targets that branch, whatever branch the caller
+asked for (`planned_items::prepare_launch`). The release's own run already
+took the track's branch as its `branch` input. Runs with no release, or in a
+release on the default branch, are as before.
+
+**Item 4: what was checked to use the track's branch.**
+
+| Part | Before | Now |
+|---|---|---|
+| Unreleased list | Track's branch (phase 1) | Unchanged; adds `divergence` |
+| Cut, scheduled cut | Head of the track's branch | Unchanged; records the branch |
+| Verification, changelog | The release workflow's `branch` and `head_sha` inputs | Unchanged |
+| Release PR mode | Watched the PR against the track's current branch | The branch the release was cut from (`release_branch_of`) |
+| Promotion | Tags the candidate's commit | Unchanged; see limits |
+| Rollback | Track's branch | Unchanged |
+| Metrics | Reads releases and runs, not branches | Unchanged |
+| Planned-item delivery state | Unreleased list of the default track only, so a PR merged into `next` showed as closed | Every distinct track branch is read |
+| Wrong-branch check | None | Added |
+
+**Changing the branch and deleting it.** Changing or removing a track's branch
+is refused while a cut runs and while the old branch has commits the default
+branch does not (so nothing is left behind); a missing branch counts as level.
+Releases already cut keep landing from the branch they were cut from. A branch
+deleted on GitHub is not made again on its own: the Releases tab and release
+page say `exists: false` and that saving the track makes it again; a landing
+finding it gone does nothing to it (`none`).
+
+**Web.** The track settings show the field with the three costs of D12 to a
+user who may set it, and a track's existing branch read only to others. The
+release page has a Landing panel (state, pull request, how the branch was
+brought level, what to do by hand) and the divergence; the plan has a
+"Merged into the wrong branch" group; the Releases tab's unreleased panel names
+the branch and the divergence, and the history marks "Not landed on <default>".
+The launch dialog replaces its branch field with "Works on <b>, the
+integration branch <release> is cut from" for such an item. No direct
+`useEffect`.
+
+**Demo.** `web-dashboard`'s production track cuts from `next`: `v0.1.0` has
+landed (fast-forward), `v0.2.0` waits for landing pull request #61, `next` is 3
+ahead of `main` and 1 behind, and the PDF export item's pull request #59 merged
+into `main`. The demo's track writes honour `branch`.
+
+The browser check was made against a temporary server (its own storage
+directory and settings, port 38591, dev token, demo cookie), stopped
+afterwards: `/auth/me` listing the flag; `web-dashboard`'s Releases tab at
+desktop width (the branch and divergence, "Not landed on main" in the history);
+the v0.2.0 page at phone width (Landing panel, divergence, the wrong-branch
+group, no horizontal overflow); and the track settings at phone width (the
+field and its three costs). The launch dialog's branch line is covered by its
+test only: the demo's item on an integration branch is in a published release,
+which the picker does not offer.
+
+Known limits:
+
+- **Promoting from a track on an integration branch** tags the candidate's
+  commit, which reaches the default branch only through the candidate's
+  landing.
+- **The attention list does not list a landing that waits** for a merge or a
+  person; the release page and the history do.
+- **No launch-time check that the integration branch exists**: a run for an
+  item on a deleted branch fails when it is materialized, not before.
+- **Problems found while landing are kept in memory**, so a restart forgets
+  them until the next look (within an hour).
+- **The wrong-branch check reads at most 20 pull requests per release page**,
+  and only in a project where some track has an integration branch.
+- **A landing pull request merged by rebase** is handled as a squash: the
+  default branch is merged back into the integration branch.
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
@@ -1749,3 +1885,32 @@ Where the implementation differs from the decisions above, and why.
   only "cost per release"; later runs on a pull request are not tied to a change.
 - **The demo has a fixed clock** (10 March 2026) so its dated history stays in
   the default period.
+
+### Phase 5 (integration branches)
+
+- **The server opens the landing pull request, not the release run.** D12 has
+  the release run open it after publication. In the release pull request mode
+  the run has ended before the release is published, so the server, which
+  already watches both modes, opens it in one place for both, through the
+  platform's own pull request calls.
+- **The landing pull request is opened from a branch `fabro/land/<tag>`** at
+  the released commit, since GitHub opens pull requests from branches, not
+  commits. D12 says "from the released commit" without saying how.
+- **The merge method is found from what the merge did**, not from the
+  repository's settings ("where a repository allows only squash merges"): a
+  merge commit with nothing merged since the cut is fast-forwarded, anything
+  else is merged back. This also covers a merge commit after later work merged
+  into the integration branch, which a fast-forward cannot follow, and a
+  repository that allows several methods.
+- **Fixes found before the landing** merge into the integration branch as D12
+  says, but the landing pull request carries only what was released; fixes
+  after the cut are in the next release, not in this landing.
+- **The costs are shown in the track's settings**, where the branch is set,
+  not "where the flag is granted": there is no place that grants flags yet.
+- **Demo mode shows the `branch` field** to everyone, so that the feature can
+  be reviewed, as the brief asked; the server's `flags` stay truthful.
+- **Who may change the branch.** D12 says the flag governs turning the feature
+  on. Naming a new integration branch needs it; keeping the one a track has, or
+  going back to the default branch, does not, since that turns nothing on.
+- **A branch is created only once the change is allowed**: validity, the flag,
+  an idle track and a level branch are checked first.

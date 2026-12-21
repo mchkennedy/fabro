@@ -83,7 +83,7 @@ describe("The integration branch of a track", () => {
     const [input] = branchInputs();
     expect(input.props.placeholder).toBe("main");
     const text = textContent(renderer.root);
-    expect(text).toContain("Every release has to land");
+    expect(text).toContain("no longer has everything that is merged");
     expect(text).toContain("The two branches drift apart");
     expect(text).toContain("Pull requests have to target the integration branch");
     act(() => input.props.onChange({ target: { value: " next " } }));

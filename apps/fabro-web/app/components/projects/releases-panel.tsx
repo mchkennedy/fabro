@@ -457,9 +457,9 @@ function BranchInput({
       </p>
       <ul className="mt-1 list-disc space-y-1 pl-4 text-xs/5 text-fg-3">
         <li>
-          Every release has to land: after it is published, Fabro opens a pull request from the
-          released commit to <span className="font-mono">{main}</span>, and someone merges it,
-          with a merge commit.
+          <span className="font-mono">{main}</span> no longer has everything that is merged: a run
+          started from it does not see work waiting on the integration branch. Each release lands
+          on it by a pull request that someone merges, with a merge commit.
         </li>
         <li>
           The two branches drift apart. Work merged into{" "}
