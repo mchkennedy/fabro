@@ -11,6 +11,7 @@ mod change;
 mod deployment;
 mod error;
 mod id;
+mod metrics;
 mod planning;
 mod release;
 mod status;
@@ -34,6 +35,11 @@ pub use deployment::{
 };
 pub use error::{ReleaseStoreError, ReleaseValidationError};
 pub use id::{ReleaseId, ReleaseRevision, ReleaseRevisionParseError, ReleaseTrackId};
+pub use metrics::{
+    CostMeasure, LeadTimeMeasure, MAX_METRICS_DAYS, MeasuredChange, MeasuredChanges, MeasuredPlan,
+    MeasuredRelease, MeasuredRun, MetricGap, MetricGapCount, MetricsScope, ReleaseMetrics,
+    ReleaseMetricsPoint, ShareMeasure, TallyMeasure, release_metrics,
+};
 pub use planning::{
     FabroPlanningProvider, ItemRunFacts, PlannedItem, PlannedItemChange, PlannedItemDetail,
     PlannedItemDraft, PlannedItemKey, PlannedItemProgress, PlannedItemPullRequest,

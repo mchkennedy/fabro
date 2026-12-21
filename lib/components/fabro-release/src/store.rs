@@ -698,6 +698,35 @@ impl ReleaseStore {
             .collect()
     }
 
+    /// The items that were moved out of a release of `project` once it was
+    /// published without them, as (release, item) pairs.
+    pub async fn moved_items(
+        &self,
+        project: &ProjectId,
+        provider: &str,
+    ) -> Result<Vec<(ReleaseId, PlannedItemKey)>, ReleaseStoreError> {
+        const RESOURCE: &str = "carry-over";
+        let rows = sqlx::query(
+            "SELECT release_carry_overs.release_id AS release_id, item_key
+             FROM release_carry_overs JOIN releases ON releases.id = release_carry_overs.release_id
+             WHERE releases.project_id = ? AND provider = ? AND moved_at_ms IS NOT NULL",
+        )
+        .bind(project.as_str())
+        .bind(provider)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let key: String = row.try_get("item_key")?;
+                let release: String = row.try_get("release_id")?;
+                Ok((
+                    parsed(&release, RESOURCE, &key, "release_id")?,
+                    parsed(&key, RESOURCE, &key, "item_key")?,
+                ))
+            })
+            .collect()
+    }
+
     /// Record where an item goes, or where it went once `moved_at` is set.
     pub async fn put_carry_over(
         &self,
@@ -976,6 +1005,33 @@ impl ReleaseStore {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Every stored change list of `project`, by tag: what metrics are
+    /// worked out from, in one query.
+    pub async fn all_changes(
+        &self,
+        project: &ProjectId,
+    ) -> Result<HashMap<String, StoredChanges>, ReleaseStoreError> {
+        let rows = sqlx::query(
+            "SELECT tag_name, head_sha, base_sha, truncated, changes_json
+             FROM release_changes WHERE project_id = ?",
+        )
+        .bind(project.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let tag: String = row.try_get("tag_name")?;
+                let stored = StoredChanges {
+                    head_sha:  row.try_get("head_sha")?,
+                    base_sha:  row.try_get("base_sha")?,
+                    changes:   json_column(row, "release changes", &tag, "changes_json")?,
+                    truncated: row.try_get("truncated")?,
+                };
+                Ok((tag, stored))
+            })
+            .collect()
     }
 
     /// How many changes each release has whose changes are stored, by tag.

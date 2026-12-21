@@ -615,3 +615,91 @@ fn a_release_page_carries_its_untracked_tags() {
         }),
     );
 }
+
+fn metrics_point() -> Value {
+    json!({
+        "release": reference(),
+        "recorded": true,
+        "released_at": "2026-11-02T10:00:00Z",
+        "changes": 12,
+        "truncated": false,
+        "changes_with_run": 10,
+        "lead_time_seconds": 259_200,
+        "deploy_lead_time_seconds": null,
+        "unplanned": 2,
+        "cuts": 1,
+        "rollbacks": 0,
+        "gate_answers": 1,
+        "cost_usd_micros": 48_200_000,
+        "unpriced_runs": 0
+    })
+}
+
+fn metrics() -> Value {
+    let gaps = json!([{ "reason": "changes_unknown", "releases": 1 }]);
+    json!({
+        "track_id": "production",
+        "from": "2026-09-22T00:00:00Z",
+        "to": "2026-12-21T00:00:00Z",
+        "releases": 3,
+        "undated": 0,
+        "lead_time": {
+            "covered": 2,
+            "left_out": gaps,
+            "changes": 20,
+            "changes_without_run": 3,
+            "median_seconds": 259_200
+        },
+        "deploy_lead_time": null,
+        "unplanned": { "covered": 2, "left_out": [], "count": 4, "of": 22 },
+        "recut": { "covered": 3, "left_out": [], "count": 1, "of": 3 },
+        "rolled_back": { "covered": 3, "left_out": [], "count": 0, "of": 3 },
+        "gate_answers": { "covered": 3, "left_out": [], "total": 4 },
+        "cost": {
+            "covered": 2,
+            "left_out": gaps,
+            "median_usd_micros": 48_200_000,
+            "total_usd_micros": 96_400_000,
+            "unpriced_runs": 1
+        },
+        "series": [metrics_point()]
+    })
+}
+
+#[test]
+fn release_metrics_are_the_domain_types() {
+    assert_same::<types::ReleaseMetrics, fabro_release::ReleaseMetrics>();
+    assert_same::<types::ReleaseMetricsPoint, fabro_release::ReleaseMetricsPoint>();
+    assert_same::<types::MetricGap, fabro_release::MetricGap>();
+    assert_same::<types::MetricGapCount, fabro_release::MetricGapCount>();
+    assert_same::<types::LeadTimeMeasure, fabro_release::LeadTimeMeasure>();
+    assert_same::<types::ShareMeasure, fabro_release::ShareMeasure>();
+    assert_same::<types::TallyMeasure, fabro_release::TallyMeasure>();
+    assert_same::<types::CostMeasure, fabro_release::CostMeasure>();
+
+    assert_parity::<types::ReleaseMetrics>("ReleaseMetrics", &metrics());
+    let mut deploying = metrics();
+    deploying["deploy_lead_time"] = deploying["lead_time"].clone();
+    deploying["from"] = Value::Null;
+    assert_parity::<types::ReleaseMetrics>("ReleaseMetrics", &deploying);
+    assert_parity::<types::ReleaseMetricsPoint>("ReleaseMetricsPoint", &metrics_point());
+    assert_parity::<types::LeadTimeMeasure>("LeadTimeMeasure", &metrics()["lead_time"]);
+    assert_parity::<types::ShareMeasure>("ShareMeasure", &metrics()["unplanned"]);
+    assert_parity::<types::TallyMeasure>("TallyMeasure", &metrics()["gate_answers"]);
+    assert_parity::<types::CostMeasure>("CostMeasure", &metrics()["cost"]);
+    assert_parity::<types::MetricGapCount>("MetricGapCount", &metrics()["cost"]["left_out"][0]);
+    for gap in [
+        "undated",
+        "not_recorded",
+        "run_missing",
+        "changes_unknown",
+        "changes_truncated",
+        "no_run_changes",
+        "not_deployed",
+        "nothing_planned",
+        "plan_unavailable",
+        "no_cost",
+    ] {
+        assert_parity::<types::MetricGap>("MetricGap", &json!(gap));
+    }
+}

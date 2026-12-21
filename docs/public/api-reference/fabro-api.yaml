@@ -7779,6 +7779,105 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/projects/{id}/release-metrics:
+    get:
+      operationId: getReleaseMetrics
+      tags: [Releases]
+      summary: Get release metrics
+      description: |
+        A track's release metrics over the last `days` days, or one release's
+        own figures with `release`. Every measure says how many releases it
+        covers and, by reason, how many it left out: a release a measure
+        cannot be worked out for is left out, never counted as zero.
+
+        - **Releases**: the track's published releases whose publication falls
+          in the period. A release is dated by its GitHub Release, else by the
+          end of the run that cut it; one with neither is in no period
+          (`undated`).
+        - **Lead time**: for each change a Fabro run made, from the creation of
+          the first run on its pull request to the release's date (or, with a
+          deploy target, to the first time the release was seen running there).
+          The median over every such change of the covered releases. A release
+          whose change list is unknown or was cut at its limit is left out.
+        - **Unplanned**: the changes of a recorded release that belong to no
+          item planned into it, as the reconciliation decides. A release nothing
+          was planned into is left out.
+        - **Recut**: recorded releases with more than one release run (a retry
+          or a second cut). **Rolled back**: releases a rollback was started for.
+        - **Gate answers**: the answers a person gave in a release's runs.
+        - **Cost**: what the runs behind a release's changes and its release
+          runs cost. Runs with no known cost are counted, not priced.
+
+        Nothing is read from GitHub for one release: the changes are those
+        already worked out and stored, and the dates and deployments are what
+        the other release reads cached. A published release whose changes were
+        never worked out is left out with `changes_unknown`; this request then
+        has up to ten of them worked out in the background, newest first.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseTrackFilter"
+        - name: days
+          in: query
+          required: false
+          description: The length of the period, ending now. 90 by default.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 3650
+            default: 90
+        - name: release
+          in: query
+          required: false
+          description: |
+            A release's id or tag. The figures are then that release's alone,
+            whatever its date, and `track` and `days` are not used.
+          schema:
+            type: string
+          example: v1.4.0
+      responses:
+        "200":
+          description: The metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseMetrics"
+        "400":
+          description: '`days` is out of range (`invalid_period`)'
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project, track or release not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects/{id}/releases:
     get:
       operationId: listReleases
@@ -11131,6 +11230,265 @@ components:
         updated_at:
           type: ["string", "null"]
           format: date-time
+
+    ReleaseMetrics:
+      description: A track's release metrics over a period, or one release's figures.
+      type: object
+      additionalProperties: false
+      required: [track_id, from, to, releases, undated, lead_time, deploy_lead_time, unplanned, recut, rolled_back, gate_answers, cost, series]
+      properties:
+        track_id:
+          type: string
+          example: production
+        from:
+          type: ["string", "null"]
+          format: date-time
+          description: The start of the period. Null for one release's own figures.
+        to:
+          type: string
+          format: date-time
+          description: The end of the period, now.
+        releases:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The releases published in the period.
+        undated:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: Published releases of the track with no known date, which are in no period.
+        lead_time:
+          $ref: "#/components/schemas/LeadTimeMeasure"
+        deploy_lead_time:
+          description: The lead time to the track's deploy target. Null when the track has none.
+          oneOf:
+            - $ref: "#/components/schemas/LeadTimeMeasure"
+            - type: "null"
+        unplanned:
+          description: Changes of recorded releases that no item planned into them had, of all their changes.
+          $ref: "#/components/schemas/ShareMeasure"
+        recut:
+          description: Recorded releases with more than one release run, of the recorded releases.
+          $ref: "#/components/schemas/ShareMeasure"
+        rolled_back:
+          description: Releases a rollback was started for, of the releases.
+          $ref: "#/components/schemas/ShareMeasure"
+        gate_answers:
+          description: The answers people gave in release runs. Its mean is `total / covered`.
+          $ref: "#/components/schemas/TallyMeasure"
+        cost:
+          $ref: "#/components/schemas/CostMeasure"
+        series:
+          type: array
+          description: The releases of the period, oldest first.
+          items:
+            $ref: "#/components/schemas/ReleaseMetricsPoint"
+
+    MetricGap:
+      description: |
+        Why a release is left out of a measure: `undated` (no date is known),
+        `not_recorded` (made outside Fabro: no run, no plan), `run_missing`
+        (its runs were deleted), `changes_unknown` (its changes have not been
+        worked out), `changes_truncated` (its change list was cut at the
+        limit), `no_run_changes` (no Fabro run made any of its changes),
+        `not_deployed` (not seen on the track's deploy target),
+        `nothing_planned`, `plan_unavailable` (the planning provider could not
+        be asked), `no_cost` (none of its runs has a known cost).
+      type: string
+      enum: [undated, not_recorded, run_missing, changes_unknown, changes_truncated, no_run_changes, not_deployed, nothing_planned, plan_unavailable, no_cost]
+
+    MetricGapCount:
+      type: object
+      additionalProperties: false
+      required: [reason, releases]
+      properties:
+        reason:
+          $ref: "#/components/schemas/MetricGap"
+        releases:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: How many releases were left out for it.
+
+    LeadTimeMeasure:
+      description: The time from a change's first run to its release or its deployment.
+      type: object
+      additionalProperties: false
+      required: [covered, left_out, changes, changes_without_run, median_seconds]
+      properties:
+        covered:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The releases it covers.
+        left_out:
+          type: array
+          description: The releases it could not cover, by reason.
+          items:
+            $ref: "#/components/schemas/MetricGapCount"
+        changes:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The changes measured, in the releases it covers.
+        changes_without_run:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: Changes of those releases that no run made, which have no start.
+        median_seconds:
+          type: ["integer", "null"]
+          format: uint64
+          minimum: 0
+          description: Half of the changes took this long or less. Null without changes.
+
+    ShareMeasure:
+      description: A share, `count` of `of`.
+      type: object
+      additionalProperties: false
+      required: [covered, left_out, count, of]
+      properties:
+        covered:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The releases it covers.
+        left_out:
+          type: array
+          description: The releases it could not cover, by reason.
+          items:
+            $ref: "#/components/schemas/MetricGapCount"
+        count:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The part.
+        of:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The whole.
+
+    TallyMeasure:
+      description: A total over the releases it covers.
+      type: object
+      additionalProperties: false
+      required: [covered, left_out, total]
+      properties:
+        covered:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The releases it covers.
+        left_out:
+          type: array
+          description: The releases it could not cover, by reason.
+          items:
+            $ref: "#/components/schemas/MetricGapCount"
+        total:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The sum over the covered releases.
+
+    CostMeasure:
+      description: What the runs behind releases cost, in millionths of a US dollar.
+      type: object
+      additionalProperties: false
+      required: [covered, left_out, median_usd_micros, total_usd_micros, unpriced_runs]
+      properties:
+        covered:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The releases it covers.
+        left_out:
+          type: array
+          description: The releases it could not cover, by reason.
+          items:
+            $ref: "#/components/schemas/MetricGapCount"
+        median_usd_micros:
+          type: ["integer", "null"]
+          format: uint64
+          minimum: 0
+          description: Half of the releases cost this much or less.
+        total_usd_micros:
+          type: integer
+          format: uint64
+          minimum: 0
+        unpriced_runs:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: Runs of the covered releases whose cost is not known, and so not in the figures.
+
+    ReleaseMetricsPoint:
+      description: One release's own figures. A null figure could not be worked out for it.
+      type: object
+      additionalProperties: false
+      required: [release, recorded, released_at, changes, truncated, changes_with_run, lead_time_seconds, deploy_lead_time_seconds, unplanned, cuts, rollbacks, gate_answers, cost_usd_micros, unpriced_runs]
+      properties:
+        release:
+          $ref: "#/components/schemas/ReleaseReference"
+        recorded:
+          type: boolean
+        released_at:
+          type: ["string", "null"]
+          format: date-time
+        changes:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 0
+          description: Its changes, when they are known.
+        truncated:
+          type: boolean
+          description: Whether its change list was cut at the limit.
+        changes_with_run:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 0
+          description: Its changes that a Fabro run made.
+        lead_time_seconds:
+          type: ["integer", "null"]
+          format: uint64
+          minimum: 0
+          description: The median lead time of its changes to the release.
+        deploy_lead_time_seconds:
+          type: ["integer", "null"]
+          format: uint64
+          minimum: 0
+          description: The median lead time of its changes to the deployment.
+        unplanned:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 0
+          description: Its changes that no planned item had.
+        cuts:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 0
+          description: Its release runs. More than one is a release cut again.
+        rollbacks:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: The rollbacks of it that were started.
+        gate_answers:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 0
+          description: The answers people gave in its release runs.
+        cost_usd_micros:
+          type: ["integer", "null"]
+          format: uint64
+          minimum: 0
+          description: What its runs cost.
+        unpriced_runs:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: Its runs whose cost is not known.
 
     ReleaseReference:
       description: Another release of the project.

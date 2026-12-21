@@ -19,6 +19,7 @@ use fabro_release::{
 };
 use fabro_types::{Principal, UserPrincipal};
 
+use super::super::releases::metrics::{self, MetricsRequest};
 use super::super::releases::planning::Planning;
 use super::super::releases::promotion::{self, PromoteRequest};
 use super::super::releases::rollback::{self, RollbackRequest};
@@ -48,6 +49,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
                 .delete(delete_release_track),
         )
         .route("/projects/{id}/unreleased", get(get_unreleased_changes))
+        .route("/projects/{id}/release-metrics", get(get_release_metrics))
         .route(
             "/projects/{id}/releases",
             get(list_releases).post(create_release),
@@ -101,6 +103,20 @@ struct UnreleasedParams {
     track:   Option<String>,
     #[serde(default)]
     refresh: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct MetricsParams {
+    #[serde(default)]
+    track:   Option<String>,
+    #[serde(default = "default_metrics_days")]
+    days:    u32,
+    #[serde(default)]
+    release: Option<String>,
+}
+
+fn default_metrics_days() -> u32 {
+    90
 }
 
 #[derive(serde::Deserialize)]
@@ -349,6 +365,27 @@ async fn get_unreleased_changes(
     let track = board.track(params.track.as_deref())?;
     let unreleased = board.unreleased(track, params.refresh).await?;
     Ok(Json(unreleased).into_response())
+}
+
+async fn get_release_metrics(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    ExtraQuery(params): ExtraQuery<MetricsParams>,
+) -> Result<Response, ApiError> {
+    metrics::check_period(params.days)?;
+    let project = load_project(&state, id).await?;
+    let board = Board::load(&state, &project, false).await?;
+    let request = match params.release.as_deref() {
+        Some(release) => MetricsRequest::Release(release),
+        None => MetricsRequest::Period {
+            track: params.track.as_deref(),
+            days:  params.days,
+        },
+    };
+    let measured = board.metrics(&request).await?;
+    metrics::work_out_later(&state, &project, measured.unknown);
+    Ok(Json(measured.metrics).into_response())
 }
 
 async fn list_releases(
@@ -722,3 +759,7 @@ mod tests;
 #[cfg(test)]
 #[path = "release_deployment_tests.rs"]
 mod deployment_tests;
+
+#[cfg(test)]
+#[path = "release_metrics_tests.rs"]
+mod metrics_tests;

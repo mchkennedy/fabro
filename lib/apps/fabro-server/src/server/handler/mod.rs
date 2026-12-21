@@ -229,6 +229,10 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
             get(demo::releases::get_unreleased_changes),
         )
         .route(
+            "/projects/{id}/release-metrics",
+            get(demo::release_metrics::get_release_metrics),
+        )
+        .route(
             "/projects/{id}/releases",
             get(demo::releases::list_releases).post(demo::releases::create_release),
         )

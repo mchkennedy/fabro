@@ -936,6 +936,18 @@ fn main() {
             &[],
         ),
         ("ReleaseReference", "fabro_release::ReleaseReference", &[]),
+        ("ReleaseMetrics", "fabro_release::ReleaseMetrics", &[]),
+        (
+            "ReleaseMetricsPoint",
+            "fabro_release::ReleaseMetricsPoint",
+            &[],
+        ),
+        ("MetricGap", "fabro_release::MetricGap", &[]),
+        ("MetricGapCount", "fabro_release::MetricGapCount", &[]),
+        ("LeadTimeMeasure", "fabro_release::LeadTimeMeasure", &[]),
+        ("ShareMeasure", "fabro_release::ShareMeasure", &[]),
+        ("TallyMeasure", "fabro_release::TallyMeasure", &[]),
+        ("CostMeasure", "fabro_release::CostMeasure", &[]),
         ("ReleaseRollback", "fabro_release::ReleaseRollback", &[]),
         (
             "RollbackPullRequest",

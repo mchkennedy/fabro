@@ -27,6 +27,7 @@ use serde_json::json;
 pub(crate) mod planned_items;
 pub(crate) mod project_setup;
 pub(crate) mod projects;
+pub(crate) mod release_metrics;
 pub(crate) mod releases;
 pub(crate) mod slack;
 

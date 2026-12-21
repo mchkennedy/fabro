@@ -41,6 +41,6 @@ pub use run_sessions::{ProjectedRunSession, project_run_session, project_run_ses
 pub use run_summary::{build_summary, projected_usage};
 pub use run_summary_store::{
     PullRequestRun, RunSummaryIdentity, RunSummaryListQuery, RunSummaryPage, RunSummarySort,
-    RunSummarySortDirection, RunSummaryStore, RunSummaryVisibility,
+    RunSummarySortDirection, RunSummaryStore, RunSummaryVisibility, TaggedRun,
 };
 pub use serializable_projection::SerializableProjection;

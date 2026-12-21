@@ -18,6 +18,7 @@
 
 pub(in crate::server) mod attention;
 pub(in crate::server) mod deployments;
+pub(in crate::server) mod metrics;
 pub(in crate::server) mod notify;
 pub(in crate::server) mod planning;
 pub(in crate::server) mod promotion;
@@ -155,13 +156,16 @@ struct RepositoryEntry {
 /// requests from reading or cutting the same thing at once.
 #[derive(Default)]
 pub(crate) struct ReleaseCache {
-    entries: Mutex<HashMap<String, RepositoryEntry>>,
-    reads:   KeyedMutex<String>,
-    records: KeyedMutex<ReleaseId>,
+    entries:     Mutex<HashMap<String, RepositoryEntry>>,
+    reads:       KeyedMutex<String>,
+    records:     KeyedMutex<ReleaseId>,
     /// What the scheduler remembers between its rounds.
-    due:     schedule::Schedule,
+    due:         schedule::Schedule,
     /// What it remembers of what the channels were told.
-    news:    notify::News,
+    news:        notify::News,
+    /// The projects whose releases' changes are being worked out for their
+    /// metrics.
+    working_out: Mutex<HashSet<String>>,
 }
 
 impl ReleaseCache {
@@ -180,6 +184,22 @@ impl ReleaseCache {
             entry.open = None;
             entry.proposed.clear();
         }
+    }
+
+    /// Whether the changes of `project`'s releases may be worked out now: not
+    /// while that is already under way.
+    pub(in crate::server) fn start_working_out(&self, project: &fabro_project::ProjectId) -> bool {
+        self.working_out
+            .lock()
+            .expect("release cache lock")
+            .insert(project.to_string())
+    }
+
+    pub(in crate::server) fn stop_working_out(&self, project: &fabro_project::ProjectId) {
+        self.working_out
+            .lock()
+            .expect("release cache lock")
+            .remove(project.as_str());
     }
 
     /// Have `repository`'s deployments read again. What was known is kept for

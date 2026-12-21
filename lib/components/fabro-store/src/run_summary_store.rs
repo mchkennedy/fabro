@@ -284,12 +284,25 @@ impl RunSummaryStore {
         repo: &str,
         numbers: &[u64],
     ) -> Result<HashMap<u64, PullRequestRun>> {
-        if numbers.is_empty() {
-            return Ok(HashMap::new());
+        let mut runs = HashMap::new();
+        // A release's metrics can ask about thousands at once.
+        for numbers in numbers.chunks(MAX_BOUND_AT_ONCE) {
+            self.runs_by_pull_request_chunk(owner, repo, numbers, &mut runs)
+                .await?;
         }
+        Ok(runs)
+    }
+
+    async fn runs_by_pull_request_chunk(
+        &self,
+        owner: &str,
+        repo: &str,
+        numbers: &[u64],
+        runs: &mut HashMap<u64, PullRequestRun>,
+    ) -> Result<()> {
         // The expressions are the ones `runs_by_pull_request` indexes.
         let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT id, title, workflow_slug, workflow_name, total_usd_micros, \
+            "SELECT id, title, workflow_slug, workflow_name, total_usd_micros, created_at_ms, \
                     json_extract(summary_json, '$.pull_request.number') AS number \
              FROM runs \
              WHERE lower(json_extract(summary_json, '$.pull_request.owner')) = ",
@@ -308,7 +321,6 @@ impl RunSummaryStore {
              ORDER BY created_at_ms, id",
         );
         let rows = query.build().fetch_all(&self.pool).await?;
-        let mut runs = HashMap::new();
         for row in &rows {
             let number: i64 = row.try_get("number")?;
             let Ok(number) = u64::try_from(number) else {
@@ -326,9 +338,87 @@ impl RunSummaryStore {
                 cost_usd_micros: row
                     .try_get::<Option<i64>, _>("total_usd_micros")?
                     .and_then(|cost| u64::try_from(cost).ok()),
+                created_at:      millis_time(row.try_get("created_at_ms")?)?,
             });
         }
+        Ok(())
+    }
+
+    /// The release runs on the GitHub repository `repository`, in any letter
+    /// case, that were created with one of `tags` as their `tag` input, by
+    /// tag, oldest first. A release run is one with a `head_sha` input too,
+    /// which a rollback, whose inputs are `from_tag` and `to_tag`, has not.
+    /// Retries are included: each one was created with the same inputs.
+    ///
+    /// One query a few hundred tags over an index on the input.
+    pub async fn release_runs_by_tag_input(
+        &self,
+        repository: &str,
+        tags: &[&str],
+    ) -> Result<HashMap<String, Vec<TaggedRun>>> {
+        let mut runs = HashMap::<String, Vec<TaggedRun>>::new();
+        for tags in tags.chunks(MAX_BOUND_AT_ONCE) {
+            // The expression is the one `platform_records_by_tag_input` indexes.
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT runs.id AS id, runs.created_at_ms AS created_at_ms, \
+                        runs.total_usd_micros AS total_usd_micros, \
+                        json_extract(record_json, '$.spec.settings.run.inputs.tag') AS tag \
+                 FROM platform_records JOIN runs ON runs.id = platform_records.run_id \
+                 WHERE kind = 'run.created' \
+                   AND json_extract(record_json, '$.spec.settings.run.inputs.tag') IN (",
+            );
+            let mut separated = query.separated(", ");
+            for tag in tags {
+                separated.push_bind(*tag);
+            }
+            separated.push_unseparated(
+                ") AND json_extract(record_json, '$.spec.settings.run.inputs.head_sha') \
+                   IS NOT NULL AND lower(runs.repository_name) = ",
+            );
+            query
+                .push_bind(repository.to_ascii_lowercase())
+                .push(" ORDER BY runs.created_at_ms, runs.id");
+            let rows = query.build().fetch_all(&self.pool).await?;
+            for row in &rows {
+                runs.entry(row.try_get("tag")?)
+                    .or_default()
+                    .push(TaggedRun {
+                        id:              parse_stored_run_id(row.try_get("id")?)?,
+                        created_at:      millis_time(row.try_get("created_at_ms")?)?,
+                        cost_usd_micros: row
+                            .try_get::<Option<i64>, _>("total_usd_micros")?
+                            .and_then(|cost| u64::try_from(cost).ok()),
+                    });
+            }
+        }
         Ok(runs)
+    }
+
+    /// How many questions a person answered in each of `runs`. A run with
+    /// none is left out.
+    pub async fn answer_counts(&self, runs: &[RunId]) -> Result<HashMap<RunId, u32>> {
+        let mut counts = HashMap::new();
+        for runs in runs.chunks(MAX_BOUND_AT_ONCE) {
+            // `platform_records_by_kind` is on (run_id, kind).
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT run_id, COUNT(*) AS answers FROM platform_records \
+                 WHERE kind = 'interview.answered' AND run_id IN (",
+            );
+            let mut separated = query.separated(", ");
+            for run in runs {
+                separated.push_bind(run.to_string());
+            }
+            separated.push_unseparated(") GROUP BY run_id");
+            let rows = query.build().fetch_all(&self.pool).await?;
+            for row in &rows {
+                let answers: i64 = row.try_get("answers")?;
+                counts.insert(
+                    parse_stored_run_id(row.try_get("run_id")?)?,
+                    u32::try_from(answers).unwrap_or(u32::MAX),
+                );
+            }
+        }
+        Ok(counts)
     }
 
     /// The runs on the GitHub repository `owner/name`, in any letter case,
@@ -516,6 +606,27 @@ pub struct PullRequestRun {
     /// The workflow's slug, or its name when it has no slug.
     pub workflow:        Option<String>,
     pub cost_usd_micros: Option<u64>,
+    pub created_at:      DateTime<Utc>,
+}
+
+/// A release run, as metrics need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaggedRun {
+    pub id:              RunId,
+    pub created_at:      DateTime<Utc>,
+    pub cost_usd_micros: Option<u64>,
+}
+
+/// The most values bound in one query; SQLite allows many more, but a
+/// statement this size stays quick to prepare.
+const MAX_BOUND_AT_ONCE: usize = 500;
+
+fn millis_time(millis: i64) -> Result<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(millis).ok_or(Error::InvalidStoredTimestamp {
+        record: "run",
+        field:  "created_at_ms",
+        value:  millis,
+    })
 }
 
 /// Identity fields of a stored run summary, cheap to list for selector

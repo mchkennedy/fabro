@@ -268,6 +268,26 @@ async fn runs_of_items(
     Ok(by_item)
 }
 
+/// The pull requests on the project's repository of each item's runs.
+pub(super) async fn pull_requests_of_items(
+    state: &AppState,
+    project: &Project,
+    planning: &Planning,
+    items: &[PlannedItem],
+) -> Result<HashMap<PlannedItemKey, HashSet<u64>>, ApiError> {
+    Ok(runs_of_items(state, project, planning, items)
+        .await?
+        .into_iter()
+        .map(|(key, runs)| {
+            let pulls = runs
+                .iter()
+                .filter_map(|linked| pull_request_of(project, &linked.run))
+                .collect();
+            (key, pulls)
+        })
+        .collect())
+}
+
 /// `None` for a run that was taken off.
 fn served_link(link: RunLink) -> Option<PlannedItemRunLink> {
     match link {
@@ -624,7 +644,11 @@ impl ReleaseItems {
 impl Board<'_> {
     /// The releases whose items `record` is meant to have: itself, and for a
     /// prerelease the release it leads to.
-    fn planned_releases(&self, record: &ReleaseRecord, track: &ReleaseTrack) -> Vec<ReleaseId> {
+    pub(super) fn planned_releases(
+        &self,
+        record: &ReleaseRecord,
+        track: &ReleaseTrack,
+    ) -> Vec<ReleaseId> {
         let mut releases = vec![record.id.clone()];
         let leads_to = track.suffix.as_ref().and_then(|_| {
             let version = track.parse_version(&record.version).ok()?;

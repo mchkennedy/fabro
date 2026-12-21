@@ -970,7 +970,7 @@ pub(super) fn find_release(project: &Project, reference: &str) -> Result<Release
         })
 }
 
-fn find_track(project: &Project, id: Option<&str>) -> Result<ReleaseTrack, ApiError> {
+pub(super) fn find_track(project: &Project, id: Option<&str>) -> Result<ReleaseTrack, ApiError> {
     tracks(project)
         .into_iter()
         .find(|track| id.map_or(track.is_default, |id| id == track.id.as_str()))
