@@ -18,6 +18,7 @@ import type {
   McpServer,
   McpServerListResponse,
   Model,
+  PaginatedReleaseList,
   PaginatedRunCommitList,
   PaginatedRunFileList,
   PaginatedRunList,
@@ -34,6 +35,8 @@ import type {
   SlackChannelListResponse,
   SlackAppManifest,
   AttentionListResponse,
+  Release,
+  ReleaseTrackListResponse,
   RepoHostList,
   ProviderList,
   PullRequestResponse,
@@ -53,6 +56,7 @@ import type {
   SystemInfoResponse,
   SystemIntegrationsResponse,
   SystemResourcesResponse,
+  UnreleasedChanges,
   Variable,
   VariableListResponse,
   VncPreviewResponse,
@@ -76,6 +80,7 @@ import {
   modelsApi,
   projectSetupApi,
   projectsApi,
+  releasesApi,
   reposApi,
   runInternalsApi,
   runOutputsApi,
@@ -643,6 +648,54 @@ export function useProjectRuns(id: string | undefined, opts: ProjectRunsOptions 
         ),
       ),
     { keepPreviousData: true, refreshInterval },
+  );
+}
+
+export interface ReleasesPageOptions {
+  limit: number;
+  offset: number;
+}
+
+/** Reading releases asks GitHub, so a refusal is shown rather than retried. */
+const RELEASE_READ_OPTIONS = { shouldRetryOnError: false } as const;
+
+/**
+ * A page of a project's releases: the open ones first, then the history. The
+ * list leaves out each release's changes and notes.
+ */
+export function useReleases(id: string | undefined, opts: ReleasesPageOptions) {
+  return useSWR<PaginatedReleaseList>(
+    id ? queryKeys.projects.releases(id, opts) : null,
+    () =>
+      apiData(() => releasesApi.listReleases(id!, undefined, undefined, opts.limit, opts.offset)),
+    { ...RELEASE_READ_OPTIONS, keepPreviousData: true },
+  );
+}
+
+/** One release, by its id or its tag, with its changes. Null when there is none. */
+export function useRelease(id: string | undefined, release: string | undefined) {
+  return useSWR<Release | null>(
+    id && release ? queryKeys.projects.release(id, release) : null,
+    () => apiNullableData(() => releasesApi.retrieveRelease(id!, release!)),
+    RELEASE_READ_OPTIONS,
+  );
+}
+
+/** What is on the default branch and in no release yet. */
+export function useUnreleased(id: string | undefined) {
+  return useSWR<UnreleasedChanges>(
+    id ? queryKeys.projects.unreleased(id) : null,
+    () => apiData(() => releasesApi.getUnreleasedChanges(id!)),
+    RELEASE_READ_OPTIONS,
+  );
+}
+
+/** How a project tags and versions its releases. */
+export function useReleaseTracks(id: string | undefined) {
+  return useSWR<ReleaseTrackListResponse>(
+    id ? queryKeys.projects.releaseTracks(id) : null,
+    () => apiData(() => releasesApi.listReleaseTracks(id!)),
+    { revalidateOnFocus: false },
   );
 }
 

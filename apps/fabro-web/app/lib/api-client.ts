@@ -17,6 +17,7 @@ import {
   ModelsApi,
   ProjectSetupApi,
   ProjectsApi,
+  ReleasesApi,
   ReposApi,
   RunInternalsApi,
   RunOutputsApi,
@@ -128,6 +129,11 @@ export const projectSetupApi = new ProjectSetupApi(
   generatedAxios,
 );
 export const projectsApi = new ProjectsApi(
+  generatedApiConfiguration,
+  "",
+  generatedAxios,
+);
+export const releasesApi = new ReleasesApi(
   generatedApiConfiguration,
   "",
   generatedAxios,
@@ -284,6 +290,15 @@ function extractErrorDetail(body: unknown): string | null {
   if (!first || typeof first !== "object") return null;
   const detail = (first as Record<string, unknown>).detail;
   return typeof detail === "string" && detail.length > 0 ? detail : null;
+}
+
+/** The code the server gave its first error (`errors[0].code`), if any. */
+export function apiErrorCode(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return null;
+  const errors = (error.body as { errors?: unknown } | null | undefined)?.errors;
+  const first = Array.isArray(errors) ? errors[0] : undefined;
+  const code = (first as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" ? code : null;
 }
 
 function redirectToLogin(error: ApiError, options: ApiCallOptions) {
