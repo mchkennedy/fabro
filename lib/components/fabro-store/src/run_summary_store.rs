@@ -328,6 +328,44 @@ impl RunSummaryStore {
         Ok(runs)
     }
 
+    /// The runs on the GitHub repository `owner/name`, in any letter case,
+    /// that were created with one of `slugs` as their `slug` input, by slug.
+    ///
+    /// One query over an index on the input, however many slugs.
+    pub async fn runs_by_slug_input(
+        &self,
+        repository: &str,
+        slugs: &[&str],
+    ) -> Result<HashMap<String, Vec<RunId>>> {
+        if slugs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // The expression is the one `platform_records_by_slug_input` indexes.
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT runs.id AS id, \
+                    json_extract(record_json, '$.spec.settings.run.inputs.slug') AS slug \
+             FROM platform_records JOIN runs ON runs.id = platform_records.run_id \
+             WHERE kind = 'run.created' \
+               AND json_extract(record_json, '$.spec.settings.run.inputs.slug') IN (",
+        );
+        let mut separated = query.separated(", ");
+        for slug in slugs {
+            separated.push_bind(*slug);
+        }
+        separated.push_unseparated(") AND lower(runs.repository_name) = ");
+        query
+            .push_bind(repository.to_ascii_lowercase())
+            .push(" ORDER BY runs.created_at_ms, runs.id");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        let mut runs = HashMap::<String, Vec<RunId>>::new();
+        for row in &rows {
+            runs.entry(row.try_get("slug")?)
+                .or_default()
+                .push(parse_stored_run_id(row.try_get("id")?)?);
+        }
+        Ok(runs)
+    }
+
     /// Every current run row, without the bounded HTTP-list visibility or
     /// pagination semantics.
     pub async fn list_all(&self, now: DateTime<Utc>) -> Result<Vec<Run>> {
@@ -753,7 +791,7 @@ mod tests {
     };
     use crate::platform_records::{
         PlatformRecord, PullRequestCreatedRecord, PullRequestFailedRecord,
-        PullRequestRequestedRecord,
+        PullRequestRequestedRecord, RunCreatedRecord,
     };
     use crate::test_support as store_test_support;
 
@@ -903,6 +941,72 @@ mod tests {
             details
                 .iter()
                 .any(|(_, _, _, detail)| detail.contains("USING INDEX runs_by_pull_request")),
+            "{details:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_are_found_by_their_slug_input_in_one_indexed_query() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        for (random, repository, slug) in [
+            (1, "Acme/App", Some("saved-carts")),
+            (2, "acme/app", Some("saved-carts")),
+            (3, "acme/app", Some("tax")),
+            (4, "acme/web", Some("saved-carts")),
+            (5, "acme/app", None),
+        ] {
+            let id = run_id(1, random);
+            let mut projected = projection(id, "run", created_at);
+            projected.spec.git = Some(GitContext {
+                origin_url: format!("https://github.com/{repository}"),
+                branch:     "main".to_string(),
+                sha:        None,
+                dirty:      DirtyStatus::Clean,
+            });
+            if let Some(slug) = slug {
+                projected.spec.settings.run.inputs.insert(
+                    "slug".to_string(),
+                    serde_json::from_value(slug.into()).unwrap(),
+                );
+            }
+            write(&store, &projected).await;
+            store
+                .platform_records()
+                .append(
+                    &id,
+                    &PlatformRecord::RunCreated(RunCreatedRecord {
+                        spec:         projected.spec.clone(),
+                        title:        None,
+                        parent_id:    None,
+                        retried_from: None,
+                        web_url:      None,
+                    }),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+
+        let runs = store
+            .runs_by_slug_input("acme/app", &["saved-carts", "gone"])
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs["saved-carts"], [run_id(1, 1), run_id(1, 2)]);
+
+        let details: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT run_id FROM platform_records \
+             WHERE kind = 'run.created' \
+               AND json_extract(record_json, '$.spec.settings.run.inputs.slug') IN ('a', 'b')",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert!(
+            details.iter().any(|(_, _, _, detail)| {
+                detail.contains("USING INDEX platform_records_by_slug_input")
+            }),
             "{details:?}"
         );
     }

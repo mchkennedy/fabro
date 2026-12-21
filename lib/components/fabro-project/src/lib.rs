@@ -12,8 +12,9 @@ mod trigger_events;
 pub use error::{ProjectStoreError, ProjectValidationError};
 pub use id::{ProjectId, ProjectRevision, ProjectRevisionParseError};
 pub use model::{
-    GithubProjectSettings, MAX_ACTIVE_TRIGGERED_RUNS_LIMIT, PROJECT_SETTINGS_VERSION, Project,
-    ProjectDraft, ProjectNotifyEvent, ProjectReplace, ProjectSettings, SlackProjectSettings,
+    GithubProjectSettings, MAX_ACTIVE_TRIGGERED_RUNS_LIMIT, PROJECT_SETTINGS_VERSION,
+    PlanningProjectSettings, PlanningProviderKind, Project, ProjectDraft, ProjectNotifyEvent,
+    ProjectReplace, ProjectSettings, ReleaseProjectSettings, SlackProjectSettings,
     canonical_repository, default_project_id, is_slack_channel_id, is_valid_workflow_slug,
 };
 pub use poll_cursors::{PollCursor, PollCursorStore, PollStream};

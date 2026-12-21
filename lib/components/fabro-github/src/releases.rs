@@ -2,13 +2,13 @@
 //! commits between two of them, and the pull request behind a commit.
 //!
 //! These calls only read, and need no more than the `contents` permission,
-//! except [`pull_requests_of_commit`], which needs `pull_requests` to be
-//! readable. Each takes an already resolved bearer token, as in
-//! [`crate::repositories`].
+//! except [`pull_requests_of_commit`] and [`open_pull_requests`], which need
+//! `pull_requests` to be readable. Each takes an already resolved bearer token,
+//! as in [`crate::repositories`].
 //!
 //! Every listing is read to a stated limit and says when it was cut short.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context as _, anyhow};
 use chrono::{DateTime, Utc};
@@ -22,6 +22,8 @@ const PAGE_SIZE: usize = 100;
 const MAX_TAG_PAGES: usize = 50;
 /// The most GitHub Releases read: the 1000 newest.
 const MAX_RELEASE_PAGES: usize = 10;
+/// The most open pull requests read: the 1000 newest.
+const MAX_PULL_REQUEST_PAGES: usize = 10;
 /// The most commits read of a range: the 1000 newest.
 const MAX_COMMIT_PAGES: usize = 10;
 
@@ -96,6 +98,14 @@ pub struct CommitPullRequest {
     pub number:    u64,
     #[serde(default)]
     pub merged_at: Option<DateTime<Utc>>,
+}
+
+/// The numbers of a repository's open pull requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenPullRequests {
+    pub numbers:   HashSet<u64>,
+    /// Whether the repository has more than were read.
+    pub truncated: bool,
 }
 
 async fn get(client: &impl HttpClient, url: &str, token: &str) -> anyhow::Result<HttpResponse> {
@@ -502,6 +512,54 @@ pub async fn pull_requests_of_commit_with_client(
         .context("Failed to parse the pull requests of a commit")?)
 }
 
+/// The repository's open pull requests, up to the 1000 newest. Needs the
+/// `pull_requests` permission to read.
+pub async fn open_pull_requests(
+    base_url: &str,
+    token: &str,
+    owner: &str,
+    repo: &str,
+) -> Result<OpenPullRequests, ReleaseApiError> {
+    open_pull_requests_with_client(&http_client()?, base_url, token, owner, repo).await
+}
+
+pub async fn open_pull_requests_with_client(
+    client: &impl HttpClient,
+    base_url: &str,
+    token: &str,
+    owner: &str,
+    repo: &str,
+) -> Result<OpenPullRequests, ReleaseApiError> {
+    #[derive(Deserialize)]
+    struct Item {
+        number: u64,
+    }
+
+    let mut open = OpenPullRequests::default();
+    for page in 1..=MAX_PULL_REQUEST_PAGES {
+        let url = format!(
+            "{base_url}/repos/{owner}/{repo}/pulls?state=open&per_page={PAGE_SIZE}&page={page}"
+        );
+        let resp = get(client, &url, token)
+            .await
+            .context("Failed to list the open pull requests")?;
+        if resp.status != 200 {
+            return Err(failed(resp.status, owner, repo, "the open pull requests"));
+        }
+        let batch: Vec<Item> = resp
+            .json()
+            .context("Failed to parse the open pull requests")?;
+        let full = batch.len() == PAGE_SIZE;
+        open.numbers
+            .extend(batch.into_iter().map(|item| item.number));
+        if !full {
+            return Ok(open);
+        }
+    }
+    open.truncated = true;
+    Ok(open)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -751,6 +809,36 @@ mod tests {
             .unwrap();
         assert_eq!(range.commits.len(), 1000);
         assert!(range.truncated);
+    }
+
+    #[tokio::test]
+    async fn every_page_of_open_pull_requests_is_read() {
+        let page = |numbers: std::ops::RangeInclusive<u64>| {
+            Value::from(
+                numbers
+                    .map(|number| json!({ "number": number }))
+                    .collect::<Vec<_>>(),
+            )
+            .to_string()
+        };
+        let mock = MockHttpClient::new()
+            .on(
+                HttpMethod::Get,
+                "/repos/acme/app/pulls?state=open&per_page=100&page=1",
+                200,
+                &page(1..=100),
+            )
+            .on(
+                HttpMethod::Get,
+                "/repos/acme/app/pulls?state=open&per_page=100&page=2",
+                200,
+                &page(101..=103),
+            );
+        let open = open_pull_requests_with_client(&mock, BASE, "t", "acme", "app")
+            .await
+            .unwrap();
+        assert_eq!(open.numbers.len(), 103);
+        assert!(!open.truncated);
     }
 
     #[tokio::test]
