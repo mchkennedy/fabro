@@ -923,8 +923,8 @@ struct CallbackParams {
 }
 
 /// The events team projects react to: `/fabro` comments, `fabro:` labels,
-/// and pushes that change a project's workflows.
-const GITHUB_APP_EVENTS: [&str; 3] = ["issue_comment", "issues", "push"];
+/// pushes that change a project's workflows, and deployments of releases.
+const GITHUB_APP_EVENTS: [&str; 4] = ["deployment_status", "issue_comment", "issues", "push"];
 
 /// Where the server receives GitHub App webhook deliveries.
 const GITHUB_WEBHOOK_PATH: &str = "/api/v1/webhooks/github";
@@ -944,6 +944,7 @@ fn build_github_app_manifest(app_name: &str, port: u16, web_url: &str) -> serde_
             "metadata": "read",
             "pull_requests": "write",
             "checks": "write",
+            "deployments": "read",
             "issues": "write",
             "emails": "read",
             "vulnerability_alerts": "write",
@@ -2691,6 +2692,10 @@ client_id = "client-id"
             manifest["default_permissions"]["packages"],
             serde_json::json!("read"),
         );
+        assert_eq!(
+            manifest["default_permissions"]["deployments"],
+            serde_json::json!("read"),
+        );
     }
 
     #[test]
@@ -2698,7 +2703,7 @@ client_id = "client-id"
         let https = build_github_app_manifest("Fabro-test", 12345, "https://app.example.com/");
         assert_eq!(
             https["default_events"],
-            serde_json::json!(["issue_comment", "issues", "push"]),
+            serde_json::json!(["deployment_status", "issue_comment", "issues", "push"]),
         );
         assert_eq!(
             https["hook_attributes"]["url"],

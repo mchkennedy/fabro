@@ -2013,8 +2013,9 @@ fn generate_ephemeral_secret() -> String {
 }
 
 /// The events team projects react to: `/fabro` comments, `fabro:` labels,
-/// and pushes that change a project's workflows.
-pub(crate) const GITHUB_APP_EVENTS: [&str; 3] = ["issue_comment", "issues", "push"];
+/// pushes that change a project's workflows, and deployments of releases.
+pub(crate) const GITHUB_APP_EVENTS: [&str; 4] =
+    ["deployment_status", "issue_comment", "issues", "push"];
 
 /// The App manifest. GitHub delivers webhooks only to a public HTTPS URL, so
 /// the hook is set only when `canonical_url` is HTTPS; otherwise the server
@@ -2038,6 +2039,7 @@ fn build_github_app_manifest(
             "metadata": "read",
             "pull_requests": "write",
             "checks": "write",
+            "deployments": "read",
             "issues": "write",
             "emails": "read",
             "vulnerability_alerts": "write",
@@ -2363,7 +2365,7 @@ mod tests {
         );
         assert_eq!(
             https["default_events"],
-            serde_json::json!(["issue_comment", "issues", "push"])
+            serde_json::json!(["deployment_status", "issue_comment", "issues", "push"])
         );
         assert_eq!(
             https["hook_attributes"]["url"],
@@ -2393,6 +2395,10 @@ mod tests {
 
         assert_eq!(
             manifest["default_permissions"]["packages"],
+            serde_json::json!("read"),
+        );
+        assert_eq!(
+            manifest["default_permissions"]["deployments"],
             serde_json::json!("read"),
         );
     }

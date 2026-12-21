@@ -26,8 +26,9 @@ use crate::github_webhooks::WEBHOOK_ROUTE;
 use crate::install::GITHUB_APP_EVENTS;
 
 /// The repository permissions the GitHub App needs, as `(name, level)`.
-const REQUIRED_PERMISSIONS: [(&str, &str); 4] = [
+const REQUIRED_PERMISSIONS: [(&str, &str); 5] = [
     ("contents", "write"),
+    ("deployments", "read"),
     ("issues", "write"),
     ("metadata", "read"),
     ("pull_requests", "write"),
@@ -445,6 +446,7 @@ strategy = "token"
         assert!(github.repository_access);
         assert_eq!(github.install_url, None);
         assert_eq!(github.missing_permissions, vec![
+            "deployments: read".to_string(),
             "issues: write".to_string()
         ]);
         assert_eq!(github.subscribed_events, vec!["issues", "push"]);
@@ -574,6 +576,7 @@ strategy = "token"
         .map(|(name, level)| (name.to_string(), level.to_string()))
         .collect();
         assert_eq!(missing_permissions(&granted), vec![
+            "deployments: read".to_string(),
             "issues: write".to_string(),
             "pull_requests: write".to_string(),
         ]);
