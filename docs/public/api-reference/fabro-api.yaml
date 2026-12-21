@@ -55,6 +55,8 @@ tags:
     description: Analyze an existing repository and commit Fabro's workflow files to it
   - name: Projects
     description: Repositories a team tracks on the server, their runs and integrations
+  - name: Releases
+    description: What a project has released, what it has not released yet, and cutting a release
 
 security:
   - BearerAuth: []
@@ -7027,6 +7029,669 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  # ── Releases ─────────────────────────────────────────────────────────
+  /api/v1/projects/{id}/release-tracks:
+    get:
+      operationId: listReleaseTracks
+      tags: [Releases]
+      summary: List release tracks
+      description: |
+        The project's release tracks, the default one first. A track is a line
+        of releases with its own tags. Every project has one, `production`,
+        created the first time its releases are read.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: Release tracks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseTrackListResponse"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/release-tracks/{track}:
+    get:
+      operationId: retrieveReleaseTrack
+      tags: [Releases]
+      summary: Retrieve release track
+      description: |
+        One release track of the project.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseTrackId"
+      responses:
+        "200":
+          description: Release track
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseTrack"
+        "404":
+          description: Project or track not found (`release_track_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: replaceReleaseTrack
+      tags: [Releases]
+      summary: Replace release track
+      description: |
+        Replaces how a track names, versions and cuts its releases, when
+        `If-Match` matches its revision. The track's suffix cannot change. A
+        `branch` other than the project's default branch is refused with
+        `integration_branch_unavailable`: releases are cut from the default
+        branch for now.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseTrackId"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceReleaseTrackRequest"
+      responses:
+        "200":
+          description: Release track replaced
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseTrack"
+        "400":
+          description: Malformed JSON request body or invalid revision header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or track not found (`release_track_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Release track revision mismatch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The track failed validation
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: If-Match header is required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/unreleased:
+    get:
+      operationId: getUnreleasedChanges
+      tags: [Releases]
+      summary: List unreleased changes
+      description: |
+        The changes on the track's branch that are in no release of the track
+        yet: the commits between the track's last release tag and the branch
+        head, newest first. A change is one commit on the branch's first-parent
+        line, so a merged pull request is one change however many commits it
+        has. Each names its pull request and the Fabro run that opened it, when
+        there is one.
+
+        The list is worked out once per head commit. GitHub is asked for the
+        head and the tags again after a minute, after a push to the repository,
+        or on `refresh=true`.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseTrackFilter"
+        - $ref: "#/components/parameters/ReleaseRefresh"
+      responses:
+        "200":
+          description: Unreleased changes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnreleasedChanges"
+        "404":
+          description: Project or track not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/releases:
+    get:
+      operationId: listReleases
+      tags: [Releases]
+      summary: List releases
+      description: |
+        The project's releases on every track, or on `track`. Releases that are
+        not out yet come first, by target date; then the history, by version,
+        newest first. A tag that follows a track's convention is a release
+        whether or not Fabro made it: one made outside Fabro has
+        `recorded: false`. Tags that fit no track are in `untracked_tags`, on
+        every page and whatever the filter.
+
+        `changes` is always null here; `change_count` is set when the release's
+        changes were worked out before. Retrieve one release for its changes.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseTrackFilter"
+        - $ref: "#/components/parameters/ReleaseRefresh"
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageOffset"
+      responses:
+        "200":
+          description: Releases
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedReleaseList"
+        "404":
+          description: Project or track not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createRelease
+      tags: [Releases]
+      summary: Plan a release
+      description: |
+        Records a release that is planned. `version` defaults to the next one
+        in the track's scheme after its last release (`suggested_version` of the
+        unreleased changes). Fails with `409` when the track has that version
+        already (`release_exists`) or its tag is on GitHub (`tag_exists`).
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReleaseRequest"
+      responses:
+        "201":
+          description: Release planned
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or track not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The version is taken (`release_exists`, `tag_exists`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The version does not fit the track (`invalid_version`), or another field is invalid
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/releases/{release}:
+    get:
+      operationId: retrieveRelease
+      tags: [Releases]
+      summary: Retrieve release
+      description: |
+        One release with its changes. `changes` is null for a release that is
+        only planned (it would contain the unreleased changes) and when GitHub
+        could not compare the two commits.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+      responses:
+        "200":
+          description: Release
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "404":
+          description: Project or release not found (`release_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: replaceRelease
+      tags: [Releases]
+      summary: Replace release
+      description: |
+        Replaces a release's name, version and target date, and cancels or
+        restores it, when `If-Match` matches its revision. Refused with `409`
+        when the version changes or the release is cancelled while its run is
+        active (`release_run_active`), and when either happens to a published
+        release (`release_published`). A new version is a new plan: a release
+        whose run failed is planned again, without that run.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceReleaseRequest"
+      responses:
+        "200":
+          description: Release replaced
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "400":
+          description: Malformed JSON request body or invalid revision header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or release not found (`release_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Revision mismatch, or the release's state refuses the change
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The version does not fit the track (`invalid_version`), or another field is invalid
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: If-Match header is required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteRelease
+      tags: [Releases]
+      summary: Delete release
+      description: |
+        Deletes the release's record when `If-Match` matches its revision. Its
+        run, its tag and its GitHub Release are untouched, so a published
+        release stays in the history as one without a record. Refused while its
+        run is active (`release_run_active`).
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Release deleted
+        "400":
+          description: Invalid revision header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or release not found (`release_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Revision mismatch, or the release's run is active
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: If-Match header is required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/releases/{release}/cut:
+    post:
+      operationId: cutRelease
+      tags: [Releases]
+      summary: Cut release
+      description: |
+        Cuts a release: pins the head commit of the track's branch, works out
+        the release it follows, and starts the track's release workflow on that
+        commit. The run verifies it, writes its changelog entry, asks a person
+        and then publishes the tag. Follow `run` in the response, or this
+        release's status.
+
+        A release whose run failed or was cancelled can be cut again. It is then
+        pinned to the branch's head at that moment and gets a new run.
+
+        Refused with `409` when its run is active (`release_run_active`), its
+        tag exists on GitHub (`tag_exists`) or it is cancelled
+        (`release_cancelled`); with `404` when the project's repository has no
+        such workflow (`workflow_not_found`); and with `422` when the version
+        does not fit the track (`invalid_version`), `base_tag` does not exist
+        (`base_tag_not_found`) or the branch has no commit
+        (`branch_not_found`).
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CutReleaseRequest"
+      responses:
+        "201":
+          description: Release cut and its run started
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project, release or workflow not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The release's state refuses the cut
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The release cannot be cut as it is
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub could not be read (`github_error`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/attention:
     get:
       operationId: listAttention
@@ -7606,6 +8271,46 @@ components:
         type: string
         pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
       example: web-app
+
+    ReleaseTrackId:
+      name: track
+      in: path
+      required: true
+      description: Release track identifier, unique in the project.
+      schema:
+        type: string
+        pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+      example: production
+
+    ReleaseRef:
+      name: release
+      in: path
+      required: true
+      description: |
+        A release's `id`, or its tag. A release made outside Fabro has only
+        its tag. Percent-encode a tag that contains `/`.
+      schema:
+        type: string
+      example: v1.4.0
+
+    ReleaseTrackFilter:
+      name: track
+      in: query
+      required: false
+      description: |
+        A release track id. Without it, a list covers every track and the
+        unreleased changes are the default track's.
+      schema:
+        type: string
+      example: production
+
+    ReleaseRefresh:
+      name: refresh
+      in: query
+      required: false
+      description: Read the tags and the branch from GitHub again instead of using what was read in the last minute.
+      schema:
+        type: boolean
 
     ProjectFilter:
       name: project
@@ -9015,6 +9720,482 @@ components:
         - web
         - api
         - mcp
+
+    ReleaseVersionScheme:
+      description: |
+        How a track numbers its releases. `semver` versions have three
+        numbers without leading zeros (`1.4.0`). `calver` versions have three
+        or four and may have leading zeros (`2026.12.0`). Both are ordered
+        number by number.
+      type: string
+      enum: [semver, calver]
+
+    ReleaseTrack:
+      description: |
+        A line of releases for a project with its own tags and versions. The
+        track's tags are `{tag_prefix}{version}`, or
+        `{tag_prefix}{version}-{suffix}.{n}` when it has a suffix.
+      type: object
+      additionalProperties: false
+      required: [id, revision, project_id, name, is_default, tag_prefix, suffix, version_scheme, branch, workflow, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+          example: production
+        revision:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Stable revision used with `If-Match` for optimistic concurrency.
+        project_id:
+          type: string
+          example: web-app
+        name:
+          type: string
+          example: Production
+        is_default:
+          type: boolean
+        tag_prefix:
+          type: string
+          description: What comes before the version in a tag. May be empty.
+          example: v
+        suffix:
+          type: ["string", "null"]
+          description: The track's prerelease identifier, or null when its tags have none.
+          example: null
+        version_scheme:
+          $ref: "#/components/schemas/ReleaseVersionScheme"
+        branch:
+          type: ["string", "null"]
+          description: The branch releases are cut from; null for the project's default branch.
+          example: null
+        workflow:
+          type: string
+          description: The slug of the workflow that cuts a release.
+          example: release
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ReplaceReleaseTrackRequest:
+      description: Request body for replacing a release track.
+      type: object
+      additionalProperties: false
+      required: [name, tag_prefix, version_scheme, workflow]
+      properties:
+        name:
+          type: string
+        tag_prefix:
+          type: string
+          description: |
+            Letters, digits, `.`, `_`, `-` and `/`, not ending in a digit.
+            Tags with another prefix stop being this track's releases.
+        version_scheme:
+          $ref: "#/components/schemas/ReleaseVersionScheme"
+        branch:
+          type: ["string", "null"]
+          description: Null, or the project's default branch.
+        workflow:
+          type: string
+
+    ReleaseTrackListResponse:
+      description: List envelope for release tracks.
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReleaseTrack"
+
+    ReleaseStatus:
+      description: |
+        Where a release is, worked out from its run and from GitHub on each
+        request and never stored. The first that applies:
+
+        - `published`: its tag is on GitHub (`publication` is set).
+        - `cancelled`: it was cancelled (`cancelled_at` is set).
+        - `planned`: it was not cut, or its run was deleted.
+        - `waiting_for_approval`: its run waits for an answer
+          (`run.question` is set).
+        - `in_progress`: its run is active (`run.stage` is the current stage,
+          once there is one).
+        - `failed`: its run ended and the tag is not on GitHub
+          (`run.failure` says why). It can be cut again.
+      type: string
+      enum: [planned, in_progress, waiting_for_approval, failed, published, cancelled]
+
+    Release:
+      description: |
+        A release of a project: what a person decided about it, where its run
+        is, and what is on GitHub.
+      type: object
+      additionalProperties: false
+      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, base_tag, head_sha, publication, change_count, changes, cancelled_at, created_by, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          description: The release's id. A release made outside Fabro has no record, and its id is its tag.
+          example: 01kd0xw7v4q3z8m2n5p6r7s8t9
+        recorded:
+          type: boolean
+          description: |
+            Whether Fabro has a record of the release. Without one it cannot be
+            changed, deleted or cut, and `revision`, `created_by`, `created_at`
+            and `updated_at` are null.
+        revision:
+          type: ["string", "null"]
+          pattern: "^[0-9a-f]{64}$"
+          description: Stable revision used with `If-Match` for optimistic concurrency.
+        project_id:
+          type: string
+          example: web-app
+        track_id:
+          type: string
+          example: production
+        name:
+          type: ["string", "null"]
+          description: What people call the release, when it has a name of its own.
+          example: Faster checkout
+        version:
+          type: string
+          example: 1.4.0
+        tag:
+          type: string
+          description: The tag the release has, or will have.
+          example: v1.4.0
+        prerelease:
+          type: boolean
+          description: Whether the track has a suffix, so its releases are GitHub prereleases.
+        target_date:
+          type: ["string", "null"]
+          format: date
+          example: "2027-01-15"
+        status:
+          $ref: "#/components/schemas/ReleaseStatus"
+        run:
+          description: The run that cuts the release, set when it was cut. When that run was retried, the retry.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseRun"
+            - type: "null"
+        base_tag:
+          type: ["string", "null"]
+          description: |
+            The release this one follows on its track. Null before the cut, and
+            for the first release of a track.
+          example: v1.3.0
+        head_sha:
+          type: ["string", "null"]
+          description: The commit the release is of. Null before the cut.
+        publication:
+          description: What is on GitHub; set when the tag exists.
+          oneOf:
+            - $ref: "#/components/schemas/ReleasePublication"
+            - type: "null"
+        change_count:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 0
+          description: How many changes the release has, when they were worked out before.
+        changes:
+          description: The changes since `base_tag`, newest first. Set only when one release is retrieved, and only when they are known.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseChangeList"
+            - type: "null"
+        cancelled_at:
+          type: ["string", "null"]
+          format: date-time
+        created_by:
+          oneOf:
+            - $ref: "#/components/schemas/Principal"
+            - type: "null"
+        created_at:
+          type: ["string", "null"]
+          format: date-time
+        updated_at:
+          type: ["string", "null"]
+          format: date-time
+
+    ReleaseRun:
+      description: The run that cuts a release.
+      type: object
+      additionalProperties: false
+      required: [id, title, status, stage, question, failure, created_at, completed_at]
+      properties:
+        id:
+          type: string
+          example: 01JNQVR7M0EJ5GKAT2SC4ERS1Z
+        title:
+          type: string
+          example: Release v1.4.0
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        stage:
+          description: The stage the run is at, while it is active.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseRunStage"
+            - type: "null"
+        question:
+          description: |
+            The question the run waits on. Answer it as any run's question,
+            with `POST /runs/{id}/questions/{qid}/answer`.
+          oneOf:
+            - $ref: "#/components/schemas/InterviewQuestionRecord"
+            - type: "null"
+        failure:
+          type: ["string", "null"]
+          description: Why the run ended without publishing the release, in one line.
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: ["string", "null"]
+          format: date-time
+
+    ReleaseRunStage:
+      type: object
+      additionalProperties: false
+      required: [id, label]
+      properties:
+        id:
+          type: string
+          description: The stage's id, such as `changelog@1`.
+          example: changelog@1
+        label:
+          type: string
+          example: Changelog and risk brief
+
+    ReleasePublication:
+      description: A release as it is on GitHub.
+      type: object
+      additionalProperties: false
+      required: [commit, url, published_at, notes]
+      properties:
+        commit:
+          type: string
+          description: The commit the tag names.
+        url:
+          type: ["string", "null"]
+          description: The GitHub Release's page. Null when there is a tag and no GitHub Release.
+          example: https://github.com/acme/web-app/releases/tag/v1.4.0
+        published_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When the GitHub Release was published. Null without one.
+        notes:
+          type: ["string", "null"]
+          description: The GitHub Release's text, in Markdown. Set only when one release is retrieved.
+
+    ReleaseChange:
+      description: One change in a release, a commit on the branch's first-parent line.
+      type: object
+      additionalProperties: false
+      required: [commit, title, author, committed_at, pull_request, run]
+      properties:
+        commit:
+          type: string
+        title:
+          type: string
+          description: The pull request's title for a merge commit, else the commit's first line.
+          example: Add single sign-on (#142)
+        author:
+          $ref: "#/components/schemas/ReleaseChangeAuthor"
+        committed_at:
+          type: ["string", "null"]
+          format: date-time
+        pull_request:
+          description: The pull request the change came in with. Null for a commit made directly.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseChangePullRequest"
+            - type: "null"
+        run:
+          description: The Fabro run that opened the pull request. Null when no run did.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseChangeRun"
+            - type: "null"
+
+    ReleaseChangeAuthor:
+      type: object
+      additionalProperties: false
+      required: [name, login]
+      properties:
+        name:
+          type: string
+          description: The commit author's name.
+          example: Ada Lovelace
+        login:
+          type: ["string", "null"]
+          description: The author's GitHub login, when GitHub knows it.
+          example: ada
+
+    ReleaseChangePullRequest:
+      type: object
+      additionalProperties: false
+      required: [number, url]
+      properties:
+        number:
+          type: integer
+          format: uint64
+          minimum: 1
+          example: 142
+        url:
+          type: string
+          example: https://github.com/acme/web-app/pull/142
+
+    ReleaseChangeRun:
+      type: object
+      additionalProperties: false
+      required: [id, title, workflow]
+      properties:
+        id:
+          type: string
+          example: 01JNQVR7M0EJ5GKAT2SC4ERS1Z
+        title:
+          type: string
+        workflow:
+          type: ["string", "null"]
+          description: The run's workflow, by name, or by slug when it has no name.
+          example: Deliver
+
+    ReleaseChangeList:
+      description: The changes between two commits, newest first.
+      type: object
+      additionalProperties: false
+      required: [data, truncated]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReleaseChange"
+        truncated:
+          type: boolean
+          description: |
+            True when there are more commits than the 1000 newest, which are
+            all that is read. The oldest changes are then missing.
+
+    UnreleasedChanges:
+      description: What is on a track's branch and in none of its releases.
+      type: object
+      additionalProperties: false
+      required: [track, branch, base_tag, base_commit, head_commit, suggested_version, changes]
+      properties:
+        track:
+          $ref: "#/components/schemas/ReleaseTrack"
+        branch:
+          type: string
+          description: The branch that was read.
+          example: main
+        base_tag:
+          type: ["string", "null"]
+          description: The track's last release. Null when it has none, and every commit is then unreleased.
+          example: v1.3.0
+        base_commit:
+          type: ["string", "null"]
+        head_commit:
+          type: ["string", "null"]
+          description: The branch's head. Null when the repository has no commit.
+        suggested_version:
+          type: string
+          description: The version a release planned now gets when none is given.
+          example: 1.4.0
+        changes:
+          $ref: "#/components/schemas/ReleaseChangeList"
+
+    CreateReleaseRequest:
+      description: Request body for planning a release.
+      type: object
+      additionalProperties: false
+      properties:
+        track:
+          type: string
+          description: A release track id. Defaults to the default track.
+          example: production
+        version:
+          type: string
+          description: Without the tag prefix. Defaults to the suggested next version.
+          example: 1.4.0
+        name:
+          type: ["string", "null"]
+        target_date:
+          type: ["string", "null"]
+          format: date
+
+    ReplaceReleaseRequest:
+      description: Request body for replacing a release. Its track cannot change.
+      type: object
+      additionalProperties: false
+      required: [version, cancelled]
+      properties:
+        version:
+          type: string
+        name:
+          type: ["string", "null"]
+        target_date:
+          type: ["string", "null"]
+          format: date
+        cancelled:
+          type: boolean
+          description: True to cancel the release, false to restore it.
+
+    CutReleaseRequest:
+      description: Optional choices for cutting a release.
+      type: object
+      additionalProperties: false
+      properties:
+        base_tag:
+          type: ["string", "null"]
+          description: |
+            The tag the release follows, when it is not the track's previous
+            release: for a repository whose earlier tags fit no track.
+          example: release-41
+        trigger:
+          $ref: "#/components/schemas/ProjectRunTrigger"
+
+    UntrackedTag:
+      description: A tag that follows no track's convention.
+      type: object
+      additionalProperties: false
+      required: [name, commit]
+      properties:
+        name:
+          type: string
+          example: release-41
+        commit:
+          type: string
+
+    UntrackedTags:
+      type: object
+      additionalProperties: false
+      required: [data, total]
+      properties:
+        data:
+          type: array
+          description: At most 100 of them, in descending order of their names.
+          items:
+            $ref: "#/components/schemas/UntrackedTag"
+        total:
+          type: integer
+          format: uint32
+          minimum: 0
+
+    PaginatedReleaseList:
+      description: A page of a project's releases, and the tags that are none.
+      type: object
+      additionalProperties: false
+      required: [data, meta, untracked_tags]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Release"
+        meta:
+          $ref: "#/components/schemas/PaginationMeta"
+        untracked_tags:
+          $ref: "#/components/schemas/UntrackedTags"
 
     CreateAutomationRunRequest:
       description: Optional values for an API-triggered automation run.

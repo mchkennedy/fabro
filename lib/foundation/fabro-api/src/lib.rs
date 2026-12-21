@@ -24,6 +24,13 @@ pub mod types {
         ProjectReplace as ReplaceProjectRequest, ProjectSettings, SlackProjectSettings,
         TriggerOutcome as GithubTriggerOutcome,
     };
+    pub use fabro_release::{
+        Release, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList, ReleaseChangePullRequest,
+        ReleaseChangeRun, ReleaseDraft as CreateReleaseRequest, ReleasePublication,
+        ReleaseReplace as ReplaceReleaseRequest, ReleaseRun, ReleaseRunStage, ReleaseStatus,
+        ReleaseTrack, ReleaseTrackReplace as ReplaceReleaseTrackRequest, ReleaseVersionScheme,
+        UnreleasedChanges, UntrackedTag,
+    };
     /// Project setup reuses the scaffold crate's types under the schema
     /// names.
     pub use fabro_scaffold::{

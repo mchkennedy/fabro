@@ -810,6 +810,45 @@ fn main() {
         ("CreateProjectRequest", "fabro_project::ProjectDraft", &[]),
         ("ReplaceProjectRequest", "fabro_project::ProjectReplace", &[
         ]),
+        // Releases reuse the `fabro-release` domain model.
+        (
+            "ReleaseVersionScheme",
+            "fabro_release::ReleaseVersionScheme",
+            &[],
+        ),
+        ("ReleaseTrack", "fabro_release::ReleaseTrack", &[]),
+        (
+            "ReplaceReleaseTrackRequest",
+            "fabro_release::ReleaseTrackReplace",
+            &[],
+        ),
+        ("ReleaseStatus", "fabro_release::ReleaseStatus", &[]),
+        ("Release", "fabro_release::Release", &[]),
+        ("ReleaseRun", "fabro_release::ReleaseRun", &[]),
+        ("ReleaseRunStage", "fabro_release::ReleaseRunStage", &[]),
+        (
+            "ReleasePublication",
+            "fabro_release::ReleasePublication",
+            &[],
+        ),
+        ("ReleaseChange", "fabro_release::ReleaseChange", &[]),
+        (
+            "ReleaseChangeAuthor",
+            "fabro_release::ReleaseChangeAuthor",
+            &[],
+        ),
+        (
+            "ReleaseChangePullRequest",
+            "fabro_release::ReleaseChangePullRequest",
+            &[],
+        ),
+        ("ReleaseChangeRun", "fabro_release::ReleaseChangeRun", &[]),
+        ("ReleaseChangeList", "fabro_release::ReleaseChangeList", &[]),
+        ("UnreleasedChanges", "fabro_release::UnreleasedChanges", &[]),
+        ("UntrackedTag", "fabro_release::UntrackedTag", &[]),
+        ("CreateReleaseRequest", "fabro_release::ReleaseDraft", &[]),
+        ("ReplaceReleaseRequest", "fabro_release::ReleaseReplace", &[
+        ]),
         (
             "AutomationGitWorkflowSource",
             "fabro_types::GitRunTarget",
