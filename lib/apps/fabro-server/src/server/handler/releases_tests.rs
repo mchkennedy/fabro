@@ -1,506 +1,19 @@
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-
 use axum::body::Body;
-use axum::extract::RawQuery;
 use axum::http::{Request, header};
-use fabro_static::EnvVars;
-use fabro_store::{RunProjection, RunSummaryStore};
+use chrono::{DateTime, TimeDelta};
 use fabro_types::{
-    BlockedReason, Conclusion, FailureReason, GitRunTarget, InterviewQuestionRecord,
-    PendingInterviewRecord, PullRequestLink, RunId, RunStatus, StageOutcome, StageState,
-    SuccessReason, first_event_seq, test_support as types_test_support,
+    BlockedReason, FailureReason, InterviewQuestionRecord, PendingInterviewRecord, PullRequestLink,
+    RunStatus, StageState, first_event_seq,
 };
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use tower::ServiceExt;
 
-use super::super::super::run_records;
+use super::super::release_fixture::{
+    FILES, Fixture, code, fixture, fixture_with, list_of, projection, text,
+};
 use super::*;
-use crate::project_setup::test_support::{FakeRepoHost, empty_upstream, push_commit};
-use crate::test_support::{TestAppStateBuilder, TestAutomationRunMaterializer, build_test_router};
-
-const RELEASE_TOML: &str = r#"_version = 1
-[workflow]
-graph = "workflow.fabro"
-[run.inputs]
-tag = ""
-base_tag = ""
-head_sha = ""
-track = ""
-prerelease = ""
-planned_items = ""
-"#;
-const RELEASE_GRAPH: &str = r#"digraph Release {
-    start [shape=Mdiamond]
-    work [prompt="Release {{ inputs.version }}"]
-    exit [shape=Msquare]
-    start -> work -> exit
-}"#;
-
-// -- A GitHub for one repository, acme/app ----------------------------------
-
-#[derive(Clone)]
-struct FakeCommit {
-    message: String,
-    parents: Vec<String>,
-}
-
-#[derive(Default)]
-struct FakeRepository {
-    commits:  BTreeMap<String, FakeCommit>,
-    /// In the order they were made, which is oldest first.
-    order:    Vec<String>,
-    tags:     Vec<(String, String)>,
-    releases: Vec<Value>,
-    branches: BTreeMap<String, String>,
-    pulls:    BTreeMap<String, Value>,
-    /// Paths that answer 403.
-    refused:  Vec<&'static str>,
-    requests: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct FakeGitHub(Arc<Mutex<FakeRepository>>);
-
-fn sha(index: usize) -> String {
-    format!("{index:040x}")
-}
-
-impl FakeGitHub {
-    fn with<T>(&self, act: impl FnOnce(&mut FakeRepository) -> T) -> T {
-        act(&mut self.0.lock().unwrap())
-    }
-
-    /// Commit on `main` and return the commit's id.
-    fn commit(&self, message: &str) -> String {
-        self.commit_with(message, &[])
-    }
-
-    /// Commit on `main`, merging `merged` into it.
-    fn commit_with(&self, message: &str, merged: &[&str]) -> String {
-        self.with(|repository| {
-            let id = sha(repository.order.len() + 1);
-            let parents = repository
-                .branches
-                .get("main")
-                .cloned()
-                .into_iter()
-                .chain(merged.iter().map(ToString::to_string))
-                .collect();
-            repository.commits.insert(id.clone(), FakeCommit {
-                message: message.to_string(),
-                parents,
-            });
-            repository.order.push(id.clone());
-            repository.branches.insert("main".to_string(), id.clone());
-            id
-        })
-    }
-
-    /// Commit off `parent` and not on `main`.
-    fn side_commit(&self, message: &str, parent: &str) -> String {
-        self.with(|repository| {
-            let id = sha(repository.order.len() + 1);
-            repository.commits.insert(id.clone(), FakeCommit {
-                message: message.to_string(),
-                parents: vec![parent.to_string()],
-            });
-            repository.order.push(id.clone());
-            id
-        })
-    }
-
-    fn tag(&self, name: &str, commit: &str) {
-        self.with(|repository| {
-            repository.tags.push((name.to_string(), commit.to_string()));
-        });
-    }
-
-    fn release(&self, tag: &str) {
-        self.with(|repository| {
-            repository.releases.push(json!({
-                "tag_name": tag,
-                "html_url": format!("https://github.com/acme/app/releases/tag/{tag}"),
-                "body": format!("Notes of {tag}"),
-                "published_at": "2026-12-20T10:00:00Z",
-                "draft": false,
-            }));
-        });
-    }
-
-    /// The requests made since the last call, without their query.
-    fn take_requests(&self) -> Vec<String> {
-        self.with(|repository| std::mem::take(&mut repository.requests))
-    }
-
-    async fn serve(&self) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let github = self.clone();
-        let app = Router::new().fallback(move |uri: axum::http::Uri, RawQuery(query): RawQuery| {
-            let github = github.clone();
-            async move { github.answer(uri.path(), query.as_deref().unwrap_or_default()) }
-        });
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{address}")
-    }
-
-    fn answer(&self, path: &str, query: &str) -> Response {
-        self.with(|repository| {
-            let Some(path) = path.strip_prefix("/repos/acme/app") else {
-                return StatusCode::NOT_FOUND.into_response();
-            };
-            repository.requests.push(path.to_string());
-            if repository
-                .refused
-                .iter()
-                .any(|refused| path.ends_with(refused))
-            {
-                return StatusCode::FORBIDDEN.into_response();
-            }
-            repository.answer(path, query)
-        })
-    }
-}
-
-impl FakeRepository {
-    fn answer(&self, path: &str, query: &str) -> Response {
-        let param = |name: &str| {
-            query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
-        };
-        let page = |items: Vec<Value>| {
-            let number: usize = param("page").map_or(1, |page| page.parse().unwrap());
-            let size: usize = param("per_page").map_or(30, |size| size.parse().unwrap());
-            items
-                .into_iter()
-                .skip((number - 1) * size)
-                .take(size)
-                .collect::<Vec<_>>()
-        };
-        if path == "/tags" {
-            let tags = self
-                .tags
-                .iter()
-                .map(|(name, commit)| json!({ "name": name, "commit": { "sha": commit } }))
-                .collect();
-            return Json(page(tags)).into_response();
-        }
-        if path == "/releases" {
-            return Json(page(self.releases.clone())).into_response();
-        }
-        if let Some(branch) = path.strip_prefix("/branches/") {
-            return match self.branches.get(branch) {
-                Some(head) => Json(json!({ "commit": { "sha": head } })).into_response(),
-                None => StatusCode::NOT_FOUND.into_response(),
-            };
-        }
-        if let Some((base, head)) = path
-            .strip_prefix("/compare/")
-            .and_then(|range| range.split_once("..."))
-        {
-            let known = self.reachable(base);
-            let commits = self
-                .listed(head)
-                .into_iter()
-                .filter(|(id, _)| !known.contains(id))
-                .map(|(_, commit)| commit)
-                .collect::<Vec<_>>();
-            return Json(json!({ "total_commits": commits.len(), "commits": page(commits) }))
-                .into_response();
-        }
-        if path == "/commits" {
-            let mut commits = self
-                .listed(param("sha").unwrap())
-                .into_iter()
-                .map(|(_, commit)| commit)
-                .collect::<Vec<_>>();
-            commits.reverse();
-            return Json(page(commits)).into_response();
-        }
-        if let Some(commit) = path
-            .strip_prefix("/commits/")
-            .and_then(|rest| rest.strip_suffix("/pulls"))
-        {
-            return Json(self.pulls.get(commit).cloned().unwrap_or_else(|| json!([])))
-                .into_response();
-        }
-        StatusCode::NOT_FOUND.into_response()
-    }
-
-    fn reachable(&self, from: &str) -> Vec<String> {
-        let mut found: Vec<String> = Vec::new();
-        let mut next = vec![from.to_string()];
-        while let Some(id) = next.pop() {
-            if let Some(commit) = self.commits.get(&id) {
-                if !found.contains(&id) {
-                    next.extend(commit.parents.clone());
-                    found.push(id);
-                }
-            }
-        }
-        found
-    }
-
-    /// The commits reachable from `head`, oldest first, as GitHub lists them.
-    fn listed(&self, head: &str) -> Vec<(String, Value)> {
-        let reachable = self.reachable(head);
-        self.order
-            .iter()
-            .filter(|id| reachable.contains(id))
-            .map(|id| {
-                let commit = &self.commits[id];
-                let parents = commit
-                    .parents
-                    .iter()
-                    .map(|sha| json!({ "sha": sha }))
-                    .collect::<Vec<_>>();
-                let value = json!({
-                    "sha": id,
-                    "commit": {
-                        "message": commit.message,
-                        "author": { "name": "Ada", "date": "2026-12-20T10:00:00Z" },
-                        "committer": { "name": "GitHub", "date": "2026-12-20T10:00:00Z" },
-                    },
-                    "author": { "login": "ada" },
-                    "parents": parents,
-                });
-                (id.clone(), value)
-            })
-            .collect()
-    }
-}
-
-// -- The server under test --------------------------------------------------
-
-struct Fixture {
-    app:          axum::Router,
-    state:        Arc<AppState>,
-    github:       FakeGitHub,
-    materializer: TestAutomationRunMaterializer,
-    _dir:         tempfile::TempDir,
-}
-
-const FILES: &[(&str, &str)] = &[
-    (".fabro/workflows/release/workflow.toml", RELEASE_TOML),
-    (".fabro/workflows/release/workflow.fabro", RELEASE_GRAPH),
-];
-
-async fn fixture() -> Fixture {
-    fixture_with(FILES, true).await
-}
-
-async fn fixture_with(files: &[(&str, &str)], configured: bool) -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let upstream = empty_upstream(dir.path());
-    push_commit(&upstream, files, &[]);
-    let materializer = TestAutomationRunMaterializer::succeed(GitRunTarget {
-        repo:   "acme/app".to_string(),
-        branch: "main".to_string(),
-        tag:    None,
-        sha:    Some(sha(1)),
-    });
-    let github = FakeGitHub::default();
-    let mut settings = crate::test_support::default_test_server_settings();
-    settings.server.integrations.github.strategy =
-        fabro_types::settings::server::GithubIntegrationStrategy::Token;
-    let mut entries = vec![(EnvVars::OPENAI_API_KEY, "test-openai-api-key")];
-    if configured {
-        entries.push((EnvVars::GITHUB_TOKEN, "ghu_test"));
-    }
-    let state = TestAppStateBuilder::new()
-        .runtime_settings(settings, fabro_config::RunLayer::default())
-        .active_config_path(dir.path().join("settings.toml"))
-        .vault_path(dir.path().join("secrets.json"))
-        .vault_entries(entries)
-        .github_api_base_url(github.serve().await)
-        .automation_materializer(materializer.clone())
-        .build();
-    state
-        .project_setup
-        .set_host_override(Arc::new(FakeRepoHost::new(upstream)));
-    let fixture = Fixture {
-        app: build_test_router(Arc::clone(&state)),
-        state,
-        github,
-        materializer,
-        _dir: dir,
-    };
-    fixture
-        .send(
-            "POST",
-            "/projects",
-            Some(json!({
-                "repository": "acme/app", "default_branch": "main", "environment_id": "default"
-            })),
-            None,
-            StatusCode::CREATED,
-        )
-        .await;
-    fixture
-}
-
-impl Fixture {
-    async fn respond(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-        if_match: Option<&str>,
-    ) -> Response {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(format!("/api/v1{path}"));
-        if let Some(revision) = if_match {
-            request = request.header(header::IF_MATCH, format!("\"{revision}\""));
-        }
-        let body = match body {
-            Some(body) => {
-                request = request.header(header::CONTENT_TYPE, "application/json");
-                Body::from(body.to_string())
-            }
-            None => Body::empty(),
-        };
-        self.app
-            .clone()
-            .oneshot(request.body(body).unwrap())
-            .await
-            .unwrap()
-    }
-
-    async fn send(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-        if_match: Option<&str>,
-        expected: StatusCode,
-    ) -> Value {
-        let response = self.respond(method, path, body, if_match).await;
-        if expected == StatusCode::NO_CONTENT {
-            assert_eq!(response.status(), expected, "{method} {path}");
-            return Value::Null;
-        }
-        fabro_test::expect_axum_json(response, expected, format!("{method} {path}")).await
-    }
-
-    async fn get(&self, path: &str) -> Value {
-        self.send(
-            "GET",
-            &format!("/projects/app{path}"),
-            None,
-            None,
-            StatusCode::OK,
-        )
-        .await
-    }
-
-    async fn plan(&self, body: Value) -> Value {
-        self.send(
-            "POST",
-            "/projects/app/releases",
-            Some(body),
-            None,
-            StatusCode::CREATED,
-        )
-        .await
-    }
-
-    async fn cut(&self, release: &str, expected: StatusCode) -> Value {
-        self.send(
-            "POST",
-            &format!("/projects/app/releases/{release}/cut"),
-            None,
-            None,
-            expected,
-        )
-        .await
-    }
-
-    /// The error code of a refused cut.
-    async fn cut_refused(&self, release: &str, expected: StatusCode) -> String {
-        code(&self.cut(release, expected).await)
-    }
-
-    /// End a run as its worker would.
-    async fn end(&self, run_id: &str, succeeded: bool) {
-        let run_id: RunId = run_id.parse().unwrap();
-        if !succeeded {
-            let record = run_records::failed(FailureReason::WorkflowError, "2 tests failed");
-            run_records::lifecycle(&self.state, run_id, record)
-                .await
-                .unwrap();
-            return;
-        }
-        // Only the engine records a success, and no engine runs here.
-        let mut projection = self
-            .state
-            .load_run_projection(&run_id)
-            .await
-            .unwrap()
-            .as_ref()
-            .clone();
-        projection.status = RunStatus::Succeeded {
-            reason: SuccessReason::Completed,
-        };
-        projection.conclusion = Some(Conclusion::outcome_only(
-            Utc::now(),
-            StageOutcome::Succeeded,
-            None,
-        ));
-        self.store_run(&projection).await;
-    }
-
-    /// Write a run's row and projection as its projector does.
-    async fn store_run(&self, projection: &RunProjection) {
-        let pool = self.state.stores.run_summaries.pool();
-        let mut transaction = pool.begin().await.unwrap();
-        RunSummaryStore::write_petri_run_row_on_connection(
-            &mut transaction,
-            &projection.spec.run_id,
-            projection,
-        )
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO petri_projection (run_id, projection_json, fold_json, positions_json, \
-             stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
-             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
-        )
-        .bind(projection.spec.run_id.to_string())
-        .bind(serde_json::to_string(projection).unwrap())
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
-        transaction.commit().await.unwrap();
-    }
-}
-
-fn code(body: &Value) -> String {
-    body["errors"][0]["code"].as_str().unwrap().to_string()
-}
-
-fn text(value: &Value) -> &str {
-    value.as_str().unwrap()
-}
-
-fn projection(title: &str) -> RunProjection {
-    let mut spec = types_test_support::test_run_spec();
-    spec.run_id = RunId::new();
-    spec.workflow_slug = Some("implement".to_string());
-    RunProjection::new(title.to_string(), spec, Utc::now())
-}
-
-fn list_of<'a>(releases: &'a Value, field: &str) -> Vec<&'a str> {
-    releases["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|release| release[field].as_str().unwrap())
-        .collect()
-}
+use crate::server::releases::schedule;
+use crate::test_support::build_test_router;
 
 // -- Tracks -----------------------------------------------------------------
 
@@ -1319,6 +832,426 @@ async fn a_repository_without_the_workflow_says_how_to_add_it() {
     );
 }
 
+// -- More tracks ------------------------------------------------------------
+
+#[tokio::test]
+async fn a_new_track_takes_the_tags_that_fit_it_as_its_history() {
+    let fixture = fixture().await;
+    let github = &fixture.github;
+    let first = github.commit("First (#1)");
+    github.tag("v1.4.0", &first);
+    let second = github.commit("Second (#2)");
+    github.tag("v1.5.0-beta.1", &second);
+    let third = github.commit("Third (#3)");
+    github.tag("v1.5.0-beta.2", &third);
+    let before = fixture.get("/releases").await;
+    assert_eq!(before["untracked_tags"]["total"], 2);
+
+    let path = "/projects/app/release-tracks";
+    let body = json!({
+        "name": "Beta", "suffix": "beta", "cut": "ask", "cadence": "0 9 * * 4",
+    });
+    let beta = fixture
+        .send("POST", path, Some(body.clone()), None, StatusCode::CREATED)
+        .await;
+    assert_eq!(beta["id"], "beta");
+    assert_eq!(beta["is_default"], false);
+    assert_eq!(beta["tag_prefix"], "v");
+    assert_eq!(beta["workflow"], "release");
+    assert_eq!(beta["cut"], "ask");
+
+    let releases = fixture.get("/releases?track=beta").await;
+    assert_eq!(releases["untracked_tags"]["total"], 0);
+    assert_eq!(list_of(&releases, "version"), [
+        "1.5.0-beta.2",
+        "1.5.0-beta.1"
+    ]);
+    assert_eq!(releases["data"][0]["base_tag"], "v1.5.0-beta.1");
+    assert_eq!(releases["data"][0]["prerelease"], true);
+    let detail = fixture.get("/releases/v1.5.0-beta.2").await;
+    assert_eq!(detail["changes"]["data"][0]["title"], "Third (#3)");
+    let unreleased = fixture.get("/unreleased?track=beta").await;
+    assert_eq!(unreleased["suggested_version"], "1.5.0-beta.3");
+    assert_eq!(unreleased["base_tag"], "v1.5.0-beta.2");
+    // Production is still at its own last release.
+    let unreleased = fixture.get("/unreleased").await;
+    assert_eq!(unreleased["base_tag"], "v1.4.0");
+    assert_eq!(unreleased["suggested_version"], "1.5.0");
+
+    for (change, status, expected) in [
+        (
+            json!({"id": "beta", "suffix": "rc"}),
+            StatusCode::CONFLICT,
+            "release_track_exists",
+        ),
+        (
+            json!({"id": "other"}),
+            StatusCode::CONFLICT,
+            "release_suffix_taken",
+        ),
+        (
+            json!({"suffix": "rc", "branch": "integration"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "integration_branch_unavailable",
+        ),
+    ] {
+        let mut body = body.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let refused = fixture.send("POST", path, Some(body), None, status).await;
+        assert_eq!(code(&refused), expected, "{change}");
+    }
+    let mut unreadable = body;
+    unreadable["suffix"] = json!("rc");
+    unreadable["cadence"] = json!("now and then");
+    fixture
+        .send(
+            "POST",
+            path,
+            Some(unreadable),
+            None,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn the_default_track_moves_and_an_unused_one_is_deleted() {
+    let fixture = fixture().await;
+    fixture.github.commit("First (#1)");
+    let path = "/projects/app/release-tracks";
+    let beta = fixture
+        .send(
+            "POST",
+            path,
+            Some(json!({"name": "Beta", "suffix": "beta", "promotes_from": "production"})),
+            None,
+            StatusCode::CREATED,
+        )
+        .await;
+    let replaced = fixture
+        .send(
+            "PUT",
+            &format!("{path}/beta"),
+            Some(json!({
+                "name": "Beta", "tag_prefix": "v", "version_scheme": "semver",
+                "workflow": "release", "is_default": true,
+            })),
+            Some(text(&beta["revision"])),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(replaced["promotes_from"], "production", "it was not named");
+    let tracks = fixture.get("/release-tracks").await;
+    let defaults = tracks["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|track| track["is_default"] == true)
+        .map(|track| text(&track["id"]))
+        .collect::<Vec<_>>();
+    assert_eq!(defaults, ["beta"]);
+    let planned = fixture.plan(json!({})).await;
+    assert_eq!(planned["track_id"], "beta");
+    assert_eq!(planned["version"], "0.1.0-beta.1");
+
+    let delete = async |track: &str, expected: StatusCode| {
+        let revision = fixture.get(&format!("/release-tracks/{track}")).await["revision"].clone();
+        fixture
+            .send(
+                "DELETE",
+                &format!("{path}/{track}"),
+                None,
+                Some(text(&revision)),
+                expected,
+            )
+            .await
+    };
+    assert_eq!(
+        code(&delete("beta", StatusCode::CONFLICT).await),
+        "release_track_default"
+    );
+    let release = fixture
+        .plan(json!({"track": "production", "version": "1.0.0"}))
+        .await;
+    assert_eq!(
+        code(&delete("production", StatusCode::CONFLICT).await),
+        "release_track_in_use"
+    );
+    fixture
+        .send(
+            "DELETE",
+            &format!("/projects/app/releases/{}", text(&release["id"])),
+            None,
+            Some(text(&release["revision"])),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    // The beta track is promoted from it.
+    assert_eq!(
+        code(&delete("production", StatusCode::CONFLICT).await),
+        "release_track_in_use"
+    );
+    let beta = fixture.get("/release-tracks/beta").await;
+    fixture
+        .send(
+            "PUT",
+            &format!("{path}/beta"),
+            Some(json!({
+                "name": "Beta", "tag_prefix": "v", "version_scheme": "semver",
+                "workflow": "release", "promotes_from": null,
+            })),
+            Some(text(&beta["revision"])),
+            StatusCode::OK,
+        )
+        .await;
+    delete("production", StatusCode::NO_CONTENT).await;
+    let left = fixture.get("/release-tracks").await;
+    assert_eq!(list_of(&left, "id"), ["beta"]);
+}
+
+// -- Cutting on a date ------------------------------------------------------
+
+/// The server's clock in these tests: ten in the morning, today.
+fn morning() -> DateTime<Utc> {
+    Utc::now()
+        .date_naive()
+        .and_hms_opt(10, 0, 0)
+        .unwrap()
+        .and_utc()
+}
+
+fn day(at: DateTime<Utc>) -> String {
+    at.date_naive().to_string()
+}
+
+async fn round(fixture: &Fixture, now: DateTime<Utc>) {
+    schedule::run_round(Arc::clone(&fixture.state), now).await;
+}
+
+async fn change_track(fixture: &Fixture, change: Value) {
+    let track = fixture.get("/release-tracks/production").await;
+    let mut body = json!({
+        "name": "Production", "tag_prefix": "v", "version_scheme": "semver", "workflow": "release",
+    });
+    body.as_object_mut()
+        .unwrap()
+        .extend(change.as_object().unwrap().clone());
+    fixture
+        .send(
+            "PUT",
+            "/projects/app/release-tracks/production",
+            Some(body),
+            Some(text(&track["revision"])),
+            StatusCode::OK,
+        )
+        .await;
+}
+
+/// The due releases on the attention list.
+async fn due(fixture: &Fixture) -> Vec<Value> {
+    fixture.get("/attention").await["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "release_due")
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn a_release_is_cut_on_its_date_and_not_before() {
+    let fixture = fixture().await;
+    fixture.github.commit("First (#1)");
+    let now = morning();
+    let planned = fixture
+        .plan(json!({"version": "1.0.0", "target_date": day(now)}))
+        .await;
+    let id = text(&planned["id"]);
+    assert_eq!(
+        planned["schedule"],
+        json!({
+            "due_at": format!("{}T00:00:00Z", day(now)),
+            "due": true, "automatic": true, "refusal": null,
+        })
+    );
+    fixture.plan(json!({"version": "1.1.0"})).await;
+
+    round(&fixture, now - TimeDelta::days(1)).await;
+    assert!(fixture.materializer.captured_inputs().is_empty());
+
+    let head = fixture.github.commit("Second (#2)");
+    round(&fixture, now).await;
+    round(&fixture, now + TimeDelta::minutes(1)).await;
+    let captured = fixture.materializer.captured_inputs();
+    assert_eq!(captured.len(), 1, "once, and only the one with a date");
+    assert_eq!(captured[0].target.sha.as_deref(), Some(head.as_str()));
+    let cut = fixture.get(&format!("/releases/{id}")).await;
+    assert_eq!(cut["status"], "in_progress");
+    assert_eq!(cut["schedule"], Value::Null);
+    let run = fixture
+        .send(
+            "GET",
+            &format!("/runs/{}", text(&cut["run"]["id"])),
+            None,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(run["labels"]["fabro.trigger"], "schedule");
+
+    // A run that fails is for a person to look at.
+    fixture.end(text(&cut["run"]["id"]), false).await;
+    round(&fixture, now + TimeDelta::days(1)).await;
+    assert_eq!(fixture.materializer.captured_inputs().len(), 1);
+}
+
+#[tokio::test]
+async fn a_date_that_was_missed_is_made_up_for() {
+    let fixture = fixture().await;
+    fixture.github.commit("First (#1)");
+    let now = morning();
+    fixture
+        .plan(json!({"version": "1.0.0", "target_date": day(now - TimeDelta::days(9))}))
+        .await;
+    let cancelled = fixture
+        .plan(json!({"version": "0.9.0", "target_date": day(now - TimeDelta::days(9))}))
+        .await;
+    fixture
+        .send(
+            "PUT",
+            &format!("/projects/app/releases/{}", text(&cancelled["id"])),
+            Some(json!({
+                "version": "0.9.0", "target_date": day(now - TimeDelta::days(9)), "cancelled": true,
+            })),
+            Some(text(&cancelled["revision"])),
+            StatusCode::OK,
+        )
+        .await;
+    round(&fixture, now).await;
+    assert_eq!(fixture.materializer.captured_inputs().len(), 1);
+}
+
+#[tokio::test]
+async fn a_track_that_asks_says_that_a_release_is_due() {
+    let fixture = fixture().await;
+    fixture.github.commit("First (#1)");
+    change_track(&fixture, json!({"cut": "ask"})).await;
+    let now = morning();
+    fixture
+        .plan(json!({"version": "1.1.0", "target_date": day(now + TimeDelta::days(2))}))
+        .await;
+    let planned = fixture
+        .plan(json!({"version": "1.0.0", "target_date": day(now)}))
+        .await;
+    round(&fixture, now).await;
+    assert!(fixture.materializer.captured_inputs().is_empty());
+    assert_eq!(planned["schedule"]["automatic"], false);
+    let items = due(&fixture).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["release_id"], planned["id"]);
+    assert_eq!(items[0]["run_id"], Value::Null);
+    assert_eq!(items[0]["title"], "Release v1.0.0");
+
+    fixture.cut(text(&planned["id"]), StatusCode::CREATED).await;
+    assert!(due(&fixture).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_automatic_cut_that_is_refused_is_said_and_tried_again_later() {
+    let fixture = fixture().await;
+    let now = morning();
+    let planned = fixture
+        .plan(json!({"version": "1.0.0", "target_date": day(now)}))
+        .await;
+    let id = text(&planned["id"]);
+    assert!(due(&fixture).await.is_empty(), "the server will cut it");
+    // The repository has no commit.
+    round(&fixture, now).await;
+    let refused = fixture.get(&format!("/releases/{id}")).await;
+    assert_eq!(refused["status"], "planned");
+    let refusal = &refused["schedule"]["refusal"];
+    assert_eq!(refusal["code"], "branch_not_found");
+    assert!(refusal["detail"].is_string());
+    assert_eq!(
+        refusal["retry_at"]
+            .as_str()
+            .unwrap()
+            .parse::<DateTime<Utc>>()
+            .unwrap(),
+        now + TimeDelta::hours(1)
+    );
+    let items = due(&fixture).await;
+    assert_eq!(items.len(), 1);
+    assert!(text(&items[0]["summary"]).contains("not cut"), "{items:?}");
+
+    // It could be cut now, and is left alone for an hour all the same.
+    fixture.github.commit("First (#1)");
+    fixture.pushed().await;
+    fixture.github.take_requests();
+    round(&fixture, now + TimeDelta::minutes(30)).await;
+    assert!(fixture.github.take_requests().is_empty());
+    assert!(fixture.materializer.captured_inputs().is_empty());
+    round(&fixture, now + TimeDelta::hours(1)).await;
+    assert_eq!(fixture.materializer.captured_inputs().len(), 1);
+    assert!(due(&fixture).await.is_empty());
+}
+
+#[tokio::test]
+async fn two_releases_of_a_track_are_not_cut_at_once() {
+    let fixture = fixture().await;
+    fixture.github.commit("First (#1)");
+    let now = morning();
+    let first = fixture.plan(json!({"version": "1.0.0"})).await;
+    fixture.cut(text(&first["id"]), StatusCode::CREATED).await;
+    let second = fixture
+        .plan(json!({"version": "1.1.0", "target_date": day(now)}))
+        .await;
+    round(&fixture, now).await;
+    let second = fixture
+        .get(&format!("/releases/{}", text(&second["id"])))
+        .await;
+    assert_eq!(second["schedule"]["refusal"]["code"], "release_track_busy");
+    assert_eq!(fixture.materializer.captured_inputs().len(), 1);
+}
+
+#[tokio::test]
+async fn a_cadence_plans_the_next_release_once_one_is_out() {
+    let fixture = fixture().await;
+    fixture.github.commit("First (#1)");
+    change_track(&fixture, json!({"cadence": "0 9 * * *"})).await;
+    let now = morning();
+    let planned = fixture
+        .plan(json!({"version": "1.0.0", "target_date": day(now)}))
+        .await;
+    assert_eq!(
+        planned["schedule"]["due_at"],
+        format!("{}T09:00:00Z", day(now)),
+        "at the time the cadence names"
+    );
+    round(&fixture, now).await;
+    let cut = fixture
+        .get(&format!("/releases/{}", text(&planned["id"])))
+        .await;
+    assert_eq!(cut["status"], "in_progress");
+    assert_eq!(fixture.get("/releases").await["meta"]["total"], 1);
+
+    fixture.end(text(&cut["run"]["id"]), true).await;
+    fixture.github.tag("v1.0.0", text(&cut["head_sha"]));
+    fixture.pushed().await;
+    round(&fixture, now).await;
+    round(&fixture, now).await;
+    let releases = fixture.get("/releases").await;
+    assert_eq!(list_of(&releases, "version"), ["1.1.0", "1.0.0"]);
+    assert_eq!(releases["data"][0]["status"], "planned");
+    assert_eq!(
+        releases["data"][0]["target_date"],
+        day(now + TimeDelta::days(1))
+    );
+    assert_eq!(releases["data"][0]["created_by"]["kind"], "system");
+}
+
 // -- Demo -------------------------------------------------------------------
 
 #[tokio::test]
@@ -1335,10 +1268,13 @@ async fn the_demo_has_a_release_in_every_status() {
     let releases = get("/projects/api-server/releases").await;
     let _: PaginatedReleaseList = serde_json::from_value(releases.clone()).unwrap();
     assert_eq!(list_of(&releases, "status"), [
+        "planned",
         "waiting_for_approval",
         "in_progress",
         "planned",
         "failed",
+        "published",
+        "published",
         "published",
         "cancelled",
         "published",
@@ -1360,7 +1296,7 @@ async fn the_demo_has_a_release_in_every_status() {
 
     // The gate shown on the release page is the run's own question, with the
     // draft that the workflow shows, and the run is on the attention list.
-    let waiting = &releases["data"][0]["run"];
+    let waiting = &releases["data"][1]["run"];
     let questions = get(&format!("/runs/{}/questions", text(&waiting["id"]))).await;
     assert_eq!(list_of(&questions, "id"), [text(
         &waiting["question"]["id"]
@@ -1368,7 +1304,13 @@ async fn the_demo_has_a_release_in_every_status() {
     let shown = text(&questions["data"][0]["context_display"]);
     assert!(shown.contains("<!-- changelog:start -->"), "{shown}");
     let attention = get("/projects/api-server/attention").await;
-    assert!(list_of(&attention, "run_id").contains(&text(&waiting["id"])));
+    assert!(
+        attention["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["run_id"] == waiting["id"])
+    );
 
     // Nothing is stored, but cutting a new release leads to a page that
     // follows its run.
@@ -1386,5 +1328,95 @@ async fn the_demo_has_a_release_in_every_status() {
     assert_eq!(
         get("/projects/web-dashboard/releases").await["data"],
         json!([])
+    );
+}
+
+#[tokio::test]
+async fn the_demo_has_items_in_every_state_and_a_release_that_is_due() {
+    let app = build_test_router(crate::test_support::test_app_state());
+    let send = async |method: &str, path: &str, body: Option<Value>, expected: StatusCode| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{path}"))
+            .header("X-Fabro-Demo", "1");
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+        let response = app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        fabro_test::expect_axum_json(response, expected, format!("{method} {path}")).await
+    };
+    let get = async |path: &str| send("GET", path, None, StatusCode::OK).await;
+
+    let items = get("/projects/api-server/planned-items").await;
+    let _: fabro_api::types::PlannedItemListResponse =
+        serde_json::from_value(items.clone()).unwrap();
+    let mut states = list_of(&items, "state");
+    states.sort_unstable();
+    states.dedup();
+    assert_eq!(states, [
+        "building",
+        "in_review",
+        "merged",
+        "planned",
+        "released",
+        "shaping"
+    ]);
+    for item in items["data"].as_array().unwrap() {
+        for run in item["runs"].as_array().unwrap() {
+            let page = get(&format!("/runs/{}", text(&run["id"]))).await;
+            assert_eq!(page["title"], run["title"]);
+        }
+    }
+    let unscheduled = get("/projects/api-server/planned-items?unscheduled=true").await;
+    assert_eq!(unscheduled["data"].as_array().unwrap().len(), 2);
+
+    let waiting = get("/projects/api-server/releases/v1.5.0").await;
+    let found = &waiting["plan"]["reconciliation"];
+    for group in ["included", "missing", "unplanned"] {
+        assert!(!found[group].as_array().unwrap().is_empty(), "{group}");
+    }
+
+    let tracks = get("/projects/api-server/release-tracks").await;
+    assert_eq!(list_of(&tracks, "id"), ["production", "beta"]);
+    fabro_automation::parse_schedule_expression(text(&tracks["data"][0]["cadence"])).unwrap();
+    let betas = get("/projects/api-server/releases?track=beta").await;
+    assert_eq!(list_of(&betas, "status"), [
+        "planned",
+        "published",
+        "published"
+    ]);
+    let attention = get("/projects/api-server/attention").await;
+    let due = attention["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "release_due")
+        .unwrap();
+    assert_eq!(due["release_id"], betas["data"][0]["id"]);
+
+    let created = send(
+        "POST",
+        "/projects/api-server/planned-items",
+        Some(json!({"title": "New one"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(created["title"], "New one");
+    let key = text(&found["missing"][0]["item"]["key"]);
+    let chosen = send(
+        "PUT",
+        &format!("/projects/api-server/releases/v1.5.0/carry-over/{key}"),
+        Some(json!({"release_id": null})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        chosen["plan"]["reconciliation"]["missing"][0]["carry_over"]["chosen"],
+        true
     );
 }

@@ -806,6 +806,21 @@ fn main() {
             "fabro_project::ProjectNotifyEvent",
             &[],
         ),
+        (
+            "ReleaseProjectSettings",
+            "fabro_project::ReleaseProjectSettings",
+            &[],
+        ),
+        (
+            "PlanningProjectSettings",
+            "fabro_project::PlanningProjectSettings",
+            &[],
+        ),
+        (
+            "PlanningProviderKind",
+            "fabro_project::PlanningProviderKind",
+            &[],
+        ),
         ("GithubTriggerOutcome", "fabro_project::TriggerOutcome", &[]),
         ("CreateProjectRequest", "fabro_project::ProjectDraft", &[]),
         ("ReplaceProjectRequest", "fabro_project::ProjectReplace", &[
@@ -846,6 +861,56 @@ fn main() {
         ("ReleaseChangeList", "fabro_release::ReleaseChangeList", &[]),
         ("UnreleasedChanges", "fabro_release::UnreleasedChanges", &[]),
         ("UntrackedTag", "fabro_release::UntrackedTag", &[]),
+        ("TrackCut", "fabro_release::TrackCut", &[]),
+        (
+            "CreateReleaseTrackRequest",
+            "fabro_release::ReleaseTrackDraft",
+            &[],
+        ),
+        ("ReleaseSchedule", "fabro_release::ReleaseSchedule", &[]),
+        ("ReleaseCutRefusal", "fabro_release::ReleaseCutRefusal", &[]),
+        ("ReleasePlan", "fabro_release::ReleasePlan", &[]),
+        (
+            "ReleaseReconciliation",
+            "fabro_release::ReleaseReconciliation",
+            &[],
+        ),
+        ("ReconciledItem", "fabro_release::ReconciledItem", &[]),
+        ("ReleaseCarryOver", "fabro_release::ReleaseCarryOver", &[]),
+        (
+            "PlanningCapabilities",
+            "fabro_release::PlanningCapabilities",
+            &[],
+        ),
+        ("PlannedItemState", "fabro_release::PlannedItemState", &[]),
+        (
+            "PlannedItemRunLink",
+            "fabro_release::PlannedItemRunLink",
+            &[],
+        ),
+        ("PullRequestState", "fabro_release::PullRequestState", &[]),
+        (
+            "PlannedItemPullRequest",
+            "fabro_release::PlannedItemPullRequest",
+            &[],
+        ),
+        ("PlannedItemRun", "fabro_release::PlannedItemRun", &[]),
+        (
+            "PlannedItemShipment",
+            "fabro_release::PlannedItemShipment",
+            &[],
+        ),
+        ("PlannedItem", "fabro_release::PlannedItemDetail", &[]),
+        (
+            "CreatePlannedItemRequest",
+            "fabro_release::PlannedItemDraft",
+            &[],
+        ),
+        (
+            "UpdatePlannedItemRequest",
+            "fabro_release::PlannedItemChange",
+            &[],
+        ),
         ("CreateReleaseRequest", "fabro_release::ReleaseDraft", &[]),
         ("ReplaceReleaseRequest", "fabro_release::ReleaseReplace", &[
         ]),

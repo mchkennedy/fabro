@@ -116,6 +116,7 @@ fabro-build-support = { path = "../../foundation/build-support" }
 chrono = { workspace = true }
 
 [dev-dependencies]
+fabro-release = { path = "../../components/fabro-release", features = ["test-support"] }
 fabro-acp = { path = "../../components/fabro-acp", features = ["test-support"] }
 fabro-auth = { path = "../../foundation/fabro-auth", features = ["test-support"] }
 fabro-petri = { path = "../../components/fabro-petri", features = ["test-support"] }

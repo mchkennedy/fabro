@@ -8,6 +8,12 @@
 //! the branch heads for a minute, and the changes between two commits for as
 //! long as there is room, since they cannot change. The changes of a
 //! published release are stored, so a release is worked out once.
+//!
+//! What is planned into a release is in [`planning`], and cutting releases on
+//! their dates in [`schedule`].
+
+pub(in crate::server) mod planning;
+pub(in crate::server) mod schedule;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -17,7 +23,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use fabro_github::releases::{
-    self as github_releases, CommitPullRequest, GitHubRelease, GitTags, ReleaseApiError,
+    self as github_releases, CommitPullRequest, GitHubRelease, GitTags, OpenPullRequests,
+    ReleaseApiError,
 };
 use fabro_project::Project;
 use fabro_release::{
@@ -28,7 +35,7 @@ use fabro_release::{
     UnreleasedChanges, UntrackedTag, classify_tag, derive_status, describe_commit,
 };
 use fabro_store::KeyedMutex;
-use fabro_types::{Principal, PullRequestLink, Run, RunId, UserPrincipal};
+use fabro_types::{Principal, PullRequestLink, Run, RunId};
 use fabro_util::error as error_util;
 use futures_util::{StreamExt as _, stream};
 use serde_json::{Value, json};
@@ -109,6 +116,7 @@ struct RepositoryEntry {
     generation: u64,
     facts:      Option<Timed<Arc<RepositoryFacts>>>,
     heads:      HashMap<String, Timed<Option<String>>>,
+    open:       Option<Timed<Arc<OpenPullRequests>>>,
     /// Oldest first.
     ranges:     VecDeque<(RangeKey, Timed<Arc<Changes>>)>,
 }
@@ -120,6 +128,8 @@ pub(crate) struct ReleaseCache {
     entries: Mutex<HashMap<String, RepositoryEntry>>,
     reads:   KeyedMutex<String>,
     records: KeyedMutex<ReleaseId>,
+    /// What the scheduler remembers between its rounds.
+    due:     schedule::Schedule,
 }
 
 impl ReleaseCache {
@@ -135,6 +145,7 @@ impl ReleaseCache {
             entry.generation += 1;
             entry.facts = None;
             entry.heads.clear();
+            entry.open = None;
         }
     }
 }
@@ -330,6 +341,17 @@ impl GitHubReader {
         })
     }
 
+    async fn open_pull_requests(&self) -> Result<OpenPullRequests, ReleaseApiError> {
+        github_releases::open_pull_requests_with_client(
+            &self.client,
+            self.host.base_url(),
+            self.pull_request_token().await?,
+            &self.owner,
+            &self.repo,
+        )
+        .await
+    }
+
     async fn pull_requests_of(
         &self,
         token: &str,
@@ -499,6 +521,28 @@ impl<'a> CachedReader<'a> {
         Ok(head)
     }
 
+    /// The repository's open pull requests, read at most once a minute.
+    async fn open_pull_requests(&self) -> Result<Arc<OpenPullRequests>, ApiError> {
+        let (generation, cached) = self.cache().with(self.repository(), |entry| {
+            (entry.generation, entry.open.as_ref().and_then(Timed::fresh))
+        });
+        if let Some(open) = cached {
+            return Ok(open);
+        }
+        let open = Arc::new(
+            self.github
+                .open_pull_requests()
+                .await
+                .map_err(|err| github_error(&err))?,
+        );
+        self.cache().with(self.repository(), |entry| {
+            if entry.generation == generation {
+                entry.open = Some(Timed::new(Arc::clone(&open)));
+            }
+        });
+        Ok(open)
+    }
+
     /// The changes between two commits, worked out once per pair. A list that
     /// is missing pull requests is worked out again after a minute.
     async fn changes(
@@ -562,6 +606,7 @@ pub(in crate::server) struct Board<'a> {
     /// Each cut release's run, or the retry it was superseded by, by the id
     /// the cut recorded.
     runs:    HashMap<RunId, Run>,
+    now:     DateTime<Utc>,
 }
 
 impl<'a> Board<'a> {
@@ -570,9 +615,25 @@ impl<'a> Board<'a> {
         project: &'a Project,
         refresh: bool,
     ) -> Result<Self, ApiError> {
+        let board = Self::read(state, project, refresh, Utc::now()).await?;
+        // The one place that sees every publication, a tag made by hand
+        // included.
+        if board.has_unsettled() && state.releases.due.mark(&project.id) {
+            state.notify_automation_scheduler();
+        }
+        Ok(board)
+    }
+
+    /// The project's releases at `now`.
+    async fn read(
+        state: &'a AppState,
+        project: &'a Project,
+        refresh: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Self, ApiError> {
         let reader = CachedReader::new(state, project).await?;
         let store = state.release_store();
-        let tracks = store.tracks(&project.id, Utc::now()).await?;
+        let tracks = store.tracks(&project.id, now).await?;
         let records = store.list(&project.id).await?;
         let runs = cut_runs(state, &records).await?;
         let mut facts = reader.facts(refresh).await?;
@@ -596,6 +657,7 @@ impl<'a> Board<'a> {
             records,
             facts,
             runs,
+            now,
         })
     }
 
@@ -646,20 +708,55 @@ impl<'a> Board<'a> {
 
     /// The version to suggest on `track`: the next one after its last
     /// release that no recorded release has.
+    ///
+    /// On a track with a suffix it is a prerelease of the release that is
+    /// planned next on the track without one, or of the version that track
+    /// would get next.
     pub(in crate::server) fn suggested_version(&self, track: &ReleaseTrack) -> String {
-        let today = Utc::now().date_naive();
-        let taken = self
-            .records
+        self.suggested_after(track, None).to_string()
+    }
+
+    /// The version to suggest on `track` as if `released` were out.
+    fn suggested_after(
+        &self,
+        track: &ReleaseTrack,
+        released: Option<&ReleaseVersion>,
+    ) -> ReleaseVersion {
+        let versions = |track: &ReleaseTrack| {
+            self.records
+                .iter()
+                .filter(|record| record.track_id == track.id)
+                .filter_map(|record| track.parse_version(&record.version).ok())
+                .collect::<Vec<_>>()
+        };
+        let last_of = |track| self.tags_of(track).pop().map(|tag| tag.version);
+        let last = last_of(track).max(released.cloned());
+        let today = self.now.date_naive();
+        let taken = versions(track);
+        let main = self
+            .tracks
             .iter()
-            .filter(|record| record.track_id == track.id)
-            .map(|record| record.version.as_str())
-            .collect::<HashSet<_>>();
-        let last = self.tags_of(track).pop().map(|tag| tag.version);
+            .find(|main| main.suffix.is_none() && main.version_scheme == track.version_scheme);
+        if let Some(main) = main.filter(|_| track.suffix.is_some()) {
+            let out = last_of(main);
+            // The base version of `version` is after the last release: a
+            // prerelease itself would be after the release it led to.
+            let ahead = |version: &ReleaseVersion| {
+                out.as_ref()
+                    .is_none_or(|out| version > out && !version.same_base(out))
+            };
+            let planned = self.next_planned(main, out.as_ref());
+            let planned = planned.and_then(|record| main.parse_version(&record.version).ok());
+            let base = planned
+                .max(last.clone().filter(ahead))
+                .unwrap_or_else(|| main.next_version(out.as_ref(), today));
+            return track.prerelease_of(&base, taken.iter().chain(last.as_ref()));
+        }
         let mut next = track.next_version(last.as_ref(), today);
-        while taken.contains(next.to_string().as_str()) {
+        while taken.contains(&next) {
             next = track.next_version(Some(&next), today);
         }
-        next.to_string()
+        next
     }
 
     pub(in crate::server) fn tag_exists(&self, tag: &str) -> bool {
@@ -718,6 +815,8 @@ impl<'a> Board<'a> {
             tag,
             change_count: None,
             changes: None,
+            schedule: schedule::schedule_of(track, record, status, self.now),
+            plan: None,
             cancelled_at: record.cancelled_at,
             created_by: Some(record.created_by.clone()),
             created_at: Some(record.created_at),
@@ -748,6 +847,8 @@ impl<'a> Board<'a> {
             publication,
             change_count: None,
             changes: None,
+            schedule: None,
+            plan: None,
             cancelled_at: None,
             created_by: None,
             created_at: None,
@@ -875,9 +976,10 @@ impl<'a> Board<'a> {
         Ok(tags)
     }
 
-    /// The release `reference` names, with its changes.
+    /// The release `reference` names, with its changes and its plan.
     pub(in crate::server) async fn release(&self, reference: &str) -> Result<Release, ApiError> {
-        let mut release = match self.record(reference) {
+        let record = self.record(reference);
+        let mut release = match record {
             Some(record) => self.recorded(record)?,
             None => self
                 .tracks
@@ -893,6 +995,9 @@ impl<'a> Board<'a> {
         };
         self.add_run_detail(&mut release).await?;
         self.add_changes(&mut release).await?;
+        if let Some(record) = record {
+            release.plan = Some(self.plan(record, &release).await?);
+        }
         Ok(release)
     }
 
@@ -947,14 +1052,33 @@ impl<'a> Board<'a> {
     /// The changes of a release that was cut or published. Their absence is
     /// no reason not to serve the release, so a failure leaves them out.
     async fn add_changes(&self, release: &mut Release) -> Result<(), ApiError> {
-        let Some(head) = release.head_sha.clone() else {
+        let Some((changes, truncated)) = self.changes_of(release, true).await? else {
             return Ok(());
+        };
+        release.change_count = u32::try_from(changes.len()).ok();
+        release.changes = Some(ReleaseChangeList {
+            data: self.with_runs(changes).await?,
+            truncated,
+        });
+        Ok(())
+    }
+
+    /// The changes of a release that was cut or published, and whether the
+    /// oldest are missing. `None` when they are not known: only the stored
+    /// ones are, unless `read` lets them be worked out from GitHub.
+    async fn changes_of(
+        &self,
+        release: &Release,
+        read: bool,
+    ) -> Result<Option<(Vec<RecordedChange>, bool)>, ApiError> {
+        let Some(head) = release.head_sha.clone() else {
+            return Ok(None);
         };
         // A base tag can be gone; the release then has no known start.
         let base = match &release.base_tag {
             Some(tag) => match self.facts.commit(tag) {
                 Some(commit) => Some(commit.to_string()),
-                None => return Ok(()),
+                None => return Ok(None),
             },
             None => None,
         };
@@ -969,48 +1093,44 @@ impl<'a> Board<'a> {
         } else {
             None
         };
-        let (changes, truncated) = if let Some(stored) = stored {
-            (stored.changes, stored.truncated)
-        } else {
-            let computed = match self.reader.changes(base.as_deref(), &head).await {
-                Ok(computed) => computed,
-                Err(err) => {
-                    tracing::warn!(
-                        error = %collect(&err),
-                        project = %project,
-                        tag = %release.tag,
-                        "Working out the changes of a release failed"
-                    );
-                    return Ok(());
-                }
-            };
-            if published && computed.complete {
-                let stored = StoredChanges {
-                    head_sha:  head,
-                    base_sha:  base,
-                    changes:   computed.list.clone(),
-                    truncated: computed.truncated,
-                };
-                if let Err(err) = store
-                    .put_changes(project, &release.tag, &stored, Utc::now())
-                    .await
-                {
-                    tracing::warn!(
-                        error = %collect(&err),
-                        project = %project,
-                        tag = %release.tag,
-                        "Storing the changes of a release failed"
-                    );
-                }
+        if let Some(stored) = stored {
+            return Ok(Some((stored.changes, stored.truncated)));
+        }
+        if !read {
+            return Ok(None);
+        }
+        let computed = match self.reader.changes(base.as_deref(), &head).await {
+            Ok(computed) => computed,
+            Err(err) => {
+                tracing::warn!(
+                    error = %collect(&err),
+                    project = %project,
+                    tag = %release.tag,
+                    "Working out the changes of a release failed"
+                );
+                return Ok(None);
             }
-            (computed.list.clone(), computed.truncated)
         };
-        release.change_count = u32::try_from(changes.len()).ok();
-        release.changes = Some(ReleaseChangeList {
-            data: self.with_runs(changes).await?,
-            truncated,
-        });
-        Ok(())
+        if published && computed.complete {
+            let stored = StoredChanges {
+                head_sha:  head,
+                base_sha:  base,
+                changes:   computed.list.clone(),
+                truncated: computed.truncated,
+            };
+            if let Err(err) = store
+                .put_changes(project, &release.tag, &stored, Utc::now())
+                .await
+            {
+                tracing::warn!(
+                    error = %collect(&err),
+                    project = %project,
+                    tag = %release.tag,
+                    "Storing the changes of a release failed"
+                );
+            }
+        }
+        Ok(Some((computed.list.clone(), computed.truncated)))
     }
 
     /// `changes` with the Fabro runs that opened their pull requests, found
@@ -1062,6 +1182,27 @@ impl<'a> Board<'a> {
             .collect())
     }
 
+    /// The changes on `track`'s branch that are in none of its releases, or
+    /// `None` when the branch has no commit.
+    async fn unreleased_changes(
+        &self,
+        track: &ReleaseTrack,
+    ) -> Result<Option<Arc<Changes>>, ApiError> {
+        let branch = track.branch_or(&self.project().default_branch);
+        let Some(head) = self.reader.head(branch, false).await? else {
+            return Ok(None);
+        };
+        let base = self
+            .tags_of(track)
+            .pop()
+            .and_then(|tag| self.facts.commit(&tag.tag).map(str::to_string));
+        self.reader
+            .changes(base.as_deref(), &head)
+            .await
+            .map(Some)
+            .map_err(|err| github_error(&err))
+    }
+
     /// What is on `track`'s branch and in none of its releases.
     pub(in crate::server) async fn unreleased(
         &self,
@@ -1106,15 +1247,23 @@ impl<'a> Board<'a> {
     /// Refuse to change what a release is while its run is active, or once
     /// it is published.
     pub(in crate::server) fn require_open(&self, record: &ReleaseRecord) -> Result<(), ApiError> {
-        if self.tag_exists(&self.tag_of(record)?) {
-            return Err(ApiError::with_code(
-                StatusCode::CONFLICT,
-                format!("release {} is published", record.version),
-                "release_published",
-            ));
+        if self.is_published(record)? {
+            return Err(release_published(record));
         }
         require_no_active_run(record, self.run_of(record))
     }
+
+    pub(in crate::server) fn is_published(&self, record: &ReleaseRecord) -> Result<bool, ApiError> {
+        Ok(self.tag_exists(&self.tag_of(record)?))
+    }
+}
+
+pub(in crate::server) fn release_published(record: &ReleaseRecord) -> ApiError {
+    ApiError::with_code(
+        StatusCode::CONFLICT,
+        format!("release {} is published", record.version),
+        "release_published",
+    )
 }
 
 /// The tag of a recorded release: the one its cut pinned, or the one a cut
@@ -1172,18 +1321,28 @@ fn run_store_error(err: &fabro_store::Error) -> ApiError {
     )
 }
 
-/// The run of each cut release, by the id its cut recorded. A run that was
-/// retried stands for its retry; a deleted one is missing.
+/// The run of each cut release, by the id its cut recorded.
 async fn cut_runs(
     state: &AppState,
     records: &[ReleaseRecord],
 ) -> Result<HashMap<RunId, Run>, ApiError> {
-    let now = Utc::now();
-    // The run each cut is at, followed one retry a round.
-    let mut at = records
+    let cuts = records
         .iter()
-        .filter_map(|record| record.cut.as_ref())
-        .map(|cut| (cut.run_id, cut.run_id))
+        .filter_map(|record| Some(record.cut.as_ref()?.run_id));
+    follow_runs(state, cuts).await
+}
+
+/// The runs `ids`, by those ids. A run that was retried stands for its
+/// retry; a deleted one is missing.
+async fn follow_runs(
+    state: &AppState,
+    ids: impl IntoIterator<Item = RunId>,
+) -> Result<HashMap<RunId, Run>, ApiError> {
+    let now = Utc::now();
+    // The run each one is at, followed one retry a round.
+    let mut at = ids
+        .into_iter()
+        .map(|id| (id, id))
         .collect::<HashMap<_, _>>();
     let mut runs = HashMap::new();
     for _ in 0..MAX_RETRIES_FOLLOWED {
@@ -1255,6 +1414,23 @@ pub(in crate::server) async fn require_idle(
     require_no_active_run(record, run)
 }
 
+/// Refuse when one of `records`, the releases of `track`, is being cut.
+pub(in crate::server) async fn require_track_idle(
+    state: &AppState,
+    track: &ReleaseTrackId,
+    records: &[ReleaseRecord],
+) -> Result<(), ApiError> {
+    let runs = cut_runs(state, records).await?;
+    if runs.values().any(|run| run.lifecycle.status.is_active()) {
+        return Err(ReleaseStoreError::TrackInUse {
+            id:     track.clone(),
+            reason: "a release of it is being cut",
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// Hold a release's record while something is decided from it, so that two
 /// cuts of one release start one run.
 pub(in crate::server) async fn hold<'a>(
@@ -1278,13 +1454,14 @@ pub(in crate::server) struct CutRequest {
 /// Cut the recorded release `id`: pin the head of its track's branch, and
 /// start the track's workflow on that commit. The caller holds the record.
 ///
-/// `Err` is a refusal, as an answer to the caller.
+/// `Err` is a refusal, as an answer to the caller. `actor` is who cuts it;
+/// whether they may was asked before.
 pub(in crate::server) async fn cut(
     state: Arc<AppState>,
     project: &Project,
     id: &ReleaseId,
     request: CutRequest,
-    user: UserPrincipal,
+    actor: Principal,
     headers: HeaderMap,
 ) -> Result<ReleaseRecord, Response> {
     let refuse = IntoResponse::into_response;
@@ -1300,14 +1477,8 @@ pub(in crate::server) async fn cut(
         sha:      Some(plan.head.clone()),
         trigger:  request.trigger,
     };
-    let (run_id, response) = projects::launch_project_run(
-        Arc::clone(&state),
-        project,
-        launch,
-        Principal::User(user),
-        headers,
-    )
-    .await;
+    let (run_id, response) =
+        projects::launch_project_run(Arc::clone(&state), project, launch, actor, headers).await;
     let Some(run_id) = run_id else {
         return Err(response);
     };
@@ -1354,6 +1525,8 @@ struct CutPlan {
     branch:   String,
     head:     String,
     base_tag: Option<String>,
+    /// The workflow's `planned_items`.
+    items:    String,
 }
 
 impl CutPlan {
@@ -1377,8 +1550,7 @@ impl CutPlan {
                     "false"
                 }),
             ),
-            // Nothing can be planned into a release yet.
-            ("planned_items".to_string(), text("")),
+            ("planned_items".to_string(), text(&self.items)),
         ])
     }
 }
@@ -1446,6 +1618,7 @@ async fn plan_cut(
             "branch_not_found",
         ));
     };
+    let items = board.planned_items_input(&record, &track).await;
     Ok(CutPlan {
         record,
         track,
@@ -1453,6 +1626,7 @@ async fn plan_cut(
         branch,
         head,
         base_tag,
+        items,
     })
 }
 
@@ -1499,6 +1673,26 @@ impl From<ReleaseStoreError> for ApiError {
             err @ ReleaseStoreError::VersionTaken { .. } => {
                 Self::with_code(StatusCode::CONFLICT, err.to_string(), "release_exists")
             }
+            err @ ReleaseStoreError::TrackTaken { .. } => Self::with_code(
+                StatusCode::CONFLICT,
+                err.to_string(),
+                "release_track_exists",
+            ),
+            err @ ReleaseStoreError::SuffixTaken { .. } => Self::with_code(
+                StatusCode::CONFLICT,
+                err.to_string(),
+                "release_suffix_taken",
+            ),
+            err @ ReleaseStoreError::TrackIsDefault { .. } => Self::with_code(
+                StatusCode::CONFLICT,
+                err.to_string(),
+                "release_track_default",
+            ),
+            err @ ReleaseStoreError::TrackInUse { .. } => Self::with_code(
+                StatusCode::CONFLICT,
+                err.to_string(),
+                "release_track_in_use",
+            ),
             ReleaseStoreError::StaleTrackRevision { id, .. } => Self::new(
                 StatusCode::CONFLICT,
                 format!("release track revision is stale: {id}"),

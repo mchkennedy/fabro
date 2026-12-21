@@ -20,15 +20,22 @@ pub mod types {
     };
     pub use fabro_environment::Environment;
     pub use fabro_project::{
-        GithubProjectSettings, Project, ProjectDraft as CreateProjectRequest, ProjectNotifyEvent,
-        ProjectReplace as ReplaceProjectRequest, ProjectSettings, SlackProjectSettings,
-        TriggerOutcome as GithubTriggerOutcome,
+        GithubProjectSettings, PlanningProjectSettings, PlanningProviderKind, Project,
+        ProjectDraft as CreateProjectRequest, ProjectNotifyEvent,
+        ProjectReplace as ReplaceProjectRequest, ProjectSettings, ReleaseProjectSettings,
+        SlackProjectSettings, TriggerOutcome as GithubTriggerOutcome,
     };
     pub use fabro_release::{
-        Release, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList, ReleaseChangePullRequest,
-        ReleaseChangeRun, ReleaseDraft as CreateReleaseRequest, ReleasePublication,
-        ReleaseReplace as ReplaceReleaseRequest, ReleaseRun, ReleaseRunStage, ReleaseStatus,
-        ReleaseTrack, ReleaseTrackReplace as ReplaceReleaseTrackRequest, ReleaseVersionScheme,
+        PlannedItemChange as UpdatePlannedItemRequest, PlannedItemDetail as PlannedItem,
+        PlannedItemDraft as CreatePlannedItemRequest, PlannedItemPullRequest, PlannedItemRun,
+        PlannedItemRunLink, PlannedItemShipment, PlannedItemState, PlanningCapabilities,
+        PullRequestState, ReconciledItem, Release, ReleaseCarryOver, ReleaseChange,
+        ReleaseChangeAuthor, ReleaseChangeList, ReleaseChangePullRequest, ReleaseChangeRun,
+        ReleaseCutRefusal, ReleaseDraft as CreateReleaseRequest, ReleasePlan, ReleasePublication,
+        ReleaseReconciliation, ReleaseReplace as ReplaceReleaseRequest, ReleaseRun,
+        ReleaseRunStage, ReleaseSchedule, ReleaseStatus, ReleaseTrack,
+        ReleaseTrackDraft as CreateReleaseTrackRequest,
+        ReleaseTrackReplace as ReplaceReleaseTrackRequest, ReleaseVersionScheme, TrackCut,
         UnreleasedChanges, UntrackedTag,
     };
     /// Project setup reuses the scaffold crate's types under the schema

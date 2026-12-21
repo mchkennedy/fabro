@@ -2665,9 +2665,13 @@ dependencies = [
 name = "fabro-release"
 version = "0.449.0-nightly.0"
 dependencies = [
+ "async-trait",
  "chrono",
+ "croner",
+ "fabro-automation",
  "fabro-db",
  "fabro-project",
+ "fabro-release",
  "fabro-types",
  "hex",
  "serde",

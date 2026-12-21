@@ -7057,6 +7057,81 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createReleaseTrack
+      tags: [Releases]
+      summary: Create release track
+      description: |
+        Adds a track. A tag of the repository that already follows its convention
+        is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2`
+        out of the untracked tags. `is_default: true` makes it the default track
+        in place of the one that is.
+
+        A `branch` other than the project's default branch is refused with
+        `integration_branch_unavailable`.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReleaseTrackRequest"
+      responses:
+        "201":
+          description: Release track created
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseTrack"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The project has a track with this id (`release_track_exists`) or suffix (`release_suffix_taken`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The track failed validation
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/projects/{id}/release-tracks/{track}:
     get:
@@ -7093,7 +7168,10 @@ paths:
       summary: Replace release track
       description: |
         Replaces how a track names, versions and cuts its releases, when
-        `If-Match` matches its revision. The track's suffix cannot change. A
+        `If-Match` matches its revision. The track's suffix cannot change.
+        `cadence`, `cut`, `promotes_from` and `is_default` stay as they are
+        when they are left out. The default track changes by making another
+        one the default. A
         `branch` other than the project's default branch is refused with
         `integration_branch_unavailable`: releases are cut from the default
         branch for now.
@@ -7171,6 +7249,480 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteReleaseTrack
+      tags: [Releases]
+      summary: Delete release track
+      description: |
+        Deletes a track and Fabro's records of its releases when `If-Match`
+        matches its revision. Its tags and GitHub Releases are untouched and
+        become untracked. The items planned into its releases become unscheduled.
+
+        Refused with `409` for the default track (`release_track_default`), and
+        for one with a planned release or an active run, or that another track is
+        promoted from (`release_track_in_use`).
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseTrackId"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Release track deleted
+        "400":
+          description: Invalid revision header
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or track not found (`release_track_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Revision mismatch, or the track is in use
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "428":
+          description: If-Match header is required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/planned-items:
+    get:
+      operationId: listPlannedItems
+      tags: [Releases]
+      summary: List planned items
+      description: |
+        The work intended for the project's releases, by release and then by
+        position. `release` limits it to one release and `unscheduled=true` to the
+        items in none; giving both is a `400`.
+
+        Items come from the project's planning provider
+        (`settings.release.planning.provider`), and `capabilities` says what it
+        lets Fabro do. How far an item has got is worked out from its runs and
+        from GitHub on each request. When GitHub cannot be read,
+        `delivery_error` says so and a pull request's state may be `unknown`.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/PlannedItemRelease"
+        - $ref: "#/components/parameters/PlannedItemUnscheduled"
+      responses:
+        "200":
+          description: Planned items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlannedItemListResponse"
+        "400":
+          description: Both filters were given
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or release not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The planning provider could not be asked (`planning_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createPlannedItem
+      tags: [Releases]
+      summary: Create planned item
+      description: |
+        Adds an item, to a release or unscheduled. The `slug` is what
+        `/fabro deliver <slug>` takes; a run started with it as its `slug` input,
+        from anywhere, belongs to the item.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePlannedItemRequest"
+      responses:
+        "201":
+          description: Planned item created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlannedItem"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or release not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The slug is taken (`planned_item_slug_taken`), or the release is out or cancelled (`release_closed`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The planning provider does not support this (`planning_unsupported`), or a field is invalid
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The planning provider could not be asked (`planning_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/planned-items/{key}:
+    get:
+      operationId: retrievePlannedItem
+      tags: [Releases]
+      summary: Retrieve planned item
+      description: |
+        One item with its runs and how far it has got.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/PlannedItemKey"
+      responses:
+        "200":
+          description: Planned item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlannedItem"
+        "404":
+          description: Project or planned item not found (`planned_item_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The planning provider could not be asked (`planning_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      operationId: updatePlannedItem
+      tags: [Releases]
+      summary: Update planned item
+      description: |
+        Changes the fields that are given; a null one is cleared. `release_id`
+        moves the item to another release, or out of any when it is null. It goes
+        to the end there unless `position` is given.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/PlannedItemKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePlannedItemRequest"
+      responses:
+        "200":
+          description: Planned item updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlannedItem"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project, planned item or release not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The slug is taken (`planned_item_slug_taken`), or the release is out or cancelled (`release_closed`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The planning provider does not support this (`planning_unsupported`), or a field is invalid
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The planning provider could not be asked (`planning_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deletePlannedItem
+      tags: [Releases]
+      summary: Delete planned item
+      description: |
+        Deletes the item. Its runs are untouched.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/PlannedItemKey"
+      responses:
+        "204":
+          description: Planned item deleted
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or planned item not found (`planned_item_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The planning provider does not support this (`planning_unsupported`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The planning provider could not be asked (`planning_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/planned-items/{key}/runs:
+    post:
+      operationId: attachPlannedItemRun
+      tags: [Releases]
+      summary: Attach a run to a planned item
+      description: |
+        Makes a run of the project's repository one of the item's, for one that
+        was started without the item or its slug.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/PlannedItemKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttachPlannedItemRunRequest"
+      responses:
+        "200":
+          description: The planned item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlannedItem"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project, planned item or run not found (`run_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The run is of another repository (`run_of_another_repository`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The planning provider could not be asked (`planning_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/planned-items/{key}/runs/{run_id}:
+    delete:
+      operationId: detachPlannedItemRun
+      tags: [Releases]
+      summary: Detach a run from a planned item
+      description: |
+        Takes a run off the item, however it came to belong to it. A run that has
+        the item's slug stays off until it is attached again.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/PlannedItemKey"
+        - $ref: "#/components/parameters/PlannedItemRunId"
+      responses:
+        "200":
+          description: The planned item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlannedItem"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or planned item not found (`planned_item_not_found`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The planning provider could not be asked (`planning_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/projects/{id}/unreleased:
     get:
@@ -7240,7 +7792,7 @@ paths:
         `recorded: false`. Tags that fit no track are in `untracked_tags`, on
         every page and whatever the filter.
 
-        `changes` is always null here; `change_count` is set when the release's
+        `changes` and `plan` are always null here; `change_count` is set when the release's
         changes were worked out before. Retrieve one release for its changes.
       parameters:
         - $ref: "#/components/parameters/ProjectId"
@@ -7379,9 +7931,12 @@ paths:
       tags: [Releases]
       summary: Retrieve release
       description: |
-        One release with its changes. `changes` is null for a release that is
-        only planned (it would contain the unreleased changes) and when GitHub
-        could not compare the two commits.
+        One release with its changes and its `plan`: the items planned into
+        it, and, once it was cut, those items beside what it contains.
+        `changes` is null for a release that is only planned (it would contain
+        the unreleased changes) and when GitHub could not compare the two
+        commits. A planning provider that cannot be asked is said in
+        `plan.unavailable`, and the release is served without its items.
       parameters:
         - $ref: "#/components/parameters/ProjectId"
         - $ref: "#/components/parameters/ReleaseRef"
@@ -7599,6 +8154,12 @@ paths:
         and then publishes the tag. Follow `run` in the response, or this
         release's status.
 
+        The items planned into the release are sent to the workflow. When the
+        planning provider cannot be asked the release is cut without them.
+
+        A release with a `target_date` on a track whose `cut` is `automatic`
+        is cut by the server when it is due (`schedule`).
+
         A release whose run failed or was cancelled can be cut again. It is then
         pinned to the branch's head at that moment and gets a new run.
 
@@ -7684,6 +8245,144 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: GitHub is not configured on this server (`host_not_configured`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/releases/{release}/carry-over/{key}:
+    put:
+      operationId: setReleaseCarryOver
+      tags: [Releases]
+      summary: Choose where a missing item goes
+      description: |
+        Chooses where an item planned into this release goes when the release is
+        published without it: another release that is not out, or null for
+        unscheduled. Without a choice it goes to the next planned release of the
+        track, or becomes unscheduled when there is none. The choice counts only
+        if the item is still missing then.
+
+        Refused with `409` once the release is published (`release_published`) and
+        when the other release is out or cancelled (`release_closed`), and with
+        `422` when the planning provider cannot move an item
+        (`planning_unsupported`).
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+        - $ref: "#/components/parameters/PlannedItemKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetReleaseCarryOverRequest"
+      responses:
+        "200":
+          description: The release
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project, release or planned item not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: A release refuses the choice
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The item cannot be moved there
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The planning provider could not be asked (`planning_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: clearReleaseCarryOver
+      tags: [Releases]
+      summary: Take back where a missing item goes
+      description: |
+        Lets the item go to the next planned release again.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/ReleaseRef"
+        - $ref: "#/components/parameters/PlannedItemKey"
+      responses:
+        "200":
+          description: The release
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "403":
+          description: The caller may not do this (`release_action_forbidden`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or release not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The release is published (`release_published`)
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -8292,6 +8991,39 @@ components:
       schema:
         type: string
       example: v1.4.0
+
+    PlannedItemKey:
+      name: key
+      in: path
+      required: true
+      description: A planned item's key, unique within the project's planning provider.
+      schema:
+        type: string
+
+    PlannedItemRunId:
+      name: run_id
+      in: path
+      required: true
+      description: The id of a run.
+      schema:
+        type: string
+
+    PlannedItemRelease:
+      name: release
+      in: query
+      required: false
+      description: A release id or tag. Limits the items to the ones planned into it.
+      schema:
+        type: string
+
+    PlannedItemUnscheduled:
+      name: unscheduled
+      in: query
+      required: false
+      description: Limits the items to the ones in no release.
+      schema:
+        type: boolean
+        default: false
 
     ReleaseTrackFilter:
       name: track
@@ -9501,6 +10233,28 @@ components:
           $ref: "#/components/schemas/GithubProjectSettings"
         slack:
           $ref: "#/components/schemas/SlackProjectSettings"
+        release:
+          $ref: "#/components/schemas/ReleaseProjectSettings"
+
+    ReleaseProjectSettings:
+      description: How the project's releases work, beyond its tracks.
+      type: object
+      additionalProperties: false
+      properties:
+        planning:
+          $ref: "#/components/schemas/PlanningProjectSettings"
+
+    PlanningProjectSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        provider:
+          $ref: "#/components/schemas/PlanningProviderKind"
+
+    PlanningProviderKind:
+      description: Where planned items come from. `fabro` keeps them in Fabro.
+      type: string
+      enum: [fabro]
 
     GithubProjectSettings:
       type: object
@@ -9709,6 +10463,25 @@ components:
           description: The branch the run works on. Defaults to the project's default branch.
         trigger:
           $ref: "#/components/schemas/ProjectRunTrigger"
+        planned_item:
+          description: |
+            The planned item the run is for. The run is linked to it. When the
+            workflow has them as inputs and `inputs` does not set them, `slug`
+            is set to the item's slug and `request` to its title and link.
+          $ref: "#/components/schemas/PlannedItemRef"
+
+    PlannedItemRef:
+      description: A planned item, named by where it comes from and its key there.
+      type: object
+      additionalProperties: false
+      required: [provider, key]
+      properties:
+        provider:
+          type: string
+          example: fabro
+        key:
+          type: string
+          example: 01kd0xw7v4q3z8m2n5p6r7s8t9
 
     ProjectRunTrigger:
       description: |
@@ -9730,6 +10503,13 @@ components:
       type: string
       enum: [semver, calver]
 
+    TrackCut:
+      description: |
+        Who cuts a planned release on its target date. `automatic`: the
+        server. `ask`: a person, and the server says that it is due.
+      type: string
+      enum: [automatic, ask]
+
     ReleaseTrack:
       description: |
         A line of releases for a project with its own tags and versions. The
@@ -9737,7 +10517,7 @@ components:
         `{tag_prefix}{version}-{suffix}.{n}` when it has a suffix.
       type: object
       additionalProperties: false
-      required: [id, revision, project_id, name, is_default, tag_prefix, suffix, version_scheme, branch, workflow, created_at, updated_at]
+      required: [id, revision, project_id, name, is_default, tag_prefix, suffix, version_scheme, branch, workflow, cadence, cut, promotes_from, created_at, updated_at]
       properties:
         id:
           type: string
@@ -9773,6 +10553,21 @@ components:
           type: string
           description: The slug of the workflow that cuts a release.
           example: release
+        cadence:
+          type: ["string", "null"]
+          description: |
+            A cron expression of five fields, in UTC. When a release of the
+            track is published and none is planned after it, the next one is
+            planned for the date this gives. Null for none.
+          example: "0 9 * * 4"
+        cut:
+          $ref: "#/components/schemas/TrackCut"
+        promotes_from:
+          type: ["string", "null"]
+          description: |
+            The track whose releases are tried before this one's. It is for
+            people to read: nothing enforces the order.
+          example: beta
         created_at:
           type: string
           format: date-time
@@ -9800,6 +10595,65 @@ components:
           description: Null, or the project's default branch.
         workflow:
           type: string
+        cadence:
+          type: ["string", "null"]
+          description: A cron expression of five fields, in UTC, or null for none. Unchanged when left out.
+        cut:
+          description: Unchanged when left out.
+          $ref: "#/components/schemas/TrackCut"
+        promotes_from:
+          type: ["string", "null"]
+          description: Another track of the project, or null. Unchanged when left out.
+        is_default:
+          type: boolean
+          description: True makes the track the default one. False is refused for the default track.
+
+    CreateReleaseTrackRequest:
+      description: Request body for creating a release track.
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        id:
+          type: ["string", "null"]
+          description: Defaults to the suffix. Required without one.
+          example: beta
+        name:
+          type: string
+          example: Beta
+        suffix:
+          type: ["string", "null"]
+          description: |
+            The prerelease identifier of the track's tags, 1 to 20 lowercase
+            letters. One track of a project may have none. It cannot change.
+          example: beta
+        tag_prefix:
+          type: string
+          default: v
+        version_scheme:
+          $ref: "#/components/schemas/ReleaseVersionScheme"
+        branch:
+          type: ["string", "null"]
+          description: Null, or the project's default branch.
+        workflow:
+          type: string
+          default: release
+        cadence:
+          type: ["string", "null"]
+          description: |
+            A cron expression of five fields, in UTC. When a release of the
+            track is published and none is planned after it, the next one is
+            planned for the date this gives. Null for none.
+          example: "0 9 * * 4"
+        cut:
+          $ref: "#/components/schemas/TrackCut"
+        promotes_from:
+          type: ["string", "null"]
+          description: Another track of the project.
+        is_default:
+          type: boolean
+          default: false
+          description: Whether it takes over as the default track.
 
     ReleaseTrackListResponse:
       description: List envelope for release tracks.
@@ -9835,7 +10689,7 @@ components:
         is, and what is on GitHub.
       type: object
       additionalProperties: false
-      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, base_tag, head_sha, publication, change_count, changes, cancelled_at, created_by, created_at, updated_at]
+      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, base_tag, head_sha, publication, change_count, changes, schedule, plan, cancelled_at, created_by, created_at, updated_at]
       properties:
         id:
           type: string
@@ -9906,6 +10760,20 @@ components:
           oneOf:
             - $ref: "#/components/schemas/ReleaseChangeList"
             - type: "null"
+        schedule:
+          description: |
+            When the release is due and what the server does then. Null
+            without a target date, and once the release was cut or cancelled.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseSchedule"
+            - type: "null"
+        plan:
+          description: |
+            The items planned into the release. Set only when one release is
+            retrieved, and null for one made outside Fabro.
+          oneOf:
+            - $ref: "#/components/schemas/ReleasePlan"
+            - type: "null"
         cancelled_at:
           type: ["string", "null"]
           format: date-time
@@ -9919,6 +10787,396 @@ components:
         updated_at:
           type: ["string", "null"]
           format: date-time
+
+    ReleaseSchedule:
+      description: |
+        When a planned release is due. A target date is a day in UTC. The
+        release is due when the day starts, or at the time the track's cadence
+        names on a day the cadence falls on. A date that has passed is due.
+      type: object
+      additionalProperties: false
+      required: [due_at, due, automatic, refusal]
+      properties:
+        due_at:
+          type: string
+          format: date-time
+        due:
+          type: boolean
+        automatic:
+          type: boolean
+          description: |
+            Whether the server cuts the release when it is due, within a
+            minute. Otherwise it is listed among what needs attention
+            (`release_due`) until a person cuts it.
+        refusal:
+          description: |
+            Why the server could not cut the release, the last time it tried.
+            It is listed among what needs attention too, and tried again at
+            `retry_at`. A cut, a new version and a new date clear it.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseCutRefusal"
+            - type: "null"
+
+    ReleaseCutRefusal:
+      type: object
+      additionalProperties: false
+      required: [code, detail, at, retry_at]
+      properties:
+        code:
+          type: string
+          description: The error code a cut by a person would have answered.
+          example: workflow_not_found
+        detail:
+          type: string
+        at:
+          type: string
+          format: date-time
+        retry_at:
+          type: string
+          format: date-time
+
+    ReleasePlan:
+      description: The items planned into a release, and what became of them.
+      type: object
+      additionalProperties: false
+      required: [provider, capabilities, unavailable, items, reconciliation]
+      properties:
+        provider:
+          type: string
+          example: fabro
+        capabilities:
+          $ref: "#/components/schemas/PlanningCapabilities"
+        unavailable:
+          type: ["string", "null"]
+          description: |
+            Why the items are not known: the planning provider could not be
+            asked. `items` is then empty and `reconciliation` null.
+        items:
+          type: array
+          description: |
+            The items that are in the release now, by position. For a release
+            on a track with a suffix, also the ones of the release it is a
+            prerelease of (`release_id` tells them apart).
+          items:
+            $ref: "#/components/schemas/PlannedItem"
+        reconciliation:
+          description: Set once the release was cut and its changes are known.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseReconciliation"
+            - type: "null"
+
+    ReleaseReconciliation:
+      description: |
+        What was planned beside what the release contains. A commit belongs to
+        an item when it came in with a pull request of one of the item's runs.
+      type: object
+      additionalProperties: false
+      required: [included, missing, unplanned]
+      properties:
+        included:
+          type: array
+          description: The items that are in the release, or in an earlier one of its track.
+          items:
+            $ref: "#/components/schemas/ReconciledItem"
+        missing:
+          type: array
+          description: |
+            The items that are not in the release, or not all of it: a pull
+            request is not merged, or was merged after the release's commit.
+          items:
+            $ref: "#/components/schemas/ReconciledItem"
+        unplanned:
+          type: array
+          description: The commits of `changes` that belong to no planned item, newest first.
+          items:
+            type: string
+
+    ReconciledItem:
+      type: object
+      additionalProperties: false
+      required: [item, commits, earlier_release, carry_over]
+      properties:
+        item:
+          $ref: "#/components/schemas/PlannedItem"
+        commits:
+          type: array
+          description: The commits of `changes` that belong to the item, newest first.
+          items:
+            type: string
+        earlier_release:
+          type: ["string", "null"]
+          description: The tag of the earlier release that has all of an included item, when this one adds nothing to it.
+          example: v1.4.0-beta.1
+        carry_over:
+          description: |
+            Where a missing item goes when the release is published, or went.
+            Null for an included item, for one planned into another release,
+            and when the planning provider cannot move items.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseCarryOver"
+            - type: "null"
+
+    ReleaseCarryOver:
+      type: object
+      additionalProperties: false
+      required: [release_id, version, chosen, moved_at]
+      properties:
+        release_id:
+          type: ["string", "null"]
+          description: |
+            The release the item goes to. Null when it is taken out of any
+            release, and when the track's cadence will plan the next release
+            first; `version` is then the version that release will have.
+        version:
+          type: ["string", "null"]
+          description: That release's version. Null for unscheduled.
+          example: 1.5.0
+        chosen:
+          type: boolean
+          description: True when a person chose it, false for the next planned release.
+        moved_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When the item was moved. Null until the release is published.
+
+    PlanningCapabilities:
+      description: What the project's planning provider lets Fabro do.
+      type: object
+      additionalProperties: false
+      required: [create, edit, assign, reorder, delete]
+      properties:
+        create:
+          type: boolean
+        edit:
+          type: boolean
+          description: Change a title, a slug or a linked issue.
+        assign:
+          type: boolean
+          description: Put an item in a release, or take it out.
+        reorder:
+          type: boolean
+        delete:
+          type: boolean
+
+    PlannedItemState:
+      description: |
+        How far a planned item has got, worked out from its runs and their
+        pull requests on each request and never stored. Runs of the `brief`,
+        `explore`, `spec` and `architecture` workflows only shape the work:
+        their pull requests do not count.
+
+        - `planned`: it has no run.
+        - `shaping`: it has only runs that shape it.
+        - `building`: another run is active, or ended without a pull request
+          that is open or merged.
+        - `in_review`: a pull request of its runs is open.
+        - `merged`: its pull requests are merged.
+        - `released`: its pull requests are in published releases of its
+          track: the one of the release it is in, else the default one.
+      type: string
+      enum: [planned, shaping, building, in_review, merged, released]
+
+    PlannedItemRunLink:
+      description: |
+        Why a run belongs to an item: it was `started` from it, `attached` by
+        a person, or `matched` because its `slug` input is the item's slug.
+      type: string
+      enum: [started, attached, matched]
+
+    PullRequestState:
+      description: |
+        `merged` is on the branch releases are cut from, or in a release.
+        `closed` is neither open nor merged there. `unknown` is that GitHub
+        could not be asked.
+      type: string
+      enum: [open, merged, closed, unknown]
+
+    PlannedItemPullRequest:
+      type: object
+      additionalProperties: false
+      required: [number, url, state]
+      properties:
+        number:
+          type: integer
+          format: uint64
+          minimum: 1
+          example: 142
+        url:
+          type: string
+          example: https://github.com/acme/web-app/pull/142
+        state:
+          $ref: "#/components/schemas/PullRequestState"
+
+    PlannedItemRun:
+      description: A run of a planned item. A run that was retried is its retry.
+      type: object
+      additionalProperties: false
+      required: [id, title, workflow, status, link, pull_request, created_at]
+      properties:
+        id:
+          type: string
+          example: 01JNQVR7M0EJ5GKAT2SC4ERS1Z
+        title:
+          type: string
+        workflow:
+          type: ["string", "null"]
+          description: The workflow's slug.
+          example: deliver
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        link:
+          $ref: "#/components/schemas/PlannedItemRunLink"
+        pull_request:
+          oneOf:
+            - $ref: "#/components/schemas/PlannedItemPullRequest"
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+
+    PlannedItemShipment:
+      description: The first published release of a track that has all of an item.
+      type: object
+      additionalProperties: false
+      required: [track_id, version, tag]
+      properties:
+        track_id:
+          type: string
+          example: beta
+        version:
+          type: string
+          example: 1.4.0-beta.2
+        tag:
+          type: string
+          example: v1.4.0-beta.2
+
+    PlannedItem:
+      description: A piece of work intended for a release, with what Fabro knows of it.
+      type: object
+      additionalProperties: false
+      required: [provider, key, title, slug, url, release_id, position, state, runs, shipped_in]
+      properties:
+        provider:
+          type: string
+          description: The planning provider the item comes from.
+          example: fabro
+        key:
+          type: string
+          description: The item's key, unique within its provider. It means nothing to Fabro.
+          example: 01kd0xw7v4q3z8m2n5p6r7s8t9
+        title:
+          type: string
+          example: Saved carts
+        slug:
+          type: ["string", "null"]
+          example: saved-carts
+        url:
+          type: ["string", "null"]
+          description: Where the item is discussed, such as its GitHub issue.
+          example: https://github.com/acme/web-app/issues/341
+        release_id:
+          type: ["string", "null"]
+          description: The release the item is in. Null when it is unscheduled.
+        position:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: Its place among the items of its release, from 0.
+        state:
+          $ref: "#/components/schemas/PlannedItemState"
+        runs:
+          type: array
+          description: The item's runs, newest first.
+          items:
+            $ref: "#/components/schemas/PlannedItemRun"
+        shipped_in:
+          type: array
+          description: Where the item is out, at most once for each track.
+          items:
+            $ref: "#/components/schemas/PlannedItemShipment"
+
+    PlannedItemListResponse:
+      type: object
+      additionalProperties: false
+      required: [provider, capabilities, data, delivery_error]
+      properties:
+        provider:
+          type: string
+          example: fabro
+        capabilities:
+          $ref: "#/components/schemas/PlanningCapabilities"
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlannedItem"
+        delivery_error:
+          type: ["string", "null"]
+          description: Why GitHub could not be read. States that depend on it may be behind.
+
+    CreatePlannedItemRequest:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          type: string
+          description: One line of 1 to 200 characters.
+          example: Saved carts
+        slug:
+          type: ["string", "null"]
+          description: Lowercase letters, digits and dashes, at most 100, unique in the project.
+          example: saved-carts
+        issue_number:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 1
+          description: The issue of the project's repository the item is about.
+          example: 341
+        release_id:
+          type: ["string", "null"]
+          description: The release to plan it into. Unscheduled without one.
+        position:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 0
+          description: Defaults to the end.
+
+    UpdatePlannedItemRequest:
+      description: The fields to change. One that is left out stays as it is.
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+        slug:
+          type: ["string", "null"]
+        issue_number:
+          type: ["integer", "null"]
+          format: uint32
+          minimum: 1
+        release_id:
+          type: ["string", "null"]
+        position:
+          type: integer
+          format: uint32
+          minimum: 0
+
+    AttachPlannedItemRunRequest:
+      type: object
+      additionalProperties: false
+      required: [run_id]
+      properties:
+        run_id:
+          type: string
+
+    SetReleaseCarryOverRequest:
+      type: object
+      additionalProperties: false
+      required: [release_id]
+      properties:
+        release_id:
+          type: ["string", "null"]
+          description: The release the item goes to. Null for unscheduled.
 
     ReleaseRun:
       description: The run that cuts a release.
@@ -10208,19 +11466,24 @@ components:
           additionalProperties: true
 
     AttentionKind:
-      description: Why a run needs a response.
+      description: |
+        Why something needs a response. `release_due` is a release whose
+        target date has come and that a person has to cut: its track asks, or
+        the server could not cut it.
       type: string
       enum:
         - question
         - approval
         - failed
+        - release_due
 
     AttentionItem:
-      description: A run waiting on a person.
+      description: A run or a release waiting on a person.
       type: object
       additionalProperties: false
       required:
         - run_id
+        - release_id
         - project_id
         - kind
         - title
@@ -10229,7 +11492,11 @@ components:
         - at
       properties:
         run_id:
-          type: string
+          type: ["string", "null"]
+          description: Null for `release_due`.
+        release_id:
+          type: ["string", "null"]
+          description: The release's id for `release_due`. Null otherwise.
         project_id:
           type: string
         kind:
@@ -10241,11 +11508,11 @@ components:
           description: The workflow's slug, or its name when it has no slug.
         summary:
           type: string
-          description: One line, the question text or the failure reason.
+          description: One line, the question text, the failure reason, or why the release was not cut.
         at:
           type: string
           format: date-time
-          description: When the run started waiting, or when it failed.
+          description: When the run started waiting or failed, or when the release was due.
 
     AttentionListResponse:
       description: Runs waiting on a person.

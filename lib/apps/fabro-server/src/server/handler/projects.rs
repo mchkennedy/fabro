@@ -20,13 +20,14 @@ use fabro_util::error as error_util;
 use serde::Serialize;
 use tokio::task;
 
+use super::super::releases::schedule;
 use super::super::{
     ApiError, AppState, IntoResponse, Json, Path, RequiredUser, Response, Router, State,
     StatusCode, get, project_integrations,
 };
 use super::automations::resolve_git_environment;
 use super::project_setup::github_host;
-use super::{json_with_etag_response, lifecycle, parse_required_if_match, runs};
+use super::{json_with_etag_response, lifecycle, parse_required_if_match, planned_items, runs};
 use crate::automation_materializer::{AutomationRunMaterializeInput, RunMaterializeError};
 use crate::principal_middleware::RequiredRunManagementActor;
 use crate::{project_attention, project_catalog};
@@ -161,9 +162,10 @@ pub(in crate::server) async fn attention(
                 "runs could not be listed",
             )
         })?;
-    Ok(project_attention::attention_items(
-        &page.data, projects, identity, now,
-    ))
+    let mut items = project_attention::attention_items(&page.data, projects, identity, now);
+    items.extend(schedule::due_releases(state, projects, identity, now).await?);
+    items.sort_by_key(|item| std::cmp::Reverse(item.at));
+    Ok(items)
 }
 
 async fn list_projects(
@@ -349,7 +351,7 @@ async fn create_project_run(
         ProjectRunTrigger::Api => "api",
         ProjectRunTrigger::Mcp => "mcp",
     });
-    let launch = ProjectLaunch {
+    let mut launch = ProjectLaunch {
         workflow: request.workflow,
         inputs: request.inputs,
         goal: request.goal,
@@ -358,9 +360,36 @@ async fn create_project_run(
         sha: None,
         trigger,
     };
-    Ok(launch_project_run(state, &project, launch, actor, headers)
-        .await
-        .1)
+    let Some(reference) = request.planned_item else {
+        return Ok(launch_project_run(state, &project, launch, actor, headers)
+            .await
+            .1);
+    };
+    let item =
+        planned_items::prepare_launch(&state, &project, &actor, reference, &mut launch).await?;
+    // On its own task: a client that goes away must not leave a run that was
+    // started and not linked.
+    let starting = tokio::spawn(async move {
+        let (run_id, response) = Box::pin(launch_project_run(
+            Arc::clone(&state),
+            &project,
+            launch,
+            actor,
+            headers,
+        ))
+        .await;
+        if let Some(run_id) = run_id {
+            item.started(&state, &project, run_id).await;
+        }
+        response
+    });
+    starting.await.map_err(|err| {
+        tracing::error!(error = %err, "Starting a run for a planned item panicked");
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the run could not be started",
+        )
+    })
 }
 
 /// What to start on a project, from any entry point.

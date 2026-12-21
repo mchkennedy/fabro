@@ -3,23 +3,28 @@
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
+use axum::routing::put;
 use axum_extra::extract::Query as ExtraQuery;
 use chrono::Utc;
 use fabro_api::types::{
     CutReleaseRequest, PaginatedReleaseList, PaginationMeta, ProjectRunTrigger,
-    ReleaseTrackListResponse, UntrackedTags,
+    ReleaseTrackListResponse, SetReleaseCarryOverRequest, UntrackedTags,
 };
+use fabro_project::Project;
 use fabro_release::{
-    NewRelease, Release, ReleaseAction, ReleaseDraft, ReleaseReplace, ReleaseRevision,
-    ReleaseTrack, ReleaseTrackReplace, permits,
+    NewRelease, PlannedItemKey, PlanningError, PlanningOperation, Release, ReleaseAction,
+    ReleaseDraft, ReleaseId, ReleaseReplace, ReleaseRevision, ReleaseTrack, ReleaseTrackDraft,
+    ReleaseTrackReplace, StoredCarryOver, permits,
 };
 use fabro_types::{Principal, UserPrincipal};
 
+use super::super::releases::planning::Planning;
 use super::super::releases::{self, Board, CutRequest};
 use super::super::{
     ApiError, AppState, IntoResponse, Json, Path, RequiredUser, Response, Router, State,
     StatusCode, clamp_page_limit, clamp_page_offset, default_page_limit, get, post,
 };
+use super::planned_items::require_open_release;
 use super::projects::load_project;
 use super::{json_with_etag_response, parse_required_if_match};
 
@@ -29,10 +34,15 @@ const MAX_UNTRACKED_TAGS: usize = 100;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/projects/{id}/release-tracks", get(list_release_tracks))
+        .route(
+            "/projects/{id}/release-tracks",
+            get(list_release_tracks).post(create_release_track),
+        )
         .route(
             "/projects/{id}/release-tracks/{track}",
-            get(get_release_track).put(replace_release_track),
+            get(get_release_track)
+                .put(replace_release_track)
+                .delete(delete_release_track),
         )
         .route("/projects/{id}/unreleased", get(get_unreleased_changes))
         .route(
@@ -44,12 +54,23 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             get(get_release).put(replace_release).delete(delete_release),
         )
         .route("/projects/{id}/releases/{release}/cut", post(cut_release))
+        .route(
+            "/projects/{id}/releases/{release}/carry-over/{key}",
+            put(set_carry_over).delete(clear_carry_over),
+        )
 }
 
 /// Refuse unless `user` may do `action`. Every handler that changes a
 /// release or a track asks here; reading needs no more than being signed in.
-fn authorize(user: &UserPrincipal, action: ReleaseAction) -> Result<(), ApiError> {
-    if permits(&Principal::User(user.clone()), action) {
+pub(super) fn authorize(user: &UserPrincipal, action: ReleaseAction) -> Result<(), ApiError> {
+    authorize_principal(&Principal::User(user.clone()), action)
+}
+
+pub(super) fn authorize_principal(
+    principal: &Principal,
+    action: ReleaseAction,
+) -> Result<(), ApiError> {
+    if permits(principal, action) {
         return Ok(());
     }
     Err(ApiError::with_code(
@@ -103,7 +124,7 @@ async fn get_release_track(
         .tracks(&project.id, Utc::now())
         .await?;
     let track = releases::find_track(&tracks, Some(&track))?.clone();
-    Ok(track_response(track))
+    Ok(track_response(StatusCode::OK, track))
 }
 
 async fn replace_release_track(
@@ -122,30 +143,178 @@ async fn replace_release_track(
     let current = releases::find_track(&tracks, Some(&track))?;
     let expected: ReleaseRevision =
         parse_required_if_match(&headers, "release track", &current.id)?;
-    replacement.branch = replacement
-        .branch
-        .map(|branch| branch.trim().to_string())
-        .filter(|branch| !branch.is_empty() && *branch != project.default_branch);
-    if let Some(branch) = &replacement.branch {
-        authorize(&user, ReleaseAction::IntegrationBranches)?;
-        // The action is allowed to everyone while users have no feature
-        // flags, and a track on another branch needs more than this field:
-        // its changes would have to reach the default branch too.
-        return Err(ApiError::with_code(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                "releases are cut from the default branch {}; a track cannot use {branch} yet",
-                project.default_branch
-            ),
-            "integration_branch_unavailable",
-        ));
-    }
+    replacement.branch = track_branch(&user, &project, replacement.branch)?;
     let track = state
         .release_store()
         .replace_track(&project.id, &current.id, &expected, replacement, Utc::now())
         .await?;
     tracing::info!(project = %project.id, track = %track.id, "Release track changed");
-    Ok(track_response(track))
+    state.notify_automation_scheduler();
+    Ok(track_response(StatusCode::OK, track))
+}
+
+/// A track's branch as it is stored: `None` for the default one, which is
+/// the only one there can be.
+fn track_branch(
+    user: &UserPrincipal,
+    project: &Project,
+    branch: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let other = branch
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty() && *branch != project.default_branch);
+    let Some(branch) = other else {
+        return Ok(None);
+    };
+    authorize(user, ReleaseAction::IntegrationBranches)?;
+    // The action is allowed to everyone while users have no feature flags,
+    // and a track on another branch needs more than this field: its changes
+    // would have to reach the default branch too.
+    Err(ApiError::with_code(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!(
+            "releases are cut from the default branch {}; a track cannot use {branch} yet",
+            project.default_branch
+        ),
+        "integration_branch_unavailable",
+    ))
+}
+
+async fn create_release_track(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(mut draft): Json<ReleaseTrackDraft>,
+) -> Result<Response, ApiError> {
+    authorize(&user, ReleaseAction::Manage)?;
+    let project = load_project(&state, id).await?;
+    draft.branch = track_branch(&user, &project, draft.branch)?;
+    let store = state.release_store();
+    // The project may have no track yet, and this must not be its only one.
+    store.tracks(&project.id, Utc::now()).await?;
+    let track = store.create_track(&project.id, draft, Utc::now()).await?;
+    tracing::info!(project = %project.id, track = %track.id, "Release track created");
+    Ok(track_response(StatusCode::CREATED, track))
+}
+
+async fn delete_release_track(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((id, track)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    authorize(&user, ReleaseAction::Manage)?;
+    let project = load_project(&state, id).await?;
+    let store = state.release_store();
+    let tracks = store.tracks(&project.id, Utc::now()).await?;
+    let track = releases::find_track(&tracks, Some(&track))?;
+    let expected: ReleaseRevision = parse_required_if_match(&headers, "release track", &track.id)?;
+    let records = store
+        .list(&project.id)
+        .await?
+        .into_iter()
+        .filter(|record| record.track_id == track.id)
+        .collect::<Vec<_>>();
+    // The store refuses a track with a planned release; whether a run is
+    // active is not its to know.
+    releases::require_track_idle(&state, &track.id, &records).await?;
+    store
+        .delete_track(&project.id, &track.id, &expected)
+        .await?;
+    tracing::info!(project = %project.id, track = %track.id, "Release track deleted");
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn set_carry_over(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path((id, reference, key)): Path<(String, String, String)>,
+    Json(request): Json<SetReleaseCarryOverRequest>,
+) -> Result<Response, ApiError> {
+    authorize(&user, ReleaseAction::Plan)?;
+    let project = load_project(&state, id).await?;
+    let id = record_id(&state, &project, &reference).await?;
+    let to = request
+        .release_id
+        .map(|to| {
+            to.parse::<ReleaseId>()
+                .map_err(|_| releases::release_not_found(&to))
+        })
+        .transpose()?;
+    let planning = Planning::of(&state, &project);
+    if !planning.capabilities().assign {
+        return Err(PlanningError::Unsupported {
+            operation: PlanningOperation::Assign,
+        }
+        .into());
+    }
+    let key: PlannedItemKey = key.parse()?;
+    let _held = releases::hold(&state, &id).await;
+    require_unpublished(&state, &project, &id, &reference).await?;
+    let item = planning.get(&key).await?;
+    if item.release.as_ref() != Some(&id) {
+        return Err(ApiError::with_code(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the item is not planned into this release",
+            "planned_item_not_in_release",
+        ));
+    }
+    if to.as_ref() == Some(&id) {
+        return Err(ApiError::with_code(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "an item cannot be carried over to the release it is missing from",
+            "invalid_carry_over",
+        ));
+    }
+    require_open_release(&state, &project, to.as_ref()).await?;
+    let choice = StoredCarryOver {
+        key,
+        to,
+        chosen: true,
+        moved_at: None,
+    };
+    state
+        .release_store()
+        .put_carry_over(&id, planning.id, &choice)
+        .await?;
+    let release = load_release(&state, &project, id.as_str()).await?;
+    Ok(release_response(StatusCode::OK, release))
+}
+
+async fn clear_carry_over(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path((id, reference, key)): Path<(String, String, String)>,
+) -> Result<Response, ApiError> {
+    authorize(&user, ReleaseAction::Plan)?;
+    let project = load_project(&state, id).await?;
+    let id = record_id(&state, &project, &reference).await?;
+    let key: PlannedItemKey = key.parse()?;
+    let _held = releases::hold(&state, &id).await;
+    require_unpublished(&state, &project, &id, &reference).await?;
+    state
+        .release_store()
+        .clear_carry_over(&id, Planning::of(&state, &project).id, &key)
+        .await?;
+    let release = load_release(&state, &project, id.as_str()).await?;
+    Ok(release_response(StatusCode::OK, release))
+}
+
+/// Refuse once the release is out: what it does not have was moved then.
+async fn require_unpublished(
+    state: &AppState,
+    project: &Project,
+    id: &ReleaseId,
+    reference: &str,
+) -> Result<(), ApiError> {
+    let board = Board::load(state, project, false).await?;
+    let record = board
+        .record(id.as_str())
+        .ok_or_else(|| releases::release_not_found(reference))?;
+    if record.settled_at.is_none() && !board.is_published(record)? {
+        return Ok(());
+    }
+    Err(releases::release_published(record))
 }
 
 async fn get_unreleased_changes(
@@ -229,6 +398,7 @@ async fn create_release(
         )
         .await?;
     tracing::info!(project = %project.id, release = %record.id, %tag, "Release planned");
+    state.notify_automation_scheduler();
     let release = load_release(&state, &project, record.id.as_str()).await?;
     Ok(release_response(StatusCode::CREATED, release))
 }
@@ -281,6 +451,7 @@ async fn replace_release(
         .release_store()
         .replace(&project.id, &id, &expected, replacement, Utc::now())
         .await?;
+    state.notify_automation_scheduler();
     let release = load_release(&state, &project, id.as_str()).await?;
     Ok(release_response(StatusCode::OK, release))
 }
@@ -343,7 +514,7 @@ async fn cut_release(
                 &project,
                 &id,
                 request,
-                user,
+                Principal::User(user),
                 headers,
             ))
             .await
@@ -365,11 +536,11 @@ async fn cut_release(
 /// The id of the recorded release that `reference` names. An id is read from
 /// the store alone; a tag needs the tracks too. A release without a record is
 /// not found: there is nothing of it to change.
-async fn record_id(
+pub(super) async fn record_id(
     state: &AppState,
-    project: &fabro_project::Project,
+    project: &Project,
     reference: &str,
-) -> Result<fabro_release::ReleaseId, ApiError> {
+) -> Result<ReleaseId, ApiError> {
     if let Ok(id) = reference.parse() {
         return Ok(id);
     }
@@ -391,7 +562,7 @@ async fn record_id(
 
 async fn load_release(
     state: &AppState,
-    project: &fabro_project::Project,
+    project: &Project,
     reference: &str,
 ) -> Result<Release, ApiError> {
     Board::load(state, project, false)
@@ -400,9 +571,9 @@ async fn load_release(
         .await
 }
 
-fn track_response(track: ReleaseTrack) -> Response {
+fn track_response(status: StatusCode, track: ReleaseTrack) -> Response {
     let revision = track.revision.clone();
-    json_with_etag_response(StatusCode::OK, "release track", &revision, track)
+    json_with_etag_response(status, "release track", &revision, track)
 }
 
 /// A release without a record has no revision, and so no ETag.

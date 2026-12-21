@@ -1313,6 +1313,10 @@ pub struct AppState {
     /// The last workflow catalog read for each project.
     pub(crate) project_catalogs: ProjectCatalogCache,
     releases: ReleaseCache,
+    /// The planning provider of every project, in a test that sets one.
+    #[cfg(test)]
+    pub(crate) planning_provider:
+        std::sync::Mutex<Option<Arc<dyn fabro_release::PlanningProvider>>>,
     /// The GitHub calls of project triggers, replaced in tests.
     #[cfg(test)]
     pub(crate) github_trigger_host: std::sync::Mutex<Option<Arc<dyn github_triggers::TriggerHost>>>,
@@ -3359,6 +3363,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         project_repo_cache,
         project_catalogs: ProjectCatalogCache::default(),
         releases: ReleaseCache::default(),
+        #[cfg(test)]
+        planning_provider: std::sync::Mutex::new(None),
         #[cfg(test)]
         github_trigger_host: std::sync::Mutex::new(None),
         #[cfg(test)]

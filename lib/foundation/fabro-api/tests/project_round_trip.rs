@@ -1,15 +1,24 @@
 use fabro_api::types::{
     CreateProjectRequest as ApiCreateProjectRequest, GithubTriggerOutcome as ApiTriggerOutcome,
-    Project as ApiProject, ProjectListResponse as ApiProjectListResponse,
-    ProjectSettings as ApiProjectSettings, ReplaceProjectRequest as ApiReplaceProjectRequest,
+    PlanningProjectSettings as ApiPlanningProjectSettings,
+    PlanningProviderKind as ApiPlanningProviderKind, Project as ApiProject,
+    ProjectListResponse as ApiProjectListResponse, ProjectSettings as ApiProjectSettings,
+    ReleaseProjectSettings as ApiReleaseProjectSettings,
+    ReplaceProjectRequest as ApiReplaceProjectRequest,
 };
-use fabro_project::{Project, ProjectDraft, ProjectReplace, ProjectSettings, TriggerOutcome};
+use fabro_project::{
+    PlanningProjectSettings, PlanningProviderKind, Project, ProjectDraft, ProjectReplace,
+    ProjectSettings, ReleaseProjectSettings, TriggerOutcome,
+};
 use serde_json::json;
 
 // Compile-time witnesses that the generated API types resolve to the
 // `fabro-project` domain types via `with_replacement(...)`.
 const _: fn(ApiProject) -> Project = |value| value;
 const _: fn(ApiProjectSettings) -> ProjectSettings = |value| value;
+const _: fn(ApiReleaseProjectSettings) -> ReleaseProjectSettings = |value| value;
+const _: fn(ApiPlanningProjectSettings) -> PlanningProjectSettings = |value| value;
+const _: fn(ApiPlanningProviderKind) -> PlanningProviderKind = |value| value;
 const _: fn(ApiCreateProjectRequest) -> ProjectDraft = |value| value;
 const _: fn(ApiReplaceProjectRequest) -> ProjectReplace = |value| value;
 const _: fn(ApiTriggerOutcome) -> TriggerOutcome = |value| value;
@@ -28,7 +37,8 @@ fn settings_json() -> serde_json::Value {
             "channel_name": "web-app",
             "allow_start": true,
             "notify": ["run.completed", "run.failed"]
-        }
+        },
+        "release": { "planning": { "provider": "fabro" } }
     })
 }
 

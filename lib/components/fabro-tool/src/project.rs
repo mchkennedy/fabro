@@ -142,6 +142,7 @@ impl TryFrom<FabroProjectRunCreateParams> for ValidatedProjectRunCreate {
                 title: non_blank(params.title),
                 branch: non_blank(params.branch),
                 trigger: Some(types::ProjectRunTrigger::Mcp),
+                planned_item: None,
             },
         })
     }

@@ -66,6 +66,24 @@ fn release_api_types_are_the_domain_types() {
     assert_same::<types::UntrackedTag, fabro_release::UntrackedTag>();
     assert_same::<types::CreateReleaseRequest, fabro_release::ReleaseDraft>();
     assert_same::<types::ReplaceReleaseRequest, fabro_release::ReleaseReplace>();
+    assert_same::<types::TrackCut, fabro_release::TrackCut>();
+    assert_same::<types::CreateReleaseTrackRequest, fabro_release::ReleaseTrackDraft>();
+    assert_same::<types::ReleaseSchedule, fabro_release::ReleaseSchedule>();
+    assert_same::<types::ReleaseCutRefusal, fabro_release::ReleaseCutRefusal>();
+    assert_same::<types::ReleasePlan, fabro_release::ReleasePlan>();
+    assert_same::<types::ReleaseReconciliation, fabro_release::ReleaseReconciliation>();
+    assert_same::<types::ReconciledItem, fabro_release::ReconciledItem>();
+    assert_same::<types::ReleaseCarryOver, fabro_release::ReleaseCarryOver>();
+    assert_same::<types::PlanningCapabilities, fabro_release::PlanningCapabilities>();
+    assert_same::<types::PlannedItemState, fabro_release::PlannedItemState>();
+    assert_same::<types::PlannedItemRunLink, fabro_release::PlannedItemRunLink>();
+    assert_same::<types::PullRequestState, fabro_release::PullRequestState>();
+    assert_same::<types::PlannedItemPullRequest, fabro_release::PlannedItemPullRequest>();
+    assert_same::<types::PlannedItemRun, fabro_release::PlannedItemRun>();
+    assert_same::<types::PlannedItemShipment, fabro_release::PlannedItemShipment>();
+    assert_same::<types::PlannedItem, fabro_release::PlannedItemDetail>();
+    assert_same::<types::CreatePlannedItemRequest, fabro_release::PlannedItemDraft>();
+    assert_same::<types::UpdatePlannedItemRequest, fabro_release::PlannedItemChange>();
 }
 
 fn track() -> Value {
@@ -80,6 +98,9 @@ fn track() -> Value {
         "version_scheme": "semver",
         "branch": "next",
         "workflow": "release",
+        "cadence": "0 9 * * 4",
+        "cut": "ask",
+        "promotes_from": null,
         "created_at": "2026-12-21T10:00:00Z",
         "updated_at": "2026-12-21T10:00:00Z"
     })
@@ -155,10 +176,88 @@ fn release() -> Value {
         "publication": publication(),
         "change_count": 2,
         "changes": { "data": [change(), bare_change()], "truncated": true },
+        "schedule": schedule(),
+        "plan": plan(),
         "cancelled_at": "2026-12-21T12:00:00Z",
         "created_by": { "kind": "system", "system_kind": "engine" },
         "created_at": "2026-12-21T10:00:00Z",
         "updated_at": "2026-12-21T10:00:00Z"
+    })
+}
+
+const ID: &str = "01kd0xw7v4q3z8m2n5p6r7s8t9";
+
+fn schedule() -> Value {
+    json!({
+        "due_at": "2027-01-15T00:00:00Z",
+        "due": true,
+        "automatic": true,
+        "refusal": {
+            "code": "workflow_not_found",
+            "detail": "The repository has no release workflow.",
+            "at": "2027-01-15T00:00:30Z",
+            "retry_at": "2027-01-15T01:00:30Z"
+        }
+    })
+}
+
+fn capabilities() -> Value {
+    json!({ "create": true, "edit": true, "assign": true, "reorder": false, "delete": true })
+}
+
+fn item() -> Value {
+    json!({
+        "provider": "fabro",
+        "key": ID,
+        "title": "Saved carts",
+        "slug": "saved-carts",
+        "url": "https://github.com/acme/web-app/issues/341",
+        "release_id": ID,
+        "position": 0,
+        "state": "in_review",
+        "runs": [{
+            "id": RUN,
+            "title": "Deliver saved carts",
+            "workflow": "deliver",
+            "status": { "kind": "succeeded", "reason": "completed" },
+            "link": "started",
+            "pull_request": {
+                "number": 142,
+                "url": "https://github.com/acme/web-app/pull/142",
+                "state": "open"
+            },
+            "created_at": "2026-12-21T10:00:00Z"
+        }],
+        "shipped_in": [{ "track_id": "beta", "version": "1.4.0-beta.1", "tag": "v1.4.0-beta.1" }]
+    })
+}
+
+fn plan() -> Value {
+    json!({
+        "provider": "fabro",
+        "capabilities": capabilities(),
+        "unavailable": null,
+        "items": [item()],
+        "reconciliation": {
+            "included": [{
+                "item": item(),
+                "commits": [SHA],
+                "earlier_release": null,
+                "carry_over": null
+            }],
+            "missing": [{
+                "item": item(),
+                "commits": [],
+                "earlier_release": null,
+                "carry_over": {
+                    "release_id": ID,
+                    "version": "1.5.0",
+                    "chosen": true,
+                    "moved_at": null
+                }
+            }],
+            "unplanned": [SHA]
+        }
     })
 }
 
@@ -181,6 +280,8 @@ fn outside_release() -> Value {
         "publication": { "commit": SHA, "url": null, "published_at": null, "notes": null },
         "change_count": null,
         "changes": null,
+        "schedule": null,
+        "plan": null,
         "cancelled_at": null,
         "created_by": null,
         "created_at": null,
@@ -205,6 +306,24 @@ fn release_types_and_schemas_agree() {
     assert_parity::<types::ReleaseChangeList>("ReleaseChangeList", &release()["changes"]);
     assert_parity::<types::Release>("Release", &release());
     assert_parity::<types::Release>("Release", &outside_release());
+    assert_parity::<types::ReleaseSchedule>("ReleaseSchedule", &schedule());
+    assert_parity::<types::ReleaseCutRefusal>("ReleaseCutRefusal", &schedule()["refusal"]);
+    assert_parity::<types::ReleasePlan>("ReleasePlan", &plan());
+    let reconciliation = plan()["reconciliation"].clone();
+    assert_parity::<types::ReleaseReconciliation>("ReleaseReconciliation", &reconciliation);
+    assert_parity::<types::ReconciledItem>("ReconciledItem", &reconciliation["included"][0]);
+    assert_parity::<types::ReleaseCarryOver>(
+        "ReleaseCarryOver",
+        &reconciliation["missing"][0]["carry_over"],
+    );
+    assert_parity::<types::PlanningCapabilities>("PlanningCapabilities", &capabilities());
+    assert_parity::<types::PlannedItem>("PlannedItem", &item());
+    assert_parity::<types::PlannedItemRun>("PlannedItemRun", &item()["runs"][0]);
+    assert_parity::<types::PlannedItemPullRequest>(
+        "PlannedItemPullRequest",
+        &item()["runs"][0]["pull_request"],
+    );
+    assert_parity::<types::PlannedItemShipment>("PlannedItemShipment", &item()["shipped_in"][0]);
     assert_parity::<types::UntrackedTag>(
         "UntrackedTag",
         &json!({ "name": "release-41", "commit": SHA }),
@@ -234,6 +353,60 @@ fn request_types_and_schemas_agree() {
             "branch": "main",
             "workflow": "release"
         }),
+    );
+    assert_parity::<types::ReplaceReleaseTrackRequest>(
+        "ReplaceReleaseTrackRequest",
+        &json!({
+            "name": "Production",
+            "tag_prefix": "v",
+            "version_scheme": "semver",
+            "workflow": "release",
+            "cadence": null,
+            "cut": "ask",
+            "promotes_from": "beta",
+            "is_default": true
+        }),
+    );
+    let track: types::CreateReleaseTrackRequest = serde_json::from_value(json!({
+        "name": "Beta", "suffix": "beta"
+    }))
+    .unwrap();
+    assert_eq!(track.cut, types::TrackCut::Automatic);
+    assert_parity::<types::CreateReleaseTrackRequest>(
+        "CreateReleaseTrackRequest",
+        &json!({
+            "id": "beta",
+            "name": "Beta",
+            "suffix": "beta",
+            "tag_prefix": "v",
+            "version_scheme": "semver",
+            "branch": "main",
+            "workflow": "release",
+            "cadence": "0 9 * * 4",
+            "cut": "ask",
+            "promotes_from": "production",
+            "is_default": false
+        }),
+    );
+    assert_parity::<types::CreatePlannedItemRequest>(
+        "CreatePlannedItemRequest",
+        &json!({ "title": "Saved carts" }),
+    );
+    assert_parity::<types::CreatePlannedItemRequest>(
+        "CreatePlannedItemRequest",
+        &json!({
+            "title": "Saved carts",
+            "slug": "saved-carts",
+            "issue_number": 341,
+            "release_id": ID,
+            "position": 0
+        }),
+    );
+    assert_parity::<types::UpdatePlannedItemRequest>("UpdatePlannedItemRequest", &json!({}));
+    // A null field clears, and is not the same as one that is left out.
+    assert_parity::<types::UpdatePlannedItemRequest>(
+        "UpdatePlannedItemRequest",
+        &json!({ "title": "Carts", "slug": null, "issue_number": null, "release_id": null, "position": 2 }),
     );
     assert_parity::<types::CreateReleaseRequest>("CreateReleaseRequest", &json!({}));
     assert_parity::<types::CreateReleaseRequest>(
@@ -273,6 +446,25 @@ fn enum_values_are_the_schema_ones() {
         "cancelled",
     ] {
         assert_parity::<types::ReleaseStatus>("ReleaseStatus", &json!(status));
+    }
+    for state in [
+        "planned",
+        "shaping",
+        "building",
+        "in_review",
+        "merged",
+        "released",
+    ] {
+        assert_parity::<types::PlannedItemState>("PlannedItemState", &json!(state));
+    }
+    for link in ["started", "attached", "matched"] {
+        assert_parity::<types::PlannedItemRunLink>("PlannedItemRunLink", &json!(link));
+    }
+    for state in ["open", "merged", "closed", "unknown"] {
+        assert_parity::<types::PullRequestState>("PullRequestState", &json!(state));
+    }
+    for cut in ["automatic", "ask"] {
+        assert_parity::<types::TrackCut>("TrackCut", &json!(cut));
     }
     for scheme in ["semver", "calver"] {
         assert_parity::<types::ReleaseVersionScheme>("ReleaseVersionScheme", &json!(scheme));

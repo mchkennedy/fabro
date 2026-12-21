@@ -24,6 +24,7 @@ use fabro_api::types::{
 };
 use serde_json::json;
 
+pub(crate) mod planned_items;
 pub(crate) mod project_setup;
 pub(crate) mod projects;
 pub(crate) mod releases;
@@ -409,6 +410,7 @@ pub(crate) async fn get_run_status(
     match runs::summaries()
         .into_iter()
         .chain(releases::run_summaries())
+        .chain(planned_items::run_summaries())
         .find(|run| run.id.to_string() == id)
     {
         Some(run) => (StatusCode::OK, Json(run)).into_response(),

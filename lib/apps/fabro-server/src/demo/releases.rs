@@ -1,7 +1,8 @@
-//! Demo releases: `api-server` has one release in every status, one made
-//! outside Fabro and a tag that fits no track, and `web-dashboard` has
-//! released nothing. Writes are acknowledged but never stored. The runs of the
-//! releases have a page too, and the one that waits can be answered.
+//! Demo releases: `api-server` has one release in every status, one that is
+//! due, some made outside Fabro and a tag that fits no track, and
+//! `web-dashboard` has released nothing. `api-server` has a beta track too.
+//! Writes are acknowledged but never stored. The runs of the releases have a
+//! page too, and the one that waits can be answered.
 
 use std::sync::Arc;
 
@@ -10,15 +11,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use fabro_api::types::{
-    CutReleaseRequest, PaginatedReleaseList, PaginationMeta, ReleaseTrackListResponse,
-    UntrackedTags,
+    AttentionItem, AttentionKind, CutReleaseRequest, PaginatedReleaseList, PaginationMeta,
+    ReleaseTrackListResponse, SetReleaseCarryOverRequest, UntrackedTags,
 };
 use fabro_project::Project;
 use fabro_release::{
     Release, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList, ReleaseChangePullRequest,
     ReleaseChangeRun, ReleaseDraft, ReleasePublication, ReleaseReplace, ReleaseRevision,
-    ReleaseRun, ReleaseRunStage, ReleaseStatus, ReleaseTrack, ReleaseTrackReplace,
-    ReleaseVersionScheme, UnreleasedChanges, UntrackedTag,
+    ReleaseRun, ReleaseRunStage, ReleaseSchedule, ReleaseStatus, ReleaseTrack, ReleaseTrackDraft,
+    ReleaseTrackReplace, ReleaseVersionScheme, TrackCut, UnreleasedChanges, UntrackedTag,
 };
 use fabro_types::{
     BlockedReason, FailureReason, InterviewOption, InterviewQuestionRecord, QuestionType, Run,
@@ -26,7 +27,7 @@ use fabro_types::{
 };
 
 use super::projects::{demo_principal, find, projects};
-use super::{runs, ts};
+use super::{planned_items, runs, ts};
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::server::{AppState, PaginationParams, paginate_items};
@@ -35,6 +36,9 @@ const SUGGESTED_VERSION: &str = "1.7.0";
 
 /// The id every release planned in the demo gets.
 const CREATED_ID: &str = "01kjzv00000000000000000170";
+
+/// The beta that is due and that a person has to cut.
+pub(super) const BETA_DUE_ID: &str = "01kjzv000000000000000001b1";
 
 /// What the release workflow shows at its gate: the reply of its changelog
 /// stage.
@@ -51,7 +55,8 @@ const GATE_CONTEXT: &str = "\
 
 ## Risk brief
 
-- **Contents**: 3 changes, all of them unplanned.
+- **Contents**: 3 changes, 1 of them planned.
+- **Planned and not in this release**: Rotate webhook signing keys, Webhook delivery log.
 - **Migrations**: none.
 - **Breaking changes**: clients that treated a repeated idempotency key as a success now see a 409.
 - **New configuration**: none.
@@ -79,9 +84,38 @@ fn track(project: &Project) -> ReleaseTrack {
         version_scheme: ReleaseVersionScheme::Semver,
         branch:         None,
         workflow:       "release".to_string(),
+        cadence:        None,
+        cut:            TrackCut::Automatic,
+        promotes_from:  None,
         created_at:     project.created_at,
         updated_at:     project.updated_at,
     }
+}
+
+/// Betas are cut by a person; production releases every second Friday of the
+/// month, from what the beta had.
+fn tracks(project: &Project) -> Vec<ReleaseTrack> {
+    let production = track(project);
+    if project.id.as_str() != "api-server" {
+        return vec![production];
+    }
+    let beta = ReleaseTrack {
+        id: "beta".parse().expect("demo track id is valid"),
+        revision: ReleaseRevision::from_bytes(b"demo beta track"),
+        name: "Beta".to_string(),
+        is_default: false,
+        suffix: Some("beta".to_string()),
+        cut: TrackCut::Ask,
+        ..production.clone()
+    };
+    vec![
+        ReleaseTrack {
+            cadence: Some("0 9 * * 5#2".to_string()),
+            promotes_from: Some(beta.id.clone()),
+            ..production
+        },
+        beta,
+    ]
 }
 
 /// `run` is one of the demo runs, by its place in their list.
@@ -214,6 +248,8 @@ fn planned(project: &Project, id: &str, version: &str) -> Release {
         publication:  None,
         change_count: None,
         changes:      None,
+        schedule:     None,
+        plan:         None,
         cancelled_at: None,
         created_by:   Some(demo_principal()),
         created_at:   Some(ts("2026-03-05T09:00:00Z")),
@@ -274,7 +310,60 @@ fn cut(mut release: Release, run: ReleaseRun, changes: Vec<ReleaseChange>) -> Re
     release.change_count = u32::try_from(changes.len()).ok();
     release.changes = Some(list(changes));
     release.run = Some(run);
+    release.schedule = None;
     release
+}
+
+fn on_beta(release: Release) -> Release {
+    Release {
+        track_id: "beta".parse().expect("demo track id is valid"),
+        prerelease: true,
+        ..release
+    }
+}
+
+/// A beta tagged before the track was made, and part of its history since.
+fn earlier_beta(project: &Project, version: &str, seed: u32, base: &str, at: &str) -> Release {
+    let tag = format!("v{version}");
+    on_beta(Release {
+        recorded: false,
+        revision: None,
+        status: ReleaseStatus::Published,
+        base_tag: Some(base.to_string()),
+        head_sha: Some(sha(seed)),
+        publication: Some(publication(project, seed, &tag, at)),
+        change_count: Some(1),
+        changes: Some(list(
+            released_changes(project)
+                .into_iter()
+                .filter(|change| change.commit == sha(seed))
+                .collect(),
+        )),
+        created_by: None,
+        created_at: None,
+        updated_at: None,
+        ..planned(project, &tag, version)
+    })
+}
+
+/// The demo release that waits for a person to cut it.
+pub(super) fn due_release(project: &Project) -> Option<AttentionItem> {
+    let release = releases(project)
+        .into_iter()
+        .find(|release| release.id == BETA_DUE_ID)?;
+    Some(AttentionItem {
+        run_id:     None,
+        release_id: Some(release.id),
+        project_id: project.id.to_string(),
+        kind:       AttentionKind::ReleaseDue,
+        title:      format!("Release {}", release.tag),
+        workflow:   "release".to_string(),
+        summary:    format!(
+            "Due {}, and waiting for someone to cut it",
+            release.target_date?
+        ),
+        at:         release.schedule?.due_at,
+    })
 }
 
 /// The releases in the order they are listed, with their changes.
@@ -328,9 +417,25 @@ fn releases(project: &Project) -> Vec<Release> {
     };
     let future = Release {
         name: Some("Audit log retention".to_string()),
-        target_date: "2026-03-20".parse().ok(),
+        target_date: "2026-03-13".parse().ok(),
+        schedule: Some(ReleaseSchedule {
+            due_at:    ts("2026-03-13T09:00:00Z"),
+            due:       false,
+            automatic: true,
+            refusal:   None,
+        }),
         ..planned(project, "01kjzv00000000000000000160", "1.6.0")
     };
+    let beta_due = on_beta(Release {
+        target_date: "2026-03-06".parse().ok(),
+        schedule: Some(ReleaseSchedule {
+            due_at:    ts("2026-03-06T00:00:00Z"),
+            due:       true,
+            automatic: false,
+            refusal:   None,
+        }),
+        ..planned(project, BETA_DUE_ID, "1.5.0-beta.1")
+    });
     let failed = {
         let mut run = run(103, "v1.4.1", RunStatus::Failed {
             reason: FailureReason::WorkflowError,
@@ -382,10 +487,25 @@ fn releases(project: &Project) -> Vec<Release> {
         ..planned(project, "v1.3.0", "1.3.0")
     };
     vec![
+        beta_due,
         waiting,
         in_progress,
         future,
         failed,
+        earlier_beta(
+            project,
+            "1.4.0-beta.2",
+            24,
+            "v1.4.0-beta.1",
+            "2026-02-24T16:00:00Z",
+        ),
+        earlier_beta(
+            project,
+            "1.4.0-beta.1",
+            23,
+            "v1.3.0",
+            "2026-02-23T14:00:00Z",
+        ),
         published,
         cancelled,
         outside,
@@ -427,19 +547,25 @@ fn cut_run(tag: &str) -> ReleaseRun {
 }
 
 /// Only `web-dashboard` has released nothing, so its first release is 0.1.0.
-fn suggested_version(project: &Project) -> &'static str {
+fn suggested_version(project: &Project, track: &ReleaseTrack) -> &'static str {
     if releases(project).is_empty() {
         "0.1.0"
+    } else if track.is_prerelease() {
+        "1.5.0-beta.2"
     } else {
         SUGGESTED_VERSION
     }
 }
 
-fn find_release(project: &Project, reference: &str) -> Result<Release, ApiError> {
+pub(super) fn find_release(project: &Project, reference: &str) -> Result<Release, ApiError> {
     releases(project)
         .into_iter()
         // Not listed, but a release that was just planned can be opened and cut.
-        .chain([planned(project, CREATED_ID, suggested_version(project))])
+        .chain([planned(
+            project,
+            CREATED_ID,
+            suggested_version(project, &track(project)),
+        )])
         .find(|release| release.id == reference || release.tag == reference)
         .ok_or_else(|| {
             ApiError::with_code(
@@ -451,15 +577,16 @@ fn find_release(project: &Project, reference: &str) -> Result<Release, ApiError>
 }
 
 fn find_track(project: &Project, id: Option<&str>) -> Result<ReleaseTrack, ApiError> {
-    let track = track(project);
-    if id.is_none_or(|id| id == track.id.as_str()) {
-        return Ok(track);
-    }
-    Err(ApiError::with_code(
-        StatusCode::NOT_FOUND,
-        "release track not found",
-        "release_track_not_found",
-    ))
+    tracks(project)
+        .into_iter()
+        .find(|track| id.map_or(track.is_default, |id| id == track.id.as_str()))
+        .ok_or_else(|| {
+            ApiError::with_code(
+                StatusCode::NOT_FOUND,
+                "release track not found",
+                "release_track_not_found",
+            )
+        })
 }
 
 #[derive(serde::Deserialize)]
@@ -473,7 +600,7 @@ pub(crate) async fn list_release_tracks(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let data = vec![track(&find(&id)?)];
+    let data = tracks(&find(&id)?);
     Ok(Json(ReleaseTrackListResponse { data }).into_response())
 }
 
@@ -496,7 +623,102 @@ pub(crate) async fn replace_release_track(
     track.tag_prefix = replace.tag_prefix;
     track.version_scheme = replace.version_scheme;
     track.workflow = replace.workflow;
+    track.cadence = replace.cadence.unwrap_or(track.cadence);
+    track.cut = replace.cut.unwrap_or(track.cut);
+    track.promotes_from = replace.promotes_from.unwrap_or(track.promotes_from);
+    track.is_default = replace.is_default.unwrap_or(track.is_default);
     Ok(Json(track).into_response())
+}
+
+pub(crate) async fn create_release_track(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(draft): Json<ReleaseTrackDraft>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    let id = draft
+        .id
+        .or_else(|| draft.suffix.clone())
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "a track without a suffix needs an id",
+            )
+        })?;
+    let production = track(&project);
+    let track = ReleaseTrack {
+        id,
+        name: draft.name,
+        is_default: draft.is_default,
+        suffix: draft.suffix,
+        tag_prefix: draft.tag_prefix.unwrap_or(production.tag_prefix),
+        version_scheme: draft.version_scheme,
+        workflow: draft.workflow.unwrap_or(production.workflow),
+        cadence: draft.cadence,
+        cut: draft.cut,
+        promotes_from: draft.promotes_from,
+        ..track(&project)
+    };
+    Ok((StatusCode::CREATED, Json(track)).into_response())
+}
+
+pub(crate) async fn delete_release_track(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path((id, track)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    if find_track(&find(&id)?, Some(&track))?.is_default {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            format!("{track} is the default release track"),
+            "release_track_default",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(crate) async fn set_carry_over(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path((id, release, key)): Path<(String, String, String)>,
+    Json(request): Json<SetReleaseCarryOverRequest>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    let to = request
+        .release_id
+        .map(|to| find_release(&project, &to))
+        .transpose()?;
+    let mut release = with_plan(&project, find_release(&project, &release)?);
+    let missing = release
+        .plan
+        .iter_mut()
+        .filter_map(|plan| plan.reconciliation.as_mut())
+        .flat_map(|reconciliation| &mut reconciliation.missing)
+        .filter(|missing| missing.item.key.as_str() == key)
+        .filter_map(|missing| missing.carry_over.as_mut());
+    for carry_over in missing {
+        carry_over.release_id = to.as_ref().and_then(|to| to.id.parse().ok());
+        carry_over.version = to.as_ref().map(|to| to.version.clone());
+        carry_over.chosen = true;
+    }
+    Ok(Json(release).into_response())
+}
+
+pub(crate) async fn clear_carry_over(
+    _auth: RequiredUser,
+    State(_state): State<Arc<AppState>>,
+    Path((id, release, _key)): Path<(String, String, String)>,
+) -> Result<Response, ApiError> {
+    let project = find(&id)?;
+    let release = find_release(&project, &release)?;
+    Ok(Json(with_plan(&project, release)).into_response())
+}
+
+fn with_plan(project: &Project, mut release: Release) -> Release {
+    release.plan = planned_items::plan(project, &release);
+    release
 }
 
 pub(crate) async fn get_unreleased_changes(
@@ -509,13 +731,18 @@ pub(crate) async fn get_unreleased_changes(
     let track = find_track(&project, params.track.as_deref())?;
     let data = unreleased_changes(&project);
     let released = !releases(&project).is_empty();
+    let base_tag = if track.is_prerelease() {
+        "v1.4.0-beta.2"
+    } else {
+        "v1.4.0"
+    };
     Ok(Json(UnreleasedChanges {
+        suggested_version: suggested_version(&project, &track).to_string(),
         track,
         branch: project.default_branch.clone(),
-        base_tag: released.then(|| "v1.4.0".to_string()),
+        base_tag: released.then(|| base_tag.to_string()),
         base_commit: released.then(|| sha(24)),
         head_commit: data.first().map(|change| change.commit.clone()),
-        suggested_version: suggested_version(&project).to_string(),
         changes: list(data),
     })
     .into_response())
@@ -529,8 +756,11 @@ pub(crate) async fn list_releases(
     Query(pagination): Query<PaginationParams>,
 ) -> Result<Response, ApiError> {
     let project = find(&id)?;
-    find_track(&project, params.track.as_deref())?;
     let mut releases = releases(&project);
+    if let Some(track) = params.track.as_deref() {
+        let track = find_track(&project, Some(track))?;
+        releases.retain(|release| release.track_id == track.id);
+    }
     for release in &mut releases {
         release.changes = None;
         if let Some(publication) = &mut release.publication {
@@ -567,13 +797,15 @@ pub(crate) async fn create_release(
     Json(draft): Json<ReleaseDraft>,
 ) -> Result<Response, ApiError> {
     let project = find(&id)?;
-    find_track(&project, draft.track.as_deref())?;
+    let track = find_track(&project, draft.track.as_deref())?;
     let version = draft
         .version
-        .unwrap_or_else(|| suggested_version(&project).to_string());
+        .unwrap_or_else(|| suggested_version(&project, &track).to_string());
     let release = Release {
         name: draft.name,
         target_date: draft.target_date,
+        prerelease: track.is_prerelease(),
+        track_id: track.id,
         ..planned(&project, CREATED_ID, &version)
     };
     Ok((StatusCode::CREATED, Json(release)).into_response())
@@ -592,7 +824,7 @@ pub(crate) async fn get_release(
         let run = cut_run(&release.tag);
         release = cut(release, run, unreleased_changes(&project));
     }
-    Ok(Json(release).into_response())
+    Ok(Json(with_plan(&project, release)).into_response())
 }
 
 pub(crate) async fn replace_release(

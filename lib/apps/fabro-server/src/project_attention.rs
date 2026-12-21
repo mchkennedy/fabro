@@ -35,7 +35,8 @@ pub(crate) fn attention_items(
             let project = project_of(run, projects)?;
             let (kind, summary, at) = attention_of(run, now)?;
             Some(AttentionItem {
-                run_id: run.id.to_string(),
+                run_id: Some(run.id.to_string()),
+                release_id: None,
                 project_id: project.id.to_string(),
                 kind,
                 title: run.title.clone(),
@@ -249,7 +250,7 @@ mod tests {
         assert!(items.iter().all(|item| item.project_id == "web-app"));
         assert_eq!(items[0].summary, "the checks failed");
         assert_eq!(items[1].summary, "Known enough to build?");
-        assert_eq!(items[1].run_id, question.id.to_string());
+        assert_eq!(items[1].run_id, Some(question.id.to_string()));
         assert_eq!(items[1].workflow, "brief");
     }
 
@@ -334,6 +335,6 @@ mod tests {
         );
 
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].run_id, mine.id.to_string());
+        assert_eq!(items[0].run_id, Some(mine.id.to_string()));
     }
 }
