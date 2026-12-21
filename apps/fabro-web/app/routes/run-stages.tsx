@@ -351,11 +351,7 @@ export interface PetriRunData {
  * an empty transcript.
  */
 export function isStageLive(state: string | null | undefined): boolean {
-  return (
-    state != null &&
-    (ACTIVE_STAGE_STATES.has(state as StageState) ||
-      state === StageState.AWAITING_INPUT)
-  );
+  return state != null && ACTIVE_STAGE_STATES.has(state as StageState);
 }
 
 function acpToolInput(call: AcpToolCall): string {
@@ -2546,6 +2542,41 @@ function StageActivityBody({
   );
 }
 
+/**
+ * Whether the stage is a human gate with a question still open. Its Q&A tab
+ * answers in place, so the run page hides its dock while the gate is open.
+ */
+function gateAwaitsAnswer(
+  stage: Stage,
+  renderer: StageRenderer,
+  pairs: readonly HumanInterviewPair[],
+): boolean {
+  if (renderer !== "human" || !isStageLive(stage.status)) return false;
+  // The status can turn before the stream has shown the question.
+  if (pairs.length === 0) return stage.status === StageState.AWAITING_INPUT;
+  return pairs.some((pair) => pair.resolution == null);
+}
+
+/** The way back to a gate's answer controls from a tab that hides them. */
+function AwaitingInputBanner({ onAnswer }: { onAnswer: () => void }) {
+  return (
+    <div
+      role="status"
+      className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-amber/5 px-3 py-1.5 text-xs outline-1 -outline-offset-1 outline-amber/25"
+    >
+      <span className="font-medium text-amber">Awaiting input</span>
+      <span className="text-fg-muted">This gate is waiting for an answer.</span>
+      <button
+        type="button"
+        onClick={onAnswer}
+        className="ml-auto rounded px-2 py-1 font-medium text-amber transition-colors hover:bg-amber/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-teal-500"
+      >
+        Answer in {eventsTabLabel("primary", "human")}
+      </button>
+    </div>
+  );
+}
+
 function RunStageActivityStage({
   runId,
   selectedStage,
@@ -2762,6 +2793,10 @@ function RunStageActivityStage({
               runId={runId}
               stageId={selectedStageId}
             />
+            {effectiveTab !== "primary" &&
+              gateAwaitsAnswer(selectedStage, renderer, petriViews.pairs) && (
+                <AwaitingInputBanner onAnswer={() => onTabChange("primary")} />
+              )}
             {effectiveTab === "debug" && (
               <div className="pb-3">
                 <DebugDnaStrip
