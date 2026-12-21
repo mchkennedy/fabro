@@ -2,6 +2,11 @@
 //! server's SQLite-backed configuration stores (`acp_agents`,
 //! `run_agent_default`, `mcp_servers`, `environments`, `integration_settings`).
 //!
+//! ACP agents come from two places in the file: every
+//! `[server.acp.agents.<id>]` entry is a catalog agent under that id, and an
+//! inline `[run.agent.acp]` command is one more under an id derived from its
+//! program, unless a declared agent already has that id.
+//!
 //! Each reconciled scope records the SHA-256 fingerprint of the `settings.toml`
 //! input and (for catalog rows) the store revision that reconciliation wrote in
 //! `settings_file_reconciliation`:
@@ -21,7 +26,7 @@ use std::str::FromStr as _;
 use chrono::Utc;
 use fabro_acp::AcpCommand;
 use fabro_acp_agent_store::AcpAgentStore;
-use fabro_config::{EnvironmentLayer, McpEntryLayer, MergeMap, RunLayer};
+use fabro_config::{EnvironmentLayer, McpEntryLayer, MergeMap, RunLayer, ServerAcpAgentLayer};
 use fabro_db::DbPool;
 use fabro_environment::{
     DEFAULT_ENVIRONMENT_ID, EnvironmentDraft, EnvironmentId, EnvironmentRevision, EnvironmentStore,
@@ -44,6 +49,7 @@ use tracing::{info, warn};
 use crate::integration_settings::{IntegrationSettingsStore, SlackRuntimeSettings};
 
 const SCOPE_ACP_AGENT: &str = "acp_agent";
+const SCOPE_DECLARED_ACP_AGENT_PREFIX: &str = "acp_agent:";
 const SCOPE_RUN_AGENT_DEFAULT: &str = "run_agent_default";
 const SCOPE_SLACK_INTEGRATION: &str = "integration:slack";
 const SCOPE_MCP_PREFIX: &str = "mcp_server:";
@@ -89,14 +95,24 @@ pub(crate) async fn reconcile_settings_file(
     server_settings: &ServerSettings,
     run_layer: &RunLayer,
     environments_layer: &MergeMap<EnvironmentLayer>,
+    declared_acp_agents: &MergeMap<ServerAcpAgentLayer>,
 ) -> anyhow::Result<ReconciliationOutcome> {
     let now_ms = Utc::now().timestamp_millis();
 
     // Order matters: clear any stale web `run_agent_default` before reconciling
     // `acp_agents` so an obsolete inline agent is not blocked by FK/default lock.
     reconcile_run_agent_default(stores.pool, stores.acp_agents, run_layer, now_ms).await?;
-    let acp_agent_id =
-        reconcile_acp_agent(stores.pool, stores.acp_agents, run_layer, now_ms).await?;
+    let declared_ids =
+        reconcile_declared_acp_agents(stores.pool, stores.acp_agents, declared_acp_agents, now_ms)
+            .await?;
+    let acp_agent_id = reconcile_acp_agent(
+        stores.pool,
+        stores.acp_agents,
+        run_layer,
+        &declared_ids,
+        now_ms,
+    )
+    .await?;
     let mcp_server_ids =
         reconcile_mcp_servers(stores.pool, stores.mcp_servers, run_layer, now_ms).await?;
     reconcile_environments(stores.pool, stores.environments, environments_layer, now_ms).await?;
@@ -220,6 +236,7 @@ async fn reconcile_acp_agent(
     pool: &DbPool,
     acp_agents: &AcpAgentStore,
     run_layer: &RunLayer,
+    declared_ids: &HashSet<AcpAgentId>,
     now_ms: i64,
 ) -> anyhow::Result<Option<AcpAgentId>> {
     let acp = run_layer
@@ -245,6 +262,19 @@ async fn reconcile_acp_agent(
 
     let prev = load_row(pool, SCOPE_ACP_AGENT).await?;
 
+    // A `[server.acp.agents.<id>]` entry under the id the inline command
+    // derives to is the agent: the inline table points at it and writes
+    // nothing of its own.
+    if let Some((draft, _)) = &desired {
+        if declared_ids.contains(&draft.id) {
+            if let Some(row) = prev {
+                cleanup_previous_inline_acp_agent(acp_agents, &row, declared_ids).await;
+                delete_row(pool, SCOPE_ACP_AGENT).await?;
+            }
+            return Ok(Some(draft.id.clone()));
+        }
+    }
+
     if let Some((draft, fingerprint)) = desired {
         let desired_id = draft.id.clone();
         if let Some(row) = &prev {
@@ -253,15 +283,8 @@ async fn reconcile_acp_agent(
             }
             // File changed: if the agent id changed, clean up the previous
             // unmodified file-managed row.
-            if let Some(old_id_str) = row.target_id.as_deref() {
-                if old_id_str != desired_id.as_str() {
-                    cleanup_stale_acp_agent(
-                        acp_agents,
-                        old_id_str,
-                        row.managed_revision.as_deref(),
-                    )
-                    .await;
-                }
+            if row.target_id.as_deref() != Some(desired_id.as_str()) {
+                cleanup_previous_inline_acp_agent(acp_agents, row, declared_ids).await;
             }
         }
 
@@ -282,14 +305,146 @@ async fn reconcile_acp_agent(
         Ok(Some(definition.id))
     } else {
         if let Some(row) = prev {
-            if let Some(old_id_str) = row.target_id.as_deref() {
-                cleanup_stale_acp_agent(acp_agents, old_id_str, row.managed_revision.as_deref())
-                    .await;
-            }
+            cleanup_previous_inline_acp_agent(acp_agents, &row, declared_ids).await;
             delete_row(pool, SCOPE_ACP_AGENT).await?;
         }
         Ok(None)
     }
+}
+
+/// Remove the agent the inline `[run.agent.acp]` table was last reconciled
+/// to, unless a `[server.acp.agents.<id>]` entry now owns that id.
+async fn cleanup_previous_inline_acp_agent(
+    acp_agents: &AcpAgentStore,
+    row: &ReconciliationRow,
+    declared_ids: &HashSet<AcpAgentId>,
+) {
+    let Some(old_id_str) = row.target_id.as_deref() else {
+        return;
+    };
+    if declared_ids.iter().any(|id| id.as_str() == old_id_str) {
+        return;
+    }
+    cleanup_stale_acp_agent(acp_agents, old_id_str, row.managed_revision.as_deref()).await;
+}
+
+/// Reconcile every `[server.acp.agents.<id>]` entry into the catalog under
+/// its id, and remove the unmodified rows of entries the file no longer has.
+/// Returns the ids the file declares validly, whether or not they changed.
+async fn reconcile_declared_acp_agents(
+    pool: &DbPool,
+    acp_agents: &AcpAgentStore,
+    declared: &MergeMap<ServerAcpAgentLayer>,
+    now_ms: i64,
+) -> anyhow::Result<HashSet<AcpAgentId>> {
+    let existing_by_scope: HashMap<String, ReconciliationRow> =
+        load_rows_with_prefix(pool, SCOPE_DECLARED_ACP_AGENT_PREFIX)
+            .await?
+            .into_iter()
+            .map(|row| (row.scope.clone(), row))
+            .collect();
+
+    let mut declared_ids = HashSet::new();
+    let mut desired_scopes = HashSet::new();
+    // Sorted, so passes log and write in a stable order.
+    let entries: BTreeMap<&String, &ServerAcpAgentLayer> = declared.iter().collect();
+
+    for (key, layer) in entries {
+        let draft = match draft_from_declared_acp_agent(key, layer) {
+            Ok(draft) => draft,
+            Err(err) => {
+                warn!(
+                    acp_agent = %key,
+                    error = %err,
+                    "Skipping reconciliation of invalid [server.acp.agents.{key}] in settings.toml"
+                );
+                continue;
+            }
+        };
+        let id = draft.id.clone();
+        let fingerprint = sha256_json(&draft)?;
+        let scope = format!("{SCOPE_DECLARED_ACP_AGENT_PREFIX}{id}");
+        // An entry that fails below keeps its scope: the row it wrote before
+        // is not stale, only out of date.
+        desired_scopes.insert(scope.clone());
+
+        if existing_by_scope
+            .get(&scope)
+            .is_some_and(|row| row.fingerprint == fingerprint)
+        {
+            declared_ids.insert(id);
+            continue;
+        }
+
+        match acp_agents.upsert_reconciled(draft).await {
+            Ok(definition) => {
+                upsert_row(
+                    pool,
+                    &scope,
+                    Some(definition.id.as_str()),
+                    &fingerprint,
+                    Some(definition.revision.as_str()),
+                    now_ms,
+                )
+                .await?;
+                info!(
+                    acp_agent = %definition.id,
+                    "Reconciled [server.acp.agents.{key}] from settings.toml into SQLite catalog"
+                );
+                declared_ids.insert(id);
+            }
+            Err(err) => {
+                warn!(
+                    acp_agent = %key,
+                    error = %err,
+                    "Skipping reconciliation of invalid [server.acp.agents.{key}] in settings.toml"
+                );
+            }
+        }
+    }
+
+    for (scope, row) in existing_by_scope {
+        if desired_scopes.contains(&scope) {
+            continue;
+        }
+        if let Some(old_id_str) = row.target_id.as_deref() {
+            cleanup_stale_acp_agent(acp_agents, old_id_str, row.managed_revision.as_deref()).await;
+        }
+        delete_row(pool, &scope).await?;
+    }
+
+    Ok(declared_ids)
+}
+
+fn draft_from_declared_acp_agent(
+    key: &str,
+    layer: &ServerAcpAgentLayer,
+) -> anyhow::Result<AcpAgentDraft> {
+    let id = AcpAgentId::new(key).map_err(anyhow::Error::new)?;
+    let parsed = AcpCommand::from_settings(&AcpAgentSettings {
+        command: layer.command.clone(),
+        config: layer.config.clone().map(Box::new),
+        ..AcpAgentSettings::default()
+    })
+    .map_err(anyhow::Error::new)?;
+    let mut command = Vec::with_capacity(1 + parsed.args.len());
+    command.push(parsed.program);
+    command.extend(parsed.args);
+    Ok(AcpAgentDraft {
+        display_name: layer.display_name.clone().unwrap_or_else(|| id.to_string()),
+        id,
+        description: Some(
+            layer
+                .description
+                .clone()
+                .unwrap_or_else(|| MANAGED_DESCRIPTION.to_string()),
+        ),
+        command,
+        model: layer.model.clone(),
+        reasoning_effort: layer.reasoning_effort.clone(),
+        read_only_mode: layer.read_only_mode.clone(),
+        env: parsed.env,
+    })
 }
 
 fn draft_from_acp_settings(acp: &AcpAgentSettings) -> anyhow::Result<AcpAgentDraft> {
@@ -900,9 +1055,20 @@ mod tests {
                 fabro_config::ServerSettingsBuilder::from_toml(&doc).expect("server settings");
             let run_layer: RunLayer = layer.run.unwrap_or_default();
             let env_layer: MergeMap<EnvironmentLayer> = layer.environments;
-            reconcile_settings_file(&self.stores(), &server_settings, &run_layer, &env_layer)
-                .await
-                .expect("reconcile succeeds")
+            let declared = layer
+                .server
+                .and_then(|server| server.acp)
+                .map(|acp| acp.agents)
+                .unwrap_or_default();
+            reconcile_settings_file(
+                &self.stores(),
+                &server_settings,
+                &run_layer,
+                &env_layer,
+                &declared,
+            )
+            .await
+            .expect("reconcile succeeds")
         }
     }
 
@@ -1036,6 +1202,174 @@ command = "agy-acp --strict"
         assert_eq!(out.refs.acp_agent_id, None);
         assert!(h.acp_agents.get(&agy_id).is_none());
         assert!(h.acp_agents.get(&claude_id).is_some());
+    }
+
+    #[tokio::test]
+    async fn reconciles_declared_acp_agents_beside_the_inline_default() {
+        let h = TestHarness::new().await;
+        let claude_id = AcpAgentId::new("claude-acp").unwrap();
+        let agy_id = AcpAgentId::new("agy").unwrap();
+        let both = r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-acp"
+
+[server.acp.agents.agy]
+display_name = "Antigravity"
+command = "agy-acp"
+model = "Gemini 4 Neon"
+
+[server.acp.agents.helper]
+config = { command = "helper-acp", args = ["--stdio"], env = { HELPER_MODE = "ci" } }
+
+[server.acp.agents.Bad_Id]
+command = "nope"
+
+[server.acp.agents.empty]
+description = "names no command"
+"#;
+
+        // 1. Declared agents land beside the inline default; invalid entries
+        // are skipped without failing the pass.
+        let out = h.reconcile_toml(both).await;
+        assert_eq!(out.refs.acp_agent_id.as_ref(), Some(&claude_id));
+        let agy = h.acp_agents.get(&agy_id).expect("agy declared");
+        assert_eq!(agy.fields.display_name, "Antigravity");
+        assert_eq!(agy.fields.command, vec!["agy-acp"]);
+        assert_eq!(agy.fields.model.as_deref(), Some("Gemini 4 Neon"));
+        assert_eq!(agy.fields.description.as_deref(), Some(MANAGED_DESCRIPTION));
+        let helper = h
+            .acp_agents
+            .get(&AcpAgentId::new("helper").unwrap())
+            .expect("helper declared");
+        assert_eq!(helper.fields.display_name, "helper");
+        assert_eq!(helper.fields.command, vec!["helper-acp", "--stdio"]);
+        assert_eq!(
+            helper.fields.env.get("HELPER_MODE").map(String::as_str),
+            Some("ci")
+        );
+        assert!(h.acp_agents.get(&claude_id).is_some());
+        assert_eq!(h.acp_agents.list().len(), 3);
+
+        // 2. A web edit survives while the file is unchanged.
+        let edited = h
+            .acp_agents
+            .replace(&agy_id, &agy.revision, AcpAgentReplace {
+                display_name:      "Antigravity".into(),
+                description:       None,
+                command:           vec!["agy-acp".into()],
+                model:             Some("Gemini 4 Argon".into()),
+                reasoning_effort:  None,
+                read_only_mode:    None,
+                env:               BTreeMap::new(),
+                preserve_env_keys: vec![],
+            })
+            .await
+            .unwrap();
+        h.reconcile_toml(both).await;
+        assert_eq!(h.acp_agents.get(&agy_id).unwrap().revision, edited.revision);
+
+        // 3. The admin edits the entry: the file wins over the web edit.
+        // Removing `helper` removes its unmodified row.
+        h.reconcile_toml(
+            r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-acp"
+
+[server.acp.agents.agy]
+display_name = "Antigravity"
+command = "agy-acp"
+model = "Gemini 4 Xenon"
+"#,
+        )
+        .await;
+        assert_eq!(
+            h.acp_agents.get(&agy_id).unwrap().fields.model.as_deref(),
+            Some("Gemini 4 Xenon")
+        );
+        assert!(
+            h.acp_agents
+                .get(&AcpAgentId::new("helper").unwrap())
+                .is_none()
+        );
+
+        // 4. Removing an entry the web UI customized keeps the agent.
+        let current = h.acp_agents.get(&agy_id).unwrap();
+        h.acp_agents
+            .replace(&agy_id, &current.revision, AcpAgentReplace {
+                display_name:      "Mine now".into(),
+                description:       None,
+                command:           vec!["agy-acp".into()],
+                model:             None,
+                reasoning_effort:  None,
+                read_only_mode:    None,
+                env:               BTreeMap::new(),
+                preserve_env_keys: vec![],
+            })
+            .await
+            .unwrap();
+        h.reconcile_toml(
+            "[run.agent]\nbackend = \"acp\"\n[run.agent.acp]\ncommand = \"claude-acp\"\n",
+        )
+        .await;
+        assert_eq!(
+            h.acp_agents.get(&agy_id).unwrap().fields.display_name,
+            "Mine now"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_declared_acp_agent_owns_the_id_an_inline_command_derives_to() {
+        let h = TestHarness::new().await;
+        let claude_id = AcpAgentId::new("claude-acp").unwrap();
+        let inline = r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-acp"
+"#;
+        h.reconcile_toml(inline).await;
+        assert_eq!(
+            h.acp_agents.get(&claude_id).unwrap().fields.display_name,
+            "claude-acp"
+        );
+
+        // Declaring the same id takes the agent over; the inline table points
+        // at it.
+        let declared = format!(
+            "{inline}\n[server.acp.agents.claude-acp]\ndisplay_name = \"Claude\"\ncommand = \"claude-acp\"\n"
+        );
+        let out = h.reconcile_toml(&declared).await;
+        assert_eq!(out.refs.acp_agent_id.as_ref(), Some(&claude_id));
+        assert_eq!(
+            h.acp_agents.get(&claude_id).unwrap().fields.display_name,
+            "Claude"
+        );
+        assert_eq!(h.acp_agents.list().len(), 1);
+
+        // Dropping the inline table leaves the declared agent in place.
+        let out = h
+            .reconcile_toml(
+                "[server.acp.agents.claude-acp]\ndisplay_name = \"Claude\"\ncommand = \"claude-acp\"\n",
+            )
+            .await;
+        assert_eq!(out.refs.acp_agent_id, None);
+        assert!(h.acp_agents.get(&claude_id).is_some());
+
+        // Dropping the declaration and restoring the inline table hands the id
+        // back to the inline agent.
+        let out = h.reconcile_toml(inline).await;
+        assert_eq!(out.refs.acp_agent_id.as_ref(), Some(&claude_id));
+        assert_eq!(
+            h.acp_agents.get(&claude_id).unwrap().fields.display_name,
+            "claude-acp"
+        );
     }
 
     #[tokio::test]

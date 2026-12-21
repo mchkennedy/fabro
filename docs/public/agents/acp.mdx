@@ -89,6 +89,29 @@ model = "sonnet"     # optional: overrides the catalog agent's default
 
 `id`, `command` and `config` are three ways to name the agent; a table takes one. The catalog lives on the server, so `id` resolves for runs the server creates; `fabro exec` and local validation have no catalog and refuse it.
 
+### Declare agents in settings.toml
+
+The server's `settings.toml` can declare catalog agents too, one `[server.acp.agents.<id>]` table per agent:
+
+```toml title="server settings.toml"
+[server.acp.agents.claude]
+display_name = "Claude"
+command = "claude-acp"
+
+[server.acp.agents.agy]
+display_name = "Antigravity"
+command = "agy-acp"
+```
+
+The server syncs these into the catalog at startup and within a few seconds of the file changing. The file and the web UI then follow these rules:
+
+- An edit in the web UI holds for as long as the agent's entry in the file is unchanged. Detected models are kept while the command stays the same.
+- Changing an entry in the file replaces the catalog agent with the file's version, web edits included.
+- Removing an entry removes the agent, unless it was edited in the web UI or is the stored default for runs.
+- An entry takes over an agent that already has its ID.
+
+An inline `[run.agent.acp] command` in the server's `settings.toml` also appears in the catalog, under an ID taken from the program name (`claude-acp`). A declared agent with that ID takes its place. See the [server configuration reference](/administration/server-configuration#server-acp-agents-id-section) for every key.
+
 **Default for runs**, at the top of the page, sets the backend and agent that runs use when the project and workflow name none. The stored choice overrides `[run.agent] backend` and the agent in `[run.agent.acp]` from the server's `settings.toml`; **Reset to settings file** removes it. Project and workflow settings still win.
 
 **Detect models**, on an agent's edit page, starts the agent in a short-lived sandbox created from the environment you pick and reads the models, reasoning efforts and session modes it offers. The model, effort and read-only mode fields then become pickers. Detection needs the agent installed in that environment's image, with its credential, as a run does. It can take as long as creating a sandbox takes. The efforts listed are those of the agent's starting model; another model may offer different ones.

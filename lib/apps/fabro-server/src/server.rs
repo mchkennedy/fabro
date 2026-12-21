@@ -1667,6 +1667,7 @@ pub(crate) struct ResolvedAppStateSettings {
     pub(crate) manifest_run_defaults:         RunLayer,
     pub(crate) manifest_environment_defaults:
         fabro_config::MergeMap<fabro_config::EnvironmentLayer>,
+    pub(crate) declared_acp_agents: fabro_config::MergeMap<fabro_config::ServerAcpAgentLayer>,
     pub(crate) llm_overlay:                   LlmLayer,
 }
 
@@ -2205,6 +2206,7 @@ impl AppState {
             server_settings,
             manifest_run_defaults,
             manifest_environment_defaults,
+            declared_acp_agents,
             llm_overlay,
         } = resolved_settings;
         let server_settings = Arc::new(server_settings);
@@ -2237,6 +2239,7 @@ impl AppState {
                 reconcile_server.as_ref(),
                 reconcile_run.as_ref(),
                 &manifest_environment_defaults,
+                &declared_acp_agents,
             )
             .await
         })
@@ -2274,6 +2277,7 @@ impl AppState {
             server_settings,
             manifest_run_defaults,
             manifest_environment_defaults,
+            declared_acp_agents,
             llm_overlay,
         } = resolved_settings;
         let server_settings = Arc::new(server_settings);
@@ -2298,6 +2302,7 @@ impl AppState {
             server_settings.as_ref(),
             manifest_run_defaults.as_ref(),
             &manifest_environment_defaults,
+            &declared_acp_agents,
         )
         .await
         .context("reconciling settings.toml into SQLite stores")?;
@@ -3184,6 +3189,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         let reconcile_server = Arc::clone(&current_server_settings);
         let reconcile_run = Arc::clone(&current_manifest_run_defaults);
         let reconcile_envs = resolved_settings.manifest_environment_defaults;
+        let reconcile_declared_agents = resolved_settings.declared_acp_agents;
         load_store_blocking("settings.toml reconciliation", move || async move {
             let stores = settings_reconcile::ReconciliationStores {
                 pool:                 &reconcile_pool,
@@ -3197,6 +3203,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
                 reconcile_server.as_ref(),
                 reconcile_run.as_ref(),
                 &reconcile_envs,
+                &reconcile_declared_agents,
             )
             .await
         })

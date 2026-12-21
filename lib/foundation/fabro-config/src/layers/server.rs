@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 
 use fabro_types::SandboxProviderKind;
 use fabro_types::settings::InterpString;
+use fabro_types::settings::run::AcpStdioConfig;
 use fabro_types::settings::server::{
     GithubIntegrationStrategy, LogDestination, ObjectStoreProvider, ServerAuthMethod,
     WebhookStrategy,
 };
 use serde::{Deserialize, Serialize};
 
-use super::LogFilter;
 use super::combine::Combine;
+use super::{LogFilter, MergeMap};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, fabro_macros::Combine)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +37,49 @@ pub struct ServerLayer {
     pub logging:      Option<ServerLoggingLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrations: Option<ServerIntegrationsLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp:          Option<ServerAcpLayer>,
+}
+
+/// `[server.acp]` — the ACP agents the server's settings file declares.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, fabro_macros::Combine)]
+#[serde(deny_unknown_fields)]
+pub struct ServerAcpLayer {
+    /// `[server.acp.agents.<id>]`, keyed by the agent's catalog id. The
+    /// server reconciles each entry into its ACP agent catalog, where run
+    /// settings name it with `[run.agent.acp] id = "<id>"`.
+    #[serde(default, skip_serializing_if = "MergeMap::is_empty")]
+    pub agents: MergeMap<ServerAcpAgentLayer>,
+}
+
+/// `[server.acp.agents.<id>]` — one declared agent of the ACP agent catalog.
+/// It starts from `command` (a shell-quoted line) or `config` (`command`,
+/// `args` and `env`), one of the two. An entry is one unit: a higher layer's
+/// entry replaces a lower one whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerAcpAgentLayer {
+    /// The name the web UI shows; the id when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name:     Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description:      Option<String>,
+    /// A shell-quoted command line, such as `claude-code-acp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command:          Option<String>,
+    /// The stdio server shape `{command, args, env}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config:           Option<AcpStdioConfig>,
+    /// The agent's default model, as one of the values the agent offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model:            Option<String>,
+    /// The agent's default reasoning effort, as one of the values it offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// A session mode Ask Fabro selects before its first turn, such as
+    /// `plan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_mode:   Option<String>,
 }
 
 /// `[server.listen]` — shared bind transport.

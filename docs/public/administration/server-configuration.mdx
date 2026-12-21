@@ -17,7 +17,7 @@ Fabro only reads `settings.toml`. Older `server.toml`, `user.toml`, and `cli.tom
 
 | Scope | Examples |
 |---|---|
-| Server-owned (runtime-only from local `settings.toml`) | `[server.listen]`, `[server.api]`, `[server.web]`, `[server.auth]`, `[server.sandbox]`, `[server.storage]`, `[server.artifacts]`, `[server.scheduler]`, `[server.logging]`, `[server.integrations]` |
+| Server-owned (runtime-only from local `settings.toml`) | `[server.listen]`, `[server.api]`, `[server.web]`, `[server.auth]`, `[server.sandbox]`, `[server.storage]`, `[server.artifacts]`, `[server.scheduler]`, `[server.logging]`, `[server.integrations]`, `[server.acp]` |
 | Shared run defaults (layered through `.fabro/project.toml`/`workflow.toml`) | `[run.model]`, `[run.environment]`, `[environments.<slug>]`, `[run.checkpoint]`, `[run.inputs]`, `[run.pull_request]`, `[run.git]`, `[run.hooks]`, `[run.agent]` |
 
 The CLI-only `[cli.*]` sections (including `[cli.target]`) belong in the client machine's `settings.toml`. They tell CLI commands how to reach a server. The server process does not read `[cli.*]` for its own binding or routing.
@@ -315,6 +315,33 @@ Setting both `name` and `email` skips the credential lookup. Setting one field o
 |---|---|---|
 | `name` | Git author and committer name | derived from the run's GitHub credential |
 | `email` | Git author and committer email | derived from the run's GitHub credential |
+
+### `[server.acp.agents.<id>]` section
+
+Declare the [ACP agents](/agents/acp#declare-agents-in-settings-toml) of the server's catalog, one table per agent, keyed by the agent's ID (lowercase letters, digits and hyphens). The server syncs each entry into the catalog at startup and whenever the file changes, so **Settings → ACP agents** lists them and run settings name them with `[run.agent.acp] id = "<id>"`.
+
+```toml title="settings.toml"
+[server.acp.agents.claude]
+display_name = "Claude"
+command = "claude-acp"
+
+[server.acp.agents.agy]
+display_name = "Antigravity"
+command = "agy-acp"
+model = "Gemini 4 Neon"
+```
+
+| Key | Description | Default |
+|---|---|---|
+| `command` | A shell-quoted command line that starts the agent. Set this or `config` | - |
+| `config` | The agent as a table with `command`, `args` and `env`, for arguments or environment variables | - |
+| `display_name` | The name the web UI shows | the ID |
+| `description` | A note the web UI shows | `Configured in settings.toml` |
+| `model` | The agent's default model, as a value the agent offers | the agent's own |
+| `reasoning_effort` | The agent's default reasoning effort | the agent's own |
+| `read_only_mode` | A session mode Ask Fabro selects, such as `plan` | none |
+
+`env` values in `config` are stored in the file as written. Prefer an [environment's](/reference/user-configuration) secrets for credentials.
 
 ### `[server.integrations.github]` section
 

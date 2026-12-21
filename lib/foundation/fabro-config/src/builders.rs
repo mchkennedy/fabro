@@ -264,6 +264,9 @@ pub struct ServerRuntimeSettings {
     pub server_settings:               ServerSettings,
     pub manifest_run_defaults:         RunLayer,
     pub manifest_environment_defaults: crate::MergeMap<crate::EnvironmentLayer>,
+    /// The `[server.acp.agents.*]` entries the settings file declares, for
+    /// the server to reconcile into its ACP agent catalog.
+    pub declared_acp_agents:           crate::MergeMap<crate::ServerAcpAgentLayer>,
     pub manifest_run_settings:         std::result::Result<RunNamespace, SharedError>,
     /// Operator catalog overlay, applied above the built-in and policy layers.
     pub llm_overlay:                   LlmLayer,
@@ -322,6 +325,12 @@ fn resolve_server_runtime_settings(
     let manifest_run_defaults = layer.run.clone().unwrap_or_default();
     let manifest_environment_defaults = layer.environments.clone();
     let llm_overlay = llm_overlay_from_layer(&layer);
+    let declared_acp_agents = layer
+        .server
+        .as_ref()
+        .and_then(|server| server.acp.as_ref())
+        .map(|acp| acp.agents.clone())
+        .unwrap_or_default();
     Ok(ServerRuntimeSettings {
         server_settings: ServerSettingsBuilder::from_layer(&layer)?,
         manifest_run_settings: RunSettingsBuilder::from_layer(&SettingsLayer {
@@ -332,6 +341,7 @@ fn resolve_server_runtime_settings(
         .map_err(|err| SharedError::new(anyhow::Error::new(err))),
         manifest_run_defaults,
         manifest_environment_defaults,
+        declared_acp_agents,
         llm_overlay,
     })
 }
@@ -728,6 +738,49 @@ provider = "docker"
             settings.run.environment.provider,
             SandboxProviderKind::DOCKER
         );
+    }
+
+    #[test]
+    fn server_runtime_settings_carries_declared_acp_agents() {
+        let settings = server_runtime_settings_from_toml(
+            r#"
+_version = 1
+
+[server.auth]
+methods = ["dev-token"]
+
+[server.acp.agents.agy]
+display_name = "Antigravity"
+command = "agy-acp"
+
+[server.acp.agents.helper]
+config = { command = "helper-acp", args = ["--stdio"], env = { MODE = "ci" } }
+"#,
+            None,
+            None,
+        )
+        .expect("server runtime settings should resolve");
+
+        let agents = settings.declared_acp_agents;
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents["agy"].command.as_deref(), Some("agy-acp"));
+        assert_eq!(agents["agy"].display_name.as_deref(), Some("Antigravity"));
+        let helper = agents["helper"].config.as_ref().expect("helper config");
+        assert_eq!(helper.command, "helper-acp");
+        assert_eq!(helper.args, vec!["--stdio"]);
+        assert_eq!(helper.env.get("MODE").map(String::as_str), Some("ci"));
+    }
+
+    #[test]
+    fn server_acp_agents_reject_unknown_keys() {
+        let err = server_runtime_settings_from_toml(
+            "_version = 1\n[server.acp.agents.agy]\ncommand = \"agy-acp\"\nfabro_mcp = \"off\"\n",
+            None,
+            None,
+        )
+        .err()
+        .expect("unknown key is refused");
+        assert!(format!("{err:#}").contains("fabro_mcp"), "{err:#}");
     }
 
     #[test]
