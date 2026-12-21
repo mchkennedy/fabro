@@ -3,8 +3,8 @@
 Status: proposal, revision 7. Two assessments were made independently from
 `main` at `2e6a717ef` (one by Claude, one by Gemini 4 Neon) and then compared.
 Section 9 records where they agreed, where they differed and what was taken
-from each. Revisions 2 to 7 apply the owner's decisions below. Nothing here
-is built.
+from each. Revisions 2 to 7 apply the owner's decisions below. What is built is
+under Progress.
 
 Owner decisions, 2026-12-21:
 
@@ -928,7 +928,7 @@ published to the real GitHub yet; phase 2 is the first time.
 
 The ledger is on the server: planned and past releases, what is in them, what is
 unreleased, and a cut that starts the `release` workflow. The web pages are the
-other half of the phase and are not built. The contract is in
+other half of the phase, below. The contract is in
 `fabro-api.yaml` under the `Releases` tag, and the TypeScript client is
 generated from it.
 
@@ -996,6 +996,56 @@ Known limits:
 - Stopping the server still ends a release run that waits at its gate, as phase
   0 found.
 
+### Phase 1 (web)
+
+A project has a Releases tab, each release has a page, and both work in demo
+mode. The public docs are in `docs/public/core-concepts/releases.mdx`.
+
+| Page | What it does |
+|---|---|
+| `/projects/:id` | Overview and Releases tabs, and a card for the release that needs attention: the one waiting, else the one being cut, else the next planned, else the last published. |
+| `/projects/:id/releases` | What is unreleased, with "Cut release" and "Refresh"; planned and open releases; the history, with releases made outside Fabro; tags that fit no track. |
+| `/projects/:id/releases/:release` | Status, details, changes, and what the status calls for: the stage and the run, the gate, the failure and "Cut again", or the notes and the GitHub Release. Edit, cancel, restore and delete. |
+| `/projects/:id/settings` | A Releases panel for the default track: name, tag prefix, version scheme and workflow. |
+
+Where it is, in `apps/fabro-web/app`: `routes/project-releases.tsx`,
+`routes/project-release.tsx`, `components/releases/`, and
+`components/projects/releases-panel.tsx`. `lib/releases.ts` has the rules, among
+them the message for each refusal of the API, and `lib/release-events.ts` keeps
+the pages current.
+
+Choices the plan left open:
+
+- **The gate is the run page's own dock**, with its queries and its answers. The
+  draft notes and the risk brief are read from the question's `context_display`,
+  split at the markers the workflow's `entry_ok` stage looks for. A workflow that
+  shows something else has it shown whole.
+- **Nothing polls for a release.** The pages listen to the run stream the app
+  already has open, and read the release again when its run changes status, stage
+  or question.
+- **Cutting a new version plans it first and then cuts it.** If only the cut is
+  refused, the planned release stays, and trying again cuts that one.
+- **A failed release says that it can be cut again**, also when the server was
+  stopped while it waited.
+
+The server changed only in demo mode: the demo's release runs have a page, the
+waiting one has its question and draft and is in the attention list, and a new
+release that was cut can be followed.
+
+Tests: `routes/release-pages.test.tsx` drives both pages over a stubbed API, in
+each status, through a cut, its refusals and an answered gate. The demo pages
+were also checked in a browser, at desktop and phone width. No page has been
+used with a real release run or the real GitHub.
+
+Known limits:
+
+- **There is no track switcher**, because no second track can be added yet. The
+  pages show the default track.
+- **A repository whose old tags fit no track** cannot choose its base in the web
+  UI. `base_tag` is only in the API.
+- **Without a stream item, a page is not refreshed.** A release made on GitHub
+  while the list is open shows after a reload or "Refresh".
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
@@ -1039,3 +1089,14 @@ Where the implementation differs from the decisions above, and why.
   what a track on another branch needs.
 - **A cut sends `planned_items` empty.** Nothing can be planned into a release
   before phase 4.
+
+### Phase 1 (web)
+
+- **Only the project's overview labels a waiting release as a release.** The
+  attention badge at the top of every page still shows it as a question of its
+  run. The label is worked out in the browser from the project's releases, and
+  the badge covers all projects.
+- **The evidence above the gate is the draft, the risk brief and the changes with
+  their runs.** The verification result, each change's spec, gates, size and cost
+  come from the runs and are not on the page. The reconciliation, the planner's
+  items and the launch dialog's picker need planned items, which are phase 2.
