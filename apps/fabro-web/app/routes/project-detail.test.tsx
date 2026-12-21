@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import type {
   AttentionItem,
   PaginatedRunList,
+  PaginatedReleaseList,
   Project,
   ProjectWorkflowCatalog,
 } from "@qltysh/fabro-api-client";
@@ -16,12 +17,14 @@ import {
   makeProjectRun,
   runPage,
 } from "../lib/project-fixtures";
+import { makeRelease, makeReleaseRun, releaseList } from "../lib/release-fixtures";
 import { setupReactTestEnv, textContent } from "../lib/test-utils";
 
 let project: Project | null = makeProject();
 let runs: PaginatedRunList = runPage([]);
 let catalog: ProjectWorkflowCatalog | null = makeCatalog();
 let attention: AttentionItem[] = [];
+let releases: PaginatedReleaseList = releaseList([]);
 let attentionMine: boolean[] = [];
 let renderer: TestRenderer.ReactTestRenderer;
 let teardown: () => void;
@@ -39,6 +42,7 @@ mock.module("../lib/queries", () => ({
     attentionMine.push(opts.mine ?? false);
     return { data: { data: attention }, isLoading: false, error: undefined };
   },
+  useReleases: () => ({ data: releases, isLoading: false, error: undefined }),
   useProjectWorkflows: () => ({
     data: catalog,
     isLoading: false,
@@ -79,6 +83,7 @@ describe("Project overview", () => {
     project = makeProject();
     catalog = makeCatalog();
     attention = [];
+    releases = releaseList([]);
     attentionMine = [];
   });
 
@@ -111,6 +116,31 @@ describe("Project overview", () => {
     render();
     expect(idBadges()).toHaveLength(0);
     expect(renderer.root.findAllByType("h2").some((node) => textContent(node) === "regcom")).toBe(true);
+  });
+
+  test("leads to the project's releases", () => {
+    const text = render();
+    expect(text).toContain("Nothing is planned or released yet.");
+    expect(
+      renderer.root.findAll((node) => node.type === "a" && node.props.href === "/projects/web-app/releases").length,
+    ).toBe(2);
+  });
+
+  test("shows the release waiting for approval, and labels its run as one", () => {
+    releases = releaseList([
+      makeRelease({ version: "1.7.0" }),
+      makeRelease({ status: "waiting_for_approval", run: makeReleaseRun() }),
+    ]);
+    attention = [makeAttentionItem({ kind: "question", run_id: "run-rel", title: "Release v1.5.0" })];
+    const text = render();
+    expect(text).toContain("Next release");
+    expect(text).toContain("Read the draft notes and answer");
+    expect(text).not.toContain("v1.7.0");
+    expect(
+      renderer.root.findAll((node) => node.type === "a" && node.props.href === "/projects/web-app/releases/rel-1.5.0")
+        .length,
+    ).toBe(2);
+    expect(renderer.root.findAll((node) => node.type === "a" && node.props.href === "/runs/run-rel").length).toBe(0);
   });
 
   test("says when nothing is running", () => {

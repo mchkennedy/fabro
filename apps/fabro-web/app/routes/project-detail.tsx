@@ -1,13 +1,6 @@
 import { useCallback, useState } from "react";
-import { Link, useParams } from "react-router";
-import {
-  ArrowPathIcon,
-  ArrowTopRightOnSquareIcon,
-  Cog6ToothIcon,
-  CubeTransparentIcon,
-  FolderIcon,
-} from "@heroicons/react/24/outline";
-import { PlusIcon } from "@heroicons/react/20/solid";
+import { Link } from "react-router";
+import { ArrowPathIcon } from "@heroicons/react/24/outline";
 import type {
   ListRunsSortEnum,
   Project,
@@ -20,24 +13,18 @@ import { Panel } from "../components/settings-panel";
 import { RunsListView } from "../components/runs-list/runs-list-view";
 import { DEFAULT_HIDDEN_RUN_LIST_COLUMNS } from "../components/runs-list/preferences";
 import type { ToggleableColumn } from "../components/runs-list/toggleable-column";
-import { EmptyState, ErrorState, LoadingState } from "../components/state";
+import { EmptyState, ErrorState } from "../components/state";
 import { AttentionPanel } from "../components/projects/attention-panel";
 import { LaunchDialog } from "../components/projects/launch-dialog";
-import { ProjectBreadcrumb } from "../components/projects/breadcrumb";
-import {
-  COMPACT_SECONDARY_BUTTON_CLASS,
-  PRIMARY_BUTTON_CLASS,
-  SECONDARY_BUTTON_CLASS,
-} from "../components/ui";
+import { ProjectHeader, ProjectPage } from "../components/projects/project-page";
+import { HeadlineReleasePanel } from "../components/releases/headline-panel";
+import { COMPACT_SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { ApiError, apiNullableData, projectsApi } from "../lib/api-client";
 import { formatRelativeTime } from "../lib/format";
-import {
-  ACTIVE_RUN_COLUMNS,
-  LAUNCH_SHORTCUTS,
-  launchTitle,
-  projectGithubUrl,
-} from "../lib/projects";
-import { useProject, useProjectRuns, useProjectWorkflows } from "../lib/queries";
+import { ACTIVE_RUN_COLUMNS } from "../lib/projects";
+import { useProjectRuns, useProjectWorkflows, useReleases } from "../lib/queries";
+import { useReleaseEvents } from "../lib/release-events";
+import { activeRunIds, RELEASES_PAGE_SIZE } from "../lib/releases";
 import { useTickingNow } from "../lib/time";
 
 export const handle = { hideHeader: true, wide: true };
@@ -49,52 +36,19 @@ export function meta() {
 const ACTIVE_REFRESH_MS = 10_000;
 
 export default function ProjectDetail() {
-  const { id } = useParams<{ id: string }>();
-  const projectQuery = useProject(id);
-
-  if (projectQuery.error) {
-    return (
-      <div className="py-12">
-        <ErrorState
-          title="Couldn't load this project"
-          description="The server returned an error. Try again in a moment."
-          onRetry={() => void projectQuery.mutate()}
-        />
-      </div>
-    );
-  }
-  if (projectQuery.isLoading) return <LoadingState label="Loading project…" />;
-  if (!projectQuery.data) {
-    return (
-      <div className="py-12">
-        <EmptyState
-          icon={FolderIcon}
-          title="Project not found"
-          description="It may have been deleted."
-          action={
-            <Link to="/projects" className="text-sm text-mint hover:text-fg">
-              Back to projects
-            </Link>
-          }
-        />
-      </div>
-    );
-  }
-
-  return <ProjectOverview project={projectQuery.data} />;
+  return <ProjectPage>{(project) => <ProjectOverview project={project} />}</ProjectPage>;
 }
 
 function ProjectOverview({ project }: { project: Project }) {
   const catalog = useProjectWorkflows(project.id);
+  const releases = useReleases(project.id, { limit: RELEASES_PAGE_SIZE, offset: 0 });
   const [launching, setLaunching] = useState<ProjectWorkflow | null>(null);
-  const workflows = catalog.data?.workflows ?? [];
-  const shortcuts = LAUNCH_SHORTCUTS.flatMap((slug) =>
-    workflows.filter((workflow) => workflow.slug === slug),
-  );
+  useReleaseEvents(project.id, activeRunIds(releases.data?.data ?? []));
   return (
     <div className="space-y-6">
-      <ProjectHeader project={project} shortcuts={shortcuts} onLaunch={setLaunching} />
-      <AttentionPanel projectId={project.id} />
+      <ProjectHeader project={project} tab="overview" />
+      <AttentionPanel project={project} releases={releases.data?.data} />
+      <HeadlineReleasePanel project={project} releases={releases.data} error={releases.error} />
       <ActiveRunsPanel project={project} />
       <WorkflowsPanel project={project} catalog={catalog} onLaunch={setLaunching} />
       <RecentRuns project={project} />
@@ -105,68 +59,6 @@ function ProjectOverview({ project }: { project: Project }) {
           onClose={() => setLaunching(null)}
         />
       ) : null}
-    </div>
-  );
-}
-
-function ProjectHeader({
-  project,
-  shortcuts,
-  onLaunch,
-}: {
-  project: Project;
-  shortcuts: ProjectWorkflow[];
-  onLaunch: (workflow: ProjectWorkflow) => void;
-}) {
-  return (
-    <div className="space-y-4">
-      <ProjectBreadcrumb project={project} />
-      <div className="flex flex-wrap items-start gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-3">
-            <h2 className="text-xl font-semibold text-fg">{project.name}</h2>
-            {project.id !== project.name ? (
-              <span className="font-mono text-xs text-fg-muted">{project.id}</span>
-            ) : null}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-xs text-fg-muted">
-            <a
-              href={projectGithubUrl(project)}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-1.5 hover:text-fg-2"
-            >
-              <FolderIcon className="size-3.5" aria-hidden="true" />
-              {project.repository} · {project.default_branch}
-              <ArrowTopRightOnSquareIcon className="size-3" aria-hidden="true" />
-            </a>
-            <span className="flex items-center gap-1.5">
-              <CubeTransparentIcon className="size-3.5" aria-hidden="true" />
-              {project.environment_id}
-            </span>
-          </div>
-        </div>
-        <div className="flex shrink-0 gap-2">
-          <Link
-            to={`/projects/${encodeURIComponent(project.id)}/settings`}
-            className={SECONDARY_BUTTON_CLASS}
-          >
-            <Cog6ToothIcon className="size-4" aria-hidden="true" />
-            Settings
-          </Link>
-          {shortcuts.map((workflow, index) => (
-              <button
-                key={workflow.slug}
-                type="button"
-                onClick={() => onLaunch(workflow)}
-                className={index === 0 ? PRIMARY_BUTTON_CLASS : SECONDARY_BUTTON_CLASS}
-              >
-                <PlusIcon className="size-4" aria-hidden="true" />
-                {launchTitle(workflow.slug)}
-              </button>
-            ))}
-        </div>
-      </div>
     </div>
   );
 }

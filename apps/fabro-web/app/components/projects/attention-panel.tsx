@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import type { AttentionItem, AttentionKind } from "@qltysh/fabro-api-client";
+import type { AttentionItem, AttentionKind, Project, Release } from "@qltysh/fabro-api-client";
 
 import { formatRelativeTime } from "../../lib/format";
 import { useProjectAttention } from "../../lib/queries";
+import { releasePath } from "../../lib/releases";
 import { useTickingNow } from "../../lib/time";
 import { Panel } from "../settings-panel";
 
@@ -23,10 +24,14 @@ export const ATTENTION_KIND_CLASSES: Record<AttentionKind, string> = {
   failed: "text-coral",
 };
 
-/** Runs on the project waiting on a person: questions, approvals, failures. */
-export function AttentionPanel({ projectId }: { projectId: string }) {
+/**
+ * Runs on the project waiting on a person: questions, approvals, failures. A
+ * run that is the approval of one of `releases` is labelled as a release and
+ * opens the release's page.
+ */
+export function AttentionPanel({ project, releases }: { project: Project; releases?: Release[] }) {
   const [mine, setMine] = useState(false);
-  const attention = useProjectAttention(projectId, { mine, refreshInterval: REFRESH_MS });
+  const attention = useProjectAttention(project.id, { mine, refreshInterval: REFRESH_MS });
   const now = useTickingNow(true, 15_000);
   const items = attention.data?.data ?? [];
   return (
@@ -61,20 +66,41 @@ export function AttentionPanel({ projectId }: { projectId: string }) {
           {mine ? "Nothing of yours needs a response." : "Nothing needs a response."}
         </p>
       ) : (
-        items.map((item) => <AttentionRow key={`${item.kind}-${item.run_id}`} item={item} now={now} />)
+        items.map((item) => {
+          const release = releases?.find(
+            ({ run, status }) => status === "waiting_for_approval" && run?.id === item.run_id,
+          );
+          return (
+            <AttentionRow
+              key={`${item.kind}-${item.run_id}`}
+              item={item}
+              now={now}
+              releaseTo={release ? releasePath(project, release) : undefined}
+            />
+          );
+        })
       )}
     </Panel>
   );
 }
 
-export function AttentionRow({ item, now }: { item: AttentionItem; now: number }) {
+export function AttentionRow({
+  item,
+  now,
+  releaseTo,
+}: {
+  item: AttentionItem;
+  now: number;
+  /** The page of the release this run is the approval of. */
+  releaseTo?: string;
+}) {
   return (
     <Link
-      to={`/runs/${encodeURIComponent(item.run_id)}`}
+      to={releaseTo ?? `/runs/${encodeURIComponent(item.run_id)}`}
       className="flex items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-overlay"
     >
       <span className={`w-20 shrink-0 text-xs font-medium ${ATTENTION_KIND_CLASSES[item.kind]}`}>
-        {ATTENTION_KIND_LABELS[item.kind]}
+        {releaseTo ? "Release" : ATTENTION_KIND_LABELS[item.kind]}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-fg-2">{item.title}</span>

@@ -3,7 +3,7 @@ import TestRenderer, { act } from "react-test-renderer";
 import { MemoryRouter } from "react-router";
 import type { AttentionItem } from "@qltysh/fabro-api-client";
 
-import { makeAttentionItem } from "../../lib/project-fixtures";
+import { makeAttentionItem, makeProject } from "../../lib/project-fixtures";
 import { setupReactTestEnv, textContent } from "../../lib/test-utils";
 
 let attention: AttentionItem[] = [];
@@ -43,7 +43,7 @@ describe("AttentionPanel", () => {
     act(() => {
       renderer = TestRenderer.create(
         <MemoryRouter>
-          <AttentionPanel projectId="web-app" />
+          <AttentionPanel project={makeProject()} />
         </MemoryRouter>,
       );
     });
