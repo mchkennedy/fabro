@@ -1822,7 +1822,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1936,7 +1936,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1998,7 +1998,7 @@ dependencies = [
  "fabro-acp",
  "fabro-types",
  "nix 0.30.1",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-host",
  "serde",
  "serde_json",
@@ -2045,7 +2045,7 @@ dependencies = [
  "progenitor-client",
  "regress",
  "reqwest 0.13.4",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2185,7 +2185,7 @@ dependencies = [
  "ring",
  "rmcp",
  "rustls",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-host",
  "scopeguard",
  "semver",
@@ -2597,7 +2597,7 @@ dependencies = [
  "petri-runtime",
  "petri-store",
  "petri-testkit",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-daytona",
  "sandbox-driver-docker",
  "sandbox-driver-host",
@@ -2747,10 +2747,10 @@ dependencies = [
  "percent-encoding",
  "rand 0.9.4",
  "reqwest 0.12.28",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-host",
  "sandbox-driver-protocol",
- "sandbox-driver-testing",
+ "sandbox-driver-testing 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2954,7 +2954,7 @@ dependencies = [
  "hex",
  "lithos-llm",
  "pebble-coding-agent",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3061,7 +3061,7 @@ dependencies = [
  "httpmock",
  "lithos-llm",
  "pebble-coding-agent",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-host",
  "scopeguard",
  "serde",
@@ -3874,7 +3874,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -4388,7 +4388,7 @@ checksum = "6373607a59f0be73a39b6fe456b8192fcc3585f602af20751600e974dd455e77"
 [[package]]
 name = "lithos-llm"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/lithos-llm?branch=main#f7a6a52fcaaecfaefa26dc697d0239b764a4a052"
+source = "git+https://github.com/lithoscomputer/lithos-llm?branch=main#ade83a2ca266cf540b3d331a374f2a6a8a03da4b"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -4685,7 +4685,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5179,7 +5179,7 @@ checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
 [[package]]
 name = "pebble-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble?branch=main#03a33a2b3d1c5aaa10b553e71f95af0c131f36e1"
+source = "git+https://github.com/lithoscomputer/pebble?branch=main#f8eb8aad7a649648e6304809e3081d6282001f92"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5225,7 +5225,7 @@ dependencies = [
 [[package]]
 name = "pebble-coding-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble?branch=main#03a33a2b3d1c5aaa10b553e71f95af0c131f36e1"
+source = "git+https://github.com/lithoscomputer/pebble?branch=main#f8eb8aad7a649648e6304809e3081d6282001f92"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5234,8 +5234,8 @@ dependencies = [
  "reqwest 0.13.4",
  "rmcp",
  "rustix",
- "sandbox-driver",
- "sandbox-driver-testing",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7)",
+ "sandbox-driver-testing 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5267,7 +5267,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "petri-attractor-steps"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "globset",
@@ -5298,7 +5298,7 @@ dependencies = [
 [[package]]
 name = "petri-driver"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -5318,7 +5318,7 @@ dependencies = [
 [[package]]
 name = "petri-engine"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "petri-ir",
  "serde",
@@ -5330,7 +5330,7 @@ dependencies = [
 [[package]]
 name = "petri-execution"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5354,7 +5354,7 @@ dependencies = [
 [[package]]
 name = "petri-executor"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "libc",
@@ -5369,12 +5369,12 @@ dependencies = [
 [[package]]
 name = "petri-executor-sandbox"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "petri-executor",
  "petri-ir",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-daytona-config",
  "sandbox-driver-docker-config",
  "sandbox-driver-protocol",
@@ -5391,7 +5391,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "marked-yaml",
  "petri-ir",
@@ -5405,7 +5405,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-attractor"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "minijinja",
  "petri-frontend",
@@ -5422,7 +5422,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-fabro"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "petri-frontend",
  "petri-frontend-attractor",
@@ -5438,7 +5438,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-native"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "petri-frontend",
  "petri-ir",
@@ -5449,7 +5449,7 @@ dependencies = [
 [[package]]
 name = "petri-ir"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "regex",
  "serde",
@@ -5462,7 +5462,7 @@ dependencies = [
 [[package]]
 name = "petri-runtime"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5483,7 +5483,7 @@ dependencies = [
 [[package]]
 name = "petri-steps"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "petri-executor",
@@ -5499,7 +5499,7 @@ dependencies = [
 [[package]]
 name = "petri-store"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -5514,7 +5514,7 @@ dependencies = [
 [[package]]
 name = "petri-testkit"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=feat%2Facp-stage-telemetry#983182eafdd4760fa66517f1e14820fa0aba17b6"
+source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5524,7 +5524,7 @@ dependencies = [
  "petri-ir",
  "petri-steps",
  "petri-store",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-host",
  "serde",
  "serde_json",
@@ -5853,7 +5853,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6293,7 +6293,7 @@ dependencies = [
  "errno 0.3.14",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6352,7 +6352,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6415,6 +6415,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "sandbox-driver"
+version = "0.1.0"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?rev=2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7#2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "globset",
+ "humantime",
+ "jsonschema",
+ "rand 0.10.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.23",
+ "tracing",
+]
+
+[[package]]
 name = "sandbox-driver-daytona"
 version = "0.1.0"
 source = "git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6#1da4959f6890a1c80adaef5240d333110d5b89f6"
@@ -6428,7 +6448,7 @@ dependencies = [
  "hmac 0.12.1",
  "rand 0.10.1",
  "reqwest 0.13.4",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-daytona-config",
  "sandbox-driver-docker",
  "sandbox-driver-docker-config",
@@ -6461,7 +6481,7 @@ dependencies = [
  "async-trait",
  "bollard",
  "futures-util",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-docker-config",
  "sandbox-driver-protocol",
  "serde",
@@ -6490,7 +6510,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "nix 0.30.1",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "sandbox-driver-protocol",
  "serde",
  "serde_json",
@@ -6509,7 +6529,7 @@ dependencies = [
  "base64",
  "nix 0.30.1",
  "rand 0.10.1",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6524,7 +6544,19 @@ version = "0.1.0"
 source = "git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6#1da4959f6890a1c80adaef5240d333110d5b89f6"
 dependencies = [
  "async-trait",
- "sandbox-driver",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=1da4959f6890a1c80adaef5240d333110d5b89f6)",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "sandbox-driver-testing"
+version = "0.1.0"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?rev=2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7#2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7"
+dependencies = [
+ "async-trait",
+ "sandbox-driver 0.1.0 (git+https://github.com/lithoscomputer/sandbox-driver?rev=2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7)",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -7006,7 +7038,7 @@ version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
- "errno 0.3.14",
+ "errno 0.2.8",
  "libc",
 ]
 
@@ -7484,7 +7516,7 @@ dependencies = [
  "getrandom 0.4.1",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7519,7 +7551,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8566,7 +8598,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

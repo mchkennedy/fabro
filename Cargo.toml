@@ -115,13 +115,13 @@ pebble-cli-core = { git = "https://github.com/lithoscomputer/pebble", branch = "
 # They track the `mchkennedy/petri` fork's `main` (the ACP settings default,
 # ACP prompts and hooks, and ACP model selection); return them to
 # lithoscomputer/petri `main` once that work is merged there.
-petri_runtime = { git = "https://github.com/mchkennedy/petri.git", branch = "feat/acp-stage-telemetry", package = "petri-runtime" }
-petri_execution = { git = "https://github.com/mchkennedy/petri.git", branch = "feat/acp-stage-telemetry", package = "petri-execution" }
-petri_store = { git = "https://github.com/mchkennedy/petri.git", branch = "feat/acp-stage-telemetry", package = "petri-store" }
-petri_attractor_steps = { git = "https://github.com/mchkennedy/petri.git", branch = "feat/acp-stage-telemetry", package = "petri-attractor-steps" }
-petri_frontend_attractor = { git = "https://github.com/mchkennedy/petri.git", branch = "feat/acp-stage-telemetry", package = "petri-frontend-attractor" }
-petri_frontend_fabro = { git = "https://github.com/mchkennedy/petri.git", branch = "feat/acp-stage-telemetry", package = "petri-frontend-fabro" }
-petri_testkit = { git = "https://github.com/mchkennedy/petri.git", branch = "feat/acp-stage-telemetry", package = "petri-testkit" }
+petri_runtime = { git = "https://github.com/mchkennedy/petri.git", branch = "main", package = "petri-runtime" }
+petri_execution = { git = "https://github.com/mchkennedy/petri.git", branch = "main", package = "petri-execution" }
+petri_store = { git = "https://github.com/mchkennedy/petri.git", branch = "main", package = "petri-store" }
+petri_attractor_steps = { git = "https://github.com/mchkennedy/petri.git", branch = "main", package = "petri-attractor-steps" }
+petri_frontend_attractor = { git = "https://github.com/mchkennedy/petri.git", branch = "main", package = "petri-frontend-attractor" }
+petri_frontend_fabro = { git = "https://github.com/mchkennedy/petri.git", branch = "main", package = "petri-frontend-fabro" }
+petri_testkit = { git = "https://github.com/mchkennedy/petri.git", branch = "main", package = "petri-testkit" }
 sentry = { version = "0.35", default-features = false, features = ["backtrace", "contexts", "ureq", "rustls"] }
 fork = "0.2"
 exec = "0.3"
