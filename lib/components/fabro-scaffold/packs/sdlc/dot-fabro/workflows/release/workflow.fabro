@@ -148,6 +148,8 @@ except ValueError as error:
     fail('planned_items is not JSON: ' + str(error))
 if not isinstance(planned, list) or not all(isinstance(item, dict) and (item.get('title') or item.get('slug')) for item in planned):
     fail('planned_items must be a JSON array of objects, each with a title or a slug')
+if not all(isinstance(item.get('pull_requests') or [], list) for item in planned):
+    fail('pull_requests of a planned item must be a list of numbers')
 
 DEPENDENCIES = set('package.json package-lock.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb cargo.toml cargo.lock go.mod go.sum pyproject.toml uv.lock poetry.lock pipfile pipfile.lock gemfile gemfile.lock composer.json composer.lock pom.xml build.gradle build.gradle.kts'.split())
 AUTH = set('auth authn authz authentication authorization oauth oauth2 login signin session sessions password passwords permission permissions rbac sso jwt'.split())
@@ -167,9 +169,12 @@ def risks_of(path):
     if path.startswith(CI):
         yield 'ci'
 
-# Whether a change belongs to a planned item: it touches the item's spec or
-# plan, or its message names the item's slug, issue, tracker key or title.
-def belongs(item, message, files):
+# Whether a change belongs to a planned item: it is one of the item's pull
+# requests, it touches the item's spec or plan, or its message names the
+# item's slug, issue, tracker key or title.
+def belongs(item, pull_request, message, files):
+    if pull_request and pull_request in (item.get('pull_requests') or []):
+        return True
     slug, title, key = (str(item.get(name) or '') for name in ('slug', 'title', 'key'))
     words = [slug] if slug else []
     if re.fullmatch('[A-Z][A-Z0-9]*-[0-9]+', key):
@@ -198,13 +203,14 @@ for record in log.split(chr(30))[1:]:
     for path in files:
         for risk in risks_of(path):
             risks.setdefault(risk, []).append(path)
-    items = [index for index, item in enumerate(planned) if belongs(item, message, files)]
+    pull_request = int((merge or squash)[1]) if merge or squash else None
+    items = [index for index, item in enumerate(planned) if belongs(item, pull_request, message, files)]
     included.update(items)
     changes.append(dict(
         commit=sha,
         title=lines[1] if merge and len(lines) > 1 else lines[0],
         author=author,
-        pull_request=int((merge or squash)[1]) if merge or squash else None,
+        pull_request=pull_request,
         specs=[path for path in files if path in at_head and not path.endswith(('/TEMPLATE.md', '.gaps.md'))],
         planned=[planned[index].get('title') or planned[index]['slug'] for index in items],
         risks=risks,

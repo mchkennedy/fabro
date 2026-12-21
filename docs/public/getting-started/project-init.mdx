@@ -169,7 +169,7 @@ It never commits to a branch, moves one, or moves a published tag. If the checks
 | `head_sha` | The commit the run starts from. Give the full SHA to release another one |
 | `track` | The version's suffix, such as `beta`, or `production` |
 | `prerelease` | `true` when the version has a suffix |
-| `planned_items` | Nothing was planned. Otherwise a JSON array of `{title, slug, url}`, which the inventory compares with what is in the release |
+| `planned_items` | Nothing was planned. Otherwise a JSON array of `{title, slug, url, pull_requests}`, which the inventory compares with what is in the release. Fabro fills it in when you cut a release from the project's page |
 
 To change how entries read, edit `prompts/changelog.md` and `changelog-template.md` in `.fabro/workflows/release/`.
 

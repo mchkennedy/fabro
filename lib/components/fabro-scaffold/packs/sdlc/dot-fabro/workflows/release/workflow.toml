@@ -12,7 +12,7 @@ base_tag = ""      # the latest earlier release reachable from the commit
 head_sha = ""      # the commit the run starts from
 track = ""         # the version's suffix (`beta`), else `production`
 prerelease = ""    # true when the version has a suffix, else false
-planned_items = "" # a JSON array of {title, slug, url}; none were planned
+planned_items = "" # a JSON array of {title, slug, url, pull_requests}; none were planned
 
 # A release opens no pull request. The candidate is a commit that is already
 # in the repository, and the version is its tag.

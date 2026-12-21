@@ -58,7 +58,7 @@ Needs attention:
 | `head_sha` | The commit the run starts from. Give the full SHA to release another one |
 | `track` | The version's suffix, such as `beta`, or `production` |
 | `prerelease` | `true` when the version has a suffix |
-| `planned_items` | Nothing was planned. Otherwise a JSON array such as `[{"title": "Dark mode", "slug": "dark-mode"}]`, which the inventory compares with what is in the release |
+| `planned_items` | Nothing was planned. Otherwise a JSON array such as `[{"title": "Dark mode", "slug": "dark-mode", "pull_requests": [12]}]`, which the inventory compares with what is in the release |
 
 - The workflow never commits to your branch or moves it. If a check has to change a file to pass, the run stops: merge the fix and release again.
 - `workflows/release/prompts/changelog.md` says how the entry is written, and `workflows/release/changelog-template.md` gives it its shape. Edit both to suit the project.

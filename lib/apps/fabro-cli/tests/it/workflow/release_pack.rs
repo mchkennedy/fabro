@@ -379,6 +379,7 @@ fn the_inventory_sorts_the_changes() {
         "src/userAuth.ts",
         "db/migrations/001.sql",
     ]);
+    let fixed = project.commit("upstream", "Round totals down (#9)", &["src/totals.ts"]);
     let direct = project.commit("upstream", "Bump a library\n\nFixes ENG-12", &[
         "package.json",
         "authors.txt",
@@ -388,7 +389,9 @@ fn the_inventory_sorts_the_changes() {
     let planned = r#"[
         {"title": "Dark theme", "slug": "dark-mode"},
         {"title": "Library", "key": "ENG-12"},
-        {"title": "Search", "slug": "search", "url": "https://github.com/acme/app/issues/80"}
+        {"title": "Checkout", "key": "01kd0xw7v4q3z8m2n5p6r7s8t9", "pull_requests": [9]},
+        {"title": "Search", "slug": "search", "url": "https://github.com/acme/app/issues/80",
+         "pull_requests": [80]}
     ]"#;
 
     let release = project.candidate(&[version]).updates()["release"].to_string();
@@ -398,7 +401,7 @@ fn the_inventory_sorts_the_changes() {
         &release,
         None,
     );
-    ran.assert_ok("3 changes");
+    ran.assert_ok("4 changes");
     let manifest: Value = serde_json::from_str(
         &std::fs::read_to_string(project.dir("work/.git/fabro-release/manifest.json"))
             .expect("the manifest writes"),
@@ -412,7 +415,11 @@ fn the_inventory_sorts_the_changes() {
             .map(|item| item["title"].as_str().expect("a title"))
             .collect::<Vec<_>>()
     };
-    assert_eq!(titles("planned_and_included"), ["Dark theme", "Library"]);
+    assert_eq!(titles("planned_and_included"), [
+        "Dark theme",
+        "Library",
+        "Checkout"
+    ]);
     assert_eq!(titles("planned_and_missing"), ["Search"]);
     assert_eq!(manifest["included_and_unplanned"], json!([squashed]));
     assert_eq!(manifest["risky"], json!([direct, squashed]));
@@ -422,14 +429,16 @@ fn the_inventory_sorts_the_changes() {
         json!({"dependencies": ["package.json"]})
     );
     assert_eq!(changes[0]["pull_request"], Value::Null);
+    assert_eq!(changes[1]["commit"], json!(fixed));
+    assert_eq!(changes[1]["planned"], json!(["Checkout"]));
     assert_eq!(
-        changes[1]["risks"],
+        changes[2]["risks"],
         json!({"migrations": ["db/migrations/001.sql"], "auth": ["src/userAuth.ts"]})
     );
-    assert_eq!(changes[1]["pull_request"], 8);
-    assert_eq!(changes[2]["title"], "Add a dark mode");
-    assert_eq!(changes[2]["pull_request"], 7);
-    assert_eq!(changes[2]["specs"], json!(["docs/specs/dark-mode.md"]));
+    assert_eq!(changes[2]["pull_request"], 8);
+    assert_eq!(changes[3]["title"], "Add a dark mode");
+    assert_eq!(changes[3]["pull_request"], 7);
+    assert_eq!(changes[3]["specs"], json!(["docs/specs/dark-mode.md"]));
     assert_eq!(
         project.git("work", &["status", "--porcelain"]),
         "",
@@ -440,6 +449,7 @@ fn the_inventory_sorts_the_changes() {
         ("nope", "not JSON"),
         ("{}", "JSON array of objects"),
         (r#"[{"url": "x"}]"#, "JSON array of objects"),
+        (r#"[{"title": "x", "pull_requests": 9}]"#, "list of numbers"),
     ] {
         project
             .run(
