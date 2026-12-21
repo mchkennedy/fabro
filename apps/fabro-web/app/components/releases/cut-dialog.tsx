@@ -1,14 +1,16 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
-import type { Project, Release } from "@qltysh/fabro-api-client";
+import type { Project, Release, UntrackedTag } from "@qltysh/fabro-api-client";
 
 import {
   describeReleaseError,
   formatReleaseDate,
   releasePath,
+  RELEASES_PAGE_SIZE,
   type ReleaseErrorView,
 } from "../../lib/releases";
+import { useReleases, useUnreleased } from "../../lib/queries";
 import { Label } from "../settings-panel";
 import { useToast } from "../toast";
 import { INPUT_CLASS, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../ui";
@@ -27,11 +29,14 @@ export function CutDialog({
   project,
   releases,
   suggestedVersion,
+  track,
   onClose,
 }: {
   project: Project;
   releases: Release[];
   suggestedVersion?: string;
+  /** The track of a new release. The default one without it. */
+  track?: string;
   onClose: () => void;
 }) {
   const navigate = useNavigate();
@@ -43,6 +48,9 @@ export function CutDialog({
   const [planned, setPlanned] = useState<Release | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<ReleaseErrorView | null>(null);
+
+  const [baseTag, setBaseTag] = useState("");
+  const first = useFirstBase(project, releases[0]?.track_id ?? track);
 
   const existing = planned ?? releases.find((release) => release.id === chosen);
   const label = existing?.tag ?? version.trim();
@@ -58,10 +66,13 @@ export function CutDialog({
     let release = existing;
     try {
       if (!release) {
-        release = await writes.plan({ version: version.trim() });
+        release = await writes.plan({
+          version: version.trim(),
+          ...(track ? { track } : {}),
+        });
         setPlanned(release);
       }
-      const cut = await writes.cut(release);
+      const cut = await writes.cut(release, baseTag || undefined);
       toast.push({ message: `Cutting ${cut.tag}.` });
       onClose();
       void navigate(releasePath(project, cut));
@@ -137,6 +148,31 @@ export function CutDialog({
                   <p className="mt-1 text-xs/5 text-fg-3">Without the tag prefix.</p>
                 </div>
               ) : null}
+              {first ? (
+                <div>
+                  <label htmlFor="cut-base" className="text-sm text-fg-2">
+                    <Label optional>Changes since</Label>
+                  </label>
+                  <select
+                    id="cut-base"
+                    value={baseTag}
+                    onChange={(event) => setBaseTag(event.target.value)}
+                    disabled={pending}
+                    className={`${INPUT_CLASS} mt-1.5 font-mono`}
+                  >
+                    <option value="">The start of the repository</option>
+                    {first.map((tag) => (
+                      <option key={tag.name} value={tag.name}>
+                        {tag.name}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-xs/5 text-fg-3">
+                    No earlier tag fits this project's tag prefix and version scheme. Choose the tag
+                    of the last release, so that only what came after it is in the notes.
+                  </p>
+                </div>
+              ) : null}
               {planned && error ? (
                 <p className="text-sm text-fg-3">
                   {planned.tag} is planned, but it was not cut. You can try again here, or cut it
@@ -163,6 +199,17 @@ export function CutDialog({
       </div>
     </Dialog>
   );
+}
+
+/**
+ * The tags a track's first release can follow, when the repository has tags
+ * and none of them is a release of the track. Null when there is no choice.
+ */
+function useFirstBase(project: Project, track: string | undefined): UntrackedTag[] | null {
+  const unreleased = useUnreleased(project.id, track);
+  const releases = useReleases(project.id, { limit: RELEASES_PAGE_SIZE, offset: 0, track });
+  const tags = releases.data?.untracked_tags.data ?? [];
+  return unreleased.data?.base_tag === null && tags.length > 0 ? tags : null;
 }
 
 function Choice({

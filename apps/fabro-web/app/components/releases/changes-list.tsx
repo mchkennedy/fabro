@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import type { Project, ReleaseChange, ReleaseChangeList } from "@qltysh/fabro-api-client";
 
-import { formatRelativeTime } from "../../lib/format";
+import { formatRelativeTime, formatUsdMicros } from "../../lib/format";
 import { plural } from "../../lib/plural";
 import { commitUrl, countFromRuns } from "../../lib/releases";
 
@@ -19,9 +19,18 @@ export function changesSummary(changes: ReleaseChangeList): string {
 }
 
 /** The changes of a release or of what is not released, as rows of a panel. */
-export function ChangesList({ project, changes }: { project: Project; changes: ReleaseChangeList }) {
+export function ChangesList({
+  project,
+  changes,
+  collapsed = COLLAPSED_CHANGES,
+}: {
+  project: Project;
+  changes: ReleaseChangeList;
+  /** How many are shown before the rest is asked for. */
+  collapsed?: number;
+}) {
   const [showAll, setShowAll] = useState(false);
-  const shown = showAll ? changes.data : changes.data.slice(0, COLLAPSED_CHANGES);
+  const shown = showAll ? changes.data : changes.data.slice(0, collapsed);
   return (
     <>
       {shown.map((change) => (
@@ -46,6 +55,7 @@ export function ChangesList({ project, changes }: { project: Project; changes: R
 }
 
 function ChangeRow({ project, change }: { project: Project; change: ReleaseChange }) {
+  const cost = formatUsdMicros(change.run?.cost_usd_micros);
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-sm">
       <div className="min-w-0 flex-[1_1_18rem]">
@@ -63,6 +73,7 @@ function ChangeRow({ project, change }: { project: Project; change: ReleaseChang
           </a>
           <span>{change.author.login ?? change.author.name}</span>
           {change.committed_at ? <span>{formatRelativeTime(change.committed_at)}</span> : null}
+          {cost ? <span title="What the run cost">{cost}</span> : null}
         </div>
       </div>
       {change.pull_request ? (

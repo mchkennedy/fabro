@@ -10,6 +10,7 @@ import { ProjectPage } from "../components/projects/project-page";
 import { ChangesList, changesSummary } from "../components/releases/changes-list";
 import { CutDialog } from "../components/releases/cut-dialog";
 import { GateEvidence } from "../components/releases/gate-evidence";
+import { PlanPanel } from "../components/releases/plan-panel";
 import { ReleaseError } from "../components/releases/release-error";
 import { ReleaseFormDialog } from "../components/releases/release-form-dialog";
 import {
@@ -22,7 +23,8 @@ import { Muted, Panel, Row } from "../components/settings-panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { useToast } from "../components/toast";
 import { ConfirmDialog, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../components/ui";
-import { useRelease, useRunQuestions, useUnreleased } from "../lib/queries";
+import { activeItemRunIds } from "../lib/planning";
+import { useRelease, useReleaseTracks, useRunQuestions, useUnreleased } from "../lib/queries";
 import { useReleaseEvents } from "../lib/release-events";
 import {
   activeRunIds,
@@ -32,6 +34,7 @@ import {
   compareUrl,
   describeReleaseError,
   formatReleaseDate,
+  formatUtcMoment,
   isReleaseActive,
   releasesPath,
 } from "../lib/releases";
@@ -83,7 +86,10 @@ function LoadRelease({ project, reference }: { project: Project; reference: stri
 }
 
 function ReleasePage({ project, release }: { project: Project; release: Release }) {
-  useReleaseEvents(project.id, activeRunIds([release]));
+  useReleaseEvents(project.id, [
+    ...activeRunIds([release]),
+    ...activeItemRunIds(release.plan?.items ?? []),
+  ]);
   const waiting = release.status === "waiting_for_approval" && release.run !== null;
   const questions = useRunQuestions(release.run?.id, waiting);
   const pending = waiting ? (questions.data ?? []) : [];
@@ -94,6 +100,7 @@ function ReleasePage({ project, release }: { project: Project; release: Release 
     <div className="space-y-6">
       <ReleaseHeader project={project} release={release} />
       <StatusNotice release={release} answered={waiting && questions.data?.length === 0} />
+      <PlanPanel project={project} release={release} />
       {release.run && gate ? <GateEvidence runId={release.run.id} question={gate} /> : null}
       <NotesPanel release={release} />
       <DetailsPanel project={project} release={release} />
@@ -277,12 +284,7 @@ const NOTICE_CLASS = "rounded-md border border-line bg-panel/40 px-4 py-3 text-s
 function StatusNotice({ release, answered }: { release: Release; answered: boolean }) {
   switch (release.status) {
     case "planned":
-      return (
-        <p className={NOTICE_CLASS}>
-          Not cut yet. Cutting it checks the newest commit, drafts the release notes and asks for
-          approval before anything is published.
-        </p>
-      );
+      return <PlannedNotice release={release} />;
     case "in_progress":
       return (
         <p role="status" className={NOTICE_CLASS}>
@@ -305,24 +307,7 @@ function StatusNotice({ release, answered }: { release: Release; answered: boole
         </p>
       );
     case "approved":
-      return (
-        <p role="status" className={NOTICE_CLASS}>
-          {approvedDetail(release).replace(/\.$/, "")}.
-          {release.pull_request ? (
-            <>
-              {" "}
-              <a
-                href={release.pull_request.url}
-                target="_blank"
-                rel="noreferrer"
-                className="text-teal-300 hover:text-teal-500"
-              >
-                Open pull request #{release.pull_request.number}
-              </a>
-            </>
-          ) : null}
-        </p>
-      );
+      return <ApprovedNotice release={release} />;
     case "failed":
       return (
         <div className="space-y-2">
@@ -338,6 +323,19 @@ function StatusNotice({ release, answered }: { release: Release; answered: boole
             {release.tag} was not tagged. “Cut again” starts a new run on the newest commit, with
             this version. A run that was waiting for approval also ends here when the Fabro server
             is stopped or upgraded; cutting again is all it needs.
+            {release.pull_request ? (
+              <>
+                {" "}
+                <a
+                  href={release.pull_request.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-mint hover:text-fg"
+                >
+                  Open pull request #{release.pull_request.number}
+                </a>
+              </>
+            ) : null}
           </p>
         </div>
       );
@@ -359,6 +357,97 @@ function StatusNotice({ release, answered }: { release: Release; answered: boole
     default:
       return null;
   }
+}
+
+const CUT_ASKS =
+  "Cutting it checks the newest commit, drafts the release notes and asks for approval before anything is published.";
+
+/** When a planned release is cut and by whom, and what came of trying. */
+function PlannedNotice({ release }: { release: Release }) {
+  const { schedule } = release;
+  if (!schedule) return <p className={NOTICE_CLASS}>Not cut yet. {CUT_ASKS}</p>;
+  const { refusal } = schedule;
+  if (refusal) {
+    return (
+      <div className="space-y-2">
+        <ReleaseError
+          error={{
+            message: `Fabro could not cut this release: ${refusal.detail.replace(/\.$/, "")}.`,
+          }}
+        />
+        <p className="text-sm/6 text-fg-3">
+          It was due {formatUtcMoment(schedule.due_at)} and last tried{" "}
+          {formatUtcMoment(refusal.at)}.{" "}
+          {schedule.automatic ? `Fabro tries again ${formatUtcMoment(refusal.retry_at)}. ` : ""}
+          Put it right and choose “Cut release” to cut it now, or change its target date.
+        </p>
+      </div>
+    );
+  }
+  if (schedule.due) {
+    return (
+      <p role="status" className={NOTICE_CLASS}>
+        Due since {formatUtcMoment(schedule.due_at)}.{" "}
+        {schedule.automatic
+          ? "Fabro cuts it within a minute, and then asks for approval here."
+          : `This track asks before it cuts, so choose “Cut release” when it is time. ${CUT_ASKS}`}
+      </p>
+    );
+  }
+  return (
+    <p className={NOTICE_CLASS}>
+      Due {formatUtcMoment(schedule.due_at)}.{" "}
+      {schedule.automatic
+        ? "Fabro cuts it then by itself, checks the newest commit, drafts the release notes and asks for approval. Nothing is published before that."
+        : `Fabro then asks for someone to cut it. ${CUT_ASKS}`}
+    </p>
+  );
+}
+
+/** What a person has to do on GitHub, and what is in the way. */
+function ApprovedNotice({ release }: { release: Release }) {
+  const pull = release.pull_request;
+  const link = pull ? (
+    <a
+      href={pull.url}
+      target="_blank"
+      rel="noreferrer"
+      className="font-medium text-mint hover:text-fg"
+    >
+      Open pull request #{pull.number}
+    </a>
+  ) : null;
+  if (pull?.problem) {
+    return (
+      <p
+        role="alert"
+        className="rounded-md bg-coral/10 px-4 py-3 text-sm/6 text-fg-2 outline-1 -outline-offset-1 outline-coral/40"
+      >
+        {pull.problem.replace(/\.$/, "")}. {link}
+      </p>
+    );
+  }
+  if (pull?.state === "merged") {
+    return (
+      <p role="status" className={NOTICE_CLASS}>
+        {approvedDetail(release)}. {link}
+      </p>
+    );
+  }
+  return (
+    <div role="status" className={`${NOTICE_CLASS} space-y-1`}>
+      <p>
+        <span className="font-medium text-fg">
+          {pull ? `Merge pull request #${pull.number} to publish this release.` : "Merge its pull request to publish this release."}
+        </span>{" "}
+        Fabro then creates the tag and the GitHub Release. {link}
+      </p>
+      <p className="text-fg-3">
+        Use a merge commit or a fast-forward. Squashing or rebasing works only if nothing else has
+        merged since the release was cut: the tag goes on exactly the files that were approved.
+      </p>
+    </div>
+  );
 }
 
 function NotesPanel({ release }: { release: Release }) {
@@ -408,6 +497,8 @@ function CommitLink({ project, commit }: { project: Project; commit: string }) {
 
 function DetailsPanel({ project, release }: { project: Project; release: Release }) {
   const { publication, run } = release;
+  const tracks = useReleaseTracks(project.id).data?.data ?? [];
+  const track = tracks.find((candidate) => candidate.id === release.track_id);
   return (
     <Panel title="Details">
       <Row title="Version">
@@ -418,9 +509,17 @@ function DetailsPanel({ project, release }: { project: Project; release: Release
         <span className="font-mono text-xs">{release.tag}</span>
         {publication ? null : <Muted> not created yet</Muted>}
       </Row>
+      {tracks.length > 1 && track ? <Row title="Track">{track.name}</Row> : null}
       {release.recorded ? (
         <Row title="Target date">
           <TargetDate release={release} />
+          {release.schedule ? (
+            <p className="mt-0.5 text-xs/5 text-fg-3">
+              {release.schedule.automatic
+                ? "Fabro cuts it when it is due."
+                : "Fabro asks for someone to cut it when it is due."}
+            </p>
+          ) : null}
         </Row>
       ) : null}
       {publication?.published_at ? (
@@ -464,7 +563,7 @@ function DetailsPanel({ project, release }: { project: Project; release: Release
 
 function ChangesPanel({ project, release }: { project: Project; release: Release }) {
   if (release.head_sha === null) {
-    return release.status === "planned" ? <PlannedChanges project={project} /> : null;
+    return release.status === "planned" ? <PlannedChanges project={project} release={release} /> : null;
   }
   return (
     <Panel title="Changes">
@@ -483,8 +582,8 @@ function ChangesPanel({ project, release }: { project: Project; release: Release
 }
 
 /** A planned release has pinned nothing: it takes what is unreleased at its cut. */
-function PlannedChanges({ project }: { project: Project }) {
-  const unreleased = useUnreleased(project.id);
+function PlannedChanges({ project, release }: { project: Project; release: Release }) {
+  const unreleased = useUnreleased(project.id, release.track_id);
   return (
     <Panel title="Would be released now">
       {unreleased.data ? (

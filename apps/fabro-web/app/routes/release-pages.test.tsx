@@ -1,7 +1,7 @@
 /**
  * The two release pages over a stubbed API: the real queries, writes, gate and
- * router, so that a cut or an answer is followed from the button to the page
- * it leads to.
+ * router, so that a cut, an answer or a change of the plan is followed from the
+ * button to the page it leads to.
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createElement } from "react";
@@ -12,16 +12,26 @@ import {
   QuestionType,
   type ApiQuestion,
   type PaginatedReleaseList,
+  type PlannedItem,
+  type PlanningCapabilities,
   type Release,
+  type ReleaseTrack,
   type UnreleasedChanges,
 } from "@qltysh/fabro-api-client";
 
 import { buttonsByText, settle, treeText } from "../components/interview-answer-test-utils";
 import { makeCatalog, makeProject } from "../lib/project-fixtures";
 import {
+  ALL_CAPABILITIES,
+  makeItem,
+  makeItemRun,
+  makePlan,
   makeRelease,
   makeReleaseRun,
+  makeSchedule,
+  makeTrack,
   makeUnreleased,
+  READ_ONLY_CAPABILITIES,
   releaseList,
   TEST_CHANGES,
 } from "../lib/release-fixtures";
@@ -32,6 +42,11 @@ mock.module("@headlessui/react", () => ({
   Dialog: ({ open, children }: any) => (open === false ? null : createElement("div", null, children)),
   DialogPanel: ({ children }: any) => createElement("div", { "data-dialog": true }, children),
   DialogTitle: ({ children }: any) => createElement("h2", null, children),
+  Menu: ({ children }: any) => createElement("div", null, children),
+  MenuButton: ({ children, ...props }: any) =>
+    createElement("button", { type: "button", "aria-label": props["aria-label"] }, children),
+  MenuItems: ({ children }: any) => createElement("div", null, children),
+  MenuItem: ({ children }: any) => children,
   Switch: () => null,
 }));
 
@@ -70,6 +85,9 @@ let list: PaginatedReleaseList;
 let releases: Map<string, Release>;
 let unreleased: UnreleasedChanges;
 let questions: ApiQuestion[];
+let tracks: ReleaseTrack[];
+let items: PlannedItem[];
+let capabilities: PlanningCapabilities;
 let refusals: { match: string; status: number; code: string | null; detail: string }[];
 let sent: Sent[];
 let tree: TestRenderer.ReactTestRenderer;
@@ -94,6 +112,52 @@ function answer({ method, path, body }: Sent): [number, unknown] {
   if (path === "/projects/web-app") return [200, makeProject()];
   if (path === "/projects/web-app/workflows") return [200, makeCatalog()];
   if (path === "/projects/web-app/unreleased") return [200, unreleased];
+  if (path === "/projects/web-app/release-tracks") return [200, { data: tracks }];
+  if (path === "/projects/web-app/runs" && method === "post") return [201, { id: "run-9" }];
+  if (path === "/projects/web-app/planned-items") {
+    if (method === "get") {
+      return [200, { provider: "fabro", capabilities, data: items, delivery_error: null }];
+    }
+    items = [...items, makeItem({ ...body, key: "item-new" })];
+    return [201, items.at(-1)];
+  }
+  const [, key, runs] = /^\/projects\/web-app\/planned-items\/([^/]+)(\/runs)?/.exec(path) ?? [];
+  if (key) {
+    const item = items.find((candidate) => candidate.key === key);
+    if (!item) return [404, { errors: [{ status: "404", detail: "gone" }] }];
+    if (method === "delete" && !runs) {
+      items = items.filter((candidate) => candidate !== item);
+      return [204, undefined];
+    }
+    const changed = runs ? item : { ...item, ...body };
+    items = items.map((candidate) => (candidate === item ? changed : candidate));
+    return [200, changed];
+  }
+  if (path.includes("/carry-over/")) {
+    const release = [...releases.values()][0];
+    const { reconciliation, ...plan } = release.plan!;
+    const to = body?.release_id ?? null;
+    const moved: Release = {
+      ...release,
+      plan: {
+        ...plan,
+        reconciliation: {
+          ...reconciliation!,
+          missing: reconciliation!.missing.map((entry) => ({
+            ...entry,
+            carry_over: {
+              release_id: to,
+              version: releases.get(to)?.version ?? null,
+              chosen: method === "put",
+              moved_at: null,
+            },
+          })),
+        },
+      },
+    };
+    releases.set(moved.id, moved);
+    return [200, moved];
+  }
   if (path === "/projects/web-app/releases") {
     if (method === "get") return [200, list];
     const planned = makeRelease({ ...body, id: "rel-new", tag: `v${body.version}` });
@@ -146,6 +210,7 @@ function Shell() {
     <Routes>
       <Route path="/projects/:id/releases" element={<ProjectReleases />} />
       <Route path="/projects/:id/releases/:release" element={<ProjectRelease />} />
+      <Route path="/runs/:id" element={<output>run page</output>} />
     </Routes>
   );
 }
@@ -174,8 +239,9 @@ function pageText(): string {
   return [treeText(tree), ...html].join("\n");
 }
 
-const openRelease = (release: Release) => {
-  serve(release);
+/** Open the page of the first release. The others are there to move items to. */
+const openRelease = (release: Release, ...others: Release[]) => {
+  serve(release, ...others);
   return open(`/projects/web-app/releases/${encodeURIComponent(release.id)}`);
 };
 
@@ -209,6 +275,18 @@ function type(id: string, value: string) {
   act(() => input.props.onChange({ target: { value } }));
 }
 
+function choose(id: string, value: string) {
+  const select = tree.root.find((node) => node.type === "select" && node.props.id === id);
+  act(() => select.props.onChange({ target: { value } }));
+}
+
+function optionsOf(id: string): string[] {
+  return tree.root
+    .find((node) => node.type === "select" && node.props.id === id)
+    .findAllByType("option")
+    .map((node) => treeText({ root: node } as never).trim());
+}
+
 const writes = () => sent.filter(({ method }) => method !== "get");
 
 beforeEach(() => {
@@ -216,6 +294,9 @@ beforeEach(() => {
   serve();
   unreleased = makeUnreleased();
   questions = [];
+  tracks = [makeTrack()];
+  items = [];
+  capabilities = ALL_CAPABILITIES;
   refusals = [];
   sent = [];
   generatedAxios.defaults.adapter = async (config) => {
@@ -389,6 +470,344 @@ describe("Releases of a project", () => {
   });
 });
 
+describe("What is planned", () => {
+  const next = makeRelease({ version: "1.6.0", name: "Search" });
+
+  test("the unscheduled items, and how far each release has got", async () => {
+    serve(next);
+    items = [
+      makeItem({ key: "loose", title: "Dark mode", slug: "dark-mode" }),
+      makeItem({ key: "in", title: "Search box", release_id: next.id, state: "merged" }),
+    ];
+    const text = await open("/projects/web-app/releases");
+    expect(text).toContain("Unscheduled");
+    expect(text).toContain("Dark mode");
+    expect(text).toContain("dark-mode");
+    expect(text).not.toContain("Search box");
+    expect(text).toContain("1 planned item, 1 merged");
+  });
+
+  test("an unscheduled item moves into a planned release", async () => {
+    serve(next, makeRelease({ version: "1.4.0", status: "published" }));
+    items = [makeItem({ key: "loose", title: "Dark mode" })];
+    await open("/projects/web-app/releases");
+    await click("Plan into a release…");
+    expect(optionsOf("move-release")).toEqual(["v1.6.0 Search"]);
+    await submitForm();
+    expect(writes()).toMatchObject([
+      { method: "patch", path: "/projects/web-app/planned-items/loose", body: { release_id: next.id } },
+    ]);
+    expect(pageText()).toContain("Work that is meant for a release");
+  });
+
+  test("every state says so, with the item's runs and pull requests", async () => {
+    const planned = [
+      makeItem({ key: "a", title: "A" }),
+      makeItem({ key: "b", title: "B", state: "shaping" }),
+      makeItem({
+        key: "c",
+        title: "C",
+        state: "building",
+        runs: [makeItemRun({ id: "run-c", title: "Build C", status: { kind: "running" }, link: "matched" })],
+      }),
+      makeItem({
+        key: "d",
+        title: "D",
+        state: "in_review",
+        runs: [
+          makeItemRun({
+            id: "run-d",
+            title: "Build D",
+            link: "attached",
+            pull_request: { number: 77, url: "https://github.com/acme/web-app/pull/77", state: "open" },
+          }),
+        ],
+      }),
+      makeItem({ key: "e", title: "E", state: "merged" }),
+      makeItem({
+        key: "f",
+        title: "F",
+        state: "released",
+        shipped_in: [{ track_id: "beta", version: "1.6.0-beta.1", tag: "v1.6.0-beta.1" }],
+      }),
+    ].map((item, position) => ({ ...item, position, release_id: next.id }));
+    const text = await openRelease({ ...next, plan: makePlan({ items: planned }) });
+    for (const state of ["Planned", "Shaping", "Building", "In review", "Merged", "Released"]) {
+      expect(text).toContain(state);
+    }
+    expect(linksTo("/runs/run-c")).toBe(1);
+    expect(linksTo("https://github.com/acme/web-app/pull/77")).toBe(1);
+    expect(text).toContain("matched by its slug");
+    expect(text).toContain("attached by hand");
+    expect(text).toContain("in v1.6.0-beta.1");
+  });
+
+  test("items are added, reordered, unscheduled and deleted", async () => {
+    items = ["first", "second"].map((key, position) =>
+      makeItem({ key, title: key, position, release_id: next.id }),
+    );
+    await openRelease({ ...next, plan: makePlan({ items }) });
+    // One way for each: the first goes down, the second goes up.
+    expect(tree.root.findAll((node) => node.type === "button" && treeText({ root: node } as never) === "Move up")).toHaveLength(1);
+    await click("Move down");
+    await click("Unschedule");
+    await click("Delete…");
+    await click("Delete item");
+    await click("Add an item");
+    type("item-title", "Dark mode");
+    type("item-issue", "371");
+    await click("Suggest from title");
+    await submitForm();
+    expect(writes().map(({ method, path, body }) => [method, path.split("/").at(-1), body])).toEqual([
+      ["patch", "first", { position: 1 }],
+      ["patch", "first", { release_id: null }],
+      ["delete", "first", undefined],
+      ["post", "planned-items", { title: "Dark mode", slug: "dark-mode", issue_number: 371, release_id: next.id }],
+    ]);
+  });
+
+  test("editing sends only what was changed", async () => {
+    items = [makeItem({ title: "Retries", slug: "retries", url: "https://github.com/acme/web-app/issues/9" })];
+    await open("/projects/web-app/releases");
+    await click("Edit…");
+    type("item-title", "Webhook retries");
+    await submitForm();
+    expect(writes()[0].body).toEqual({ title: "Webhook retries" });
+  });
+
+  test("a run is attached by its id and taken off again", async () => {
+    items = [makeItem({ runs: [makeItemRun()] })];
+    await open("/projects/web-app/releases");
+    await click("Attach a run…");
+    choose("attach-run", "by-id");
+    type("attach-run-id", " run-77 ");
+    await submitForm();
+    const detach = tree.root.find(
+      (node) => node.type === "button" && node.props.title === "Take this run off the item",
+    );
+    await act(async () => detach.props.onClick());
+    expect(writes().map(({ method, path, body }) => [method, path, body])).toEqual([
+      ["post", "/projects/web-app/planned-items/item-1/runs", { run_id: "run-77" }],
+      ["delete", "/projects/web-app/planned-items/item-1/runs/run-1", undefined],
+    ]);
+  });
+
+  test("a workflow is started from an item", async () => {
+    items = [makeItem({ title: "Webhook retries", slug: "webhook-retries" })];
+    await open("/projects/web-app/releases");
+    await click("Start");
+    await submitForm();
+    expect(writes()[0].path).toBe("/projects/web-app/runs");
+    expect(writes()[0].body.planned_item).toEqual({ provider: "fabro", key: "item-1" });
+    expect(pageText()).toContain("run page");
+  });
+
+  test("a provider that is only read leaves only what is Fabro's own", async () => {
+    capabilities = READ_ONLY_CAPABILITIES;
+    items = [
+      makeItem({ key: "a", provider: "linear", title: "A" }),
+      makeItem({ key: "b", provider: "linear", title: "B", position: 1 }),
+    ];
+    await open("/projects/web-app/releases");
+    const buttons = buttonsByText(tree);
+    for (const action of ["Edit…", "Move up", "Move down", "Plan into a release…", "Unschedule", "Delete…", "Add an item"]) {
+      expect(buttons[action]).toBeUndefined();
+    }
+    expect(buttons["Start"]).toBeDefined();
+    expect(buttons["Attach a run…"]).toBeDefined();
+  });
+
+  test("a plan that can't be read does not stop a cut", async () => {
+    const plan = makePlan({ provider: "Linear", unavailable: "Linear answered 503" });
+    const text = await openRelease({ ...next, plan });
+    expect(text).toContain("can't be read from Linear right now: Linear answered 503.");
+    expect(text).toContain("Would be released now");
+    await click("Cut release");
+    await submitForm();
+    expect(writes().map(({ path }) => path)).toEqual([`/projects/web-app/releases/${next.id}/cut`]);
+    expect(pageText()).toContain("In progress");
+  });
+});
+
+describe("Planned and actual", () => {
+  const cut = makeRelease({
+    status: "waiting_for_approval",
+    head_sha: TEST_CHANGES[0].commit,
+    changes: { data: TEST_CHANGES, truncated: false },
+  });
+  const next = makeRelease({ version: "1.6.0" });
+  const reconciled = (carry: Partial<{ version: string; release_id: string; moved_at: string; chosen: boolean }> = {}) =>
+    makePlan({
+      reconciliation: {
+        included: [
+          {
+            item: makeItem({ key: "in", title: "Webhook retries", state: "merged", release_id: cut.id }),
+            commits: [TEST_CHANGES[0].commit],
+            earlier_release: null,
+            carry_over: null,
+          },
+        ],
+        missing: [
+          {
+            item: makeItem({ key: "late", title: "Dark mode", state: "in_review", release_id: cut.id }),
+            commits: [],
+            earlier_release: null,
+            carry_over: {
+              release_id: next.id,
+              version: next.version,
+              chosen: false,
+              moved_at: null,
+              ...carry,
+            },
+          },
+        ],
+        unplanned: [TEST_CHANGES[1].commit],
+      },
+    });
+
+  test("three groups above the gate", async () => {
+    questions = [GATE];
+    const text = await openRelease(
+      { ...cut, run: makeReleaseRun({ question: { id: GATE.id, text: GATE.text } }), plan: reconciled() },
+      next,
+    );
+    const order = [
+      "Planned and included (1)",
+      "Webhook retries",
+      "Planned and missing (1)",
+      "Dark mode",
+      "Unplanned (1)",
+      "Bump the base image",
+      "Draft release notes",
+    ].map((part) => text.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(text).toContain("1 change in this release.");
+  });
+
+  test("where a missing item goes can be changed and left to Fabro again", async () => {
+    await openRelease({ ...cut, plan: reconciled() }, next);
+    expect(optionsOf("carry-over-late")).toEqual(["Next planned release (1.6.0)", "v1.6.0", "Unscheduled"]);
+    choose("carry-over-late", "unscheduled");
+    await settle();
+    const selected = () =>
+      tree.root.find((node) => node.type === "select" && node.props.id === "carry-over-late").props.value;
+    expect(selected()).toBe("unscheduled");
+    choose("carry-over-late", next.id);
+    await settle();
+    expect(selected()).toBe(next.id);
+    choose("carry-over-late", "default");
+    await settle();
+    expect(selected()).toBe("default");
+    const path = `/projects/web-app/releases/${cut.id}/carry-over/late`;
+    expect(writes().map((write) => [write.method, write.path, write.body])).toEqual([
+      ["put", path, { release_id: null }],
+      ["put", path, { release_id: next.id }],
+      ["delete", path, undefined],
+    ]);
+  });
+
+  test("a published release says where the item went, and changes nothing", async () => {
+    const text = await openRelease(
+      { ...cut, status: "published", plan: reconciled({ moved_at: "2026-12-04T10:00:00Z" }) },
+      next,
+    );
+    expect(text).toContain("Moved to 1.6.0 on Dec 4, 2026.");
+    expect(tree.root.findAll((node) => node.type === "select")).toHaveLength(0);
+    expect(buttonsByText(tree)["Start"]).toBeUndefined();
+  });
+
+  test("nothing planned needs no groups", async () => {
+    const plan = makePlan({
+      reconciliation: { included: [], missing: [], unplanned: TEST_CHANGES.map(({ commit }) => commit) },
+    });
+    const text = await openRelease({ ...cut, plan });
+    expect(text).toContain("every change in it is unplanned");
+    expect(text).not.toContain("Planned and missing");
+  });
+});
+
+describe("Tracks", () => {
+  const beta = makeTrack({ id: "beta", name: "Beta", suffix: "beta", is_default: false });
+
+  test("one track is never named", async () => {
+    expect(await open("/projects/web-app/releases")).not.toContain("Production");
+    expect(sent.some(({ query }) => query.includes("track="))).toBe(false);
+  });
+
+  test("the switcher shows one track's releases, and plans on it", async () => {
+    tracks = [makeTrack(), beta];
+    await open("/projects/web-app/releases?track=beta");
+    expect(linksTo("/projects/web-app/releases")).toBeGreaterThan(0);
+    expect(linksTo("/projects/web-app/releases?track=beta")).toBe(1);
+    for (const read of ["/unreleased", "/releases"]) {
+      expect(sent.some(({ path, query }) => path.endsWith(read) && query.includes("track=beta"))).toBe(true);
+    }
+    await click("Plan a release");
+    type("release-version", "1.6.0-beta.1");
+    await submitForm();
+    expect(writes()[0].body).toMatchObject({ version: "1.6.0-beta.1", track: "beta" });
+  });
+});
+
+describe("Dates", () => {
+  const due = (schedule: Parameters<typeof makeSchedule>[0]) =>
+    makeRelease({ target_date: "2026-12-17", schedule: makeSchedule(schedule) });
+
+  test("says when it is cut and by whom", async () => {
+    let text = await openRelease(due({}));
+    expect(text).toContain("Fabro cuts it then by itself");
+    act(() => tree.unmount());
+    text = await openRelease(due({ automatic: false }));
+    expect(text).toContain("Fabro then asks for someone to cut it.");
+    act(() => tree.unmount());
+    text = await openRelease(due({ due: true, automatic: false }));
+    expect(text).toContain("Dec 17, 2026 · due");
+    expect(text).toContain("choose “Cut release” when it is time");
+  });
+
+  test("a refused automatic cut says why and when it is tried again", async () => {
+    const release = due({
+      due: true,
+      refusal: {
+        code: "release_track_busy",
+        detail: "v1.4.1 is waiting for approval on this track",
+        at: "2026-12-17T09:00:10Z",
+        retry_at: "2026-12-17T10:00:10Z",
+      },
+    });
+    const text = await openRelease(release);
+    expect(text).toContain("Fabro could not cut this release: v1.4.1 is waiting for approval on this track.");
+    expect(text).toMatch(/Fabro tries again Dec 17.*10:00/);
+    expect(buttonsByText(tree)["Cut release"]).toBeDefined();
+    act(() => tree.unmount());
+    serve(release);
+    expect(await open("/projects/web-app/releases")).toContain("Not cut: v1.4.1 is waiting for approval");
+  });
+});
+
+describe("A first release after old tags", () => {
+  test("can follow one of them", async () => {
+    unreleased = makeUnreleased({ base_tag: null, base_commit: null });
+    list.untracked_tags = { data: [{ name: "release-41", commit: "f".repeat(40) }], total: 1 };
+    await open("/projects/web-app/releases");
+    await click("Cut release");
+    choose("cut-base", "release-41");
+    await submitForm();
+    expect(writes()[1]).toMatchObject({
+      path: "/projects/web-app/releases/rel-new/cut",
+      body: { base_tag: "release-41" },
+    });
+  });
+
+  test("is not asked for when there is a release to follow", async () => {
+    list.untracked_tags = { data: [{ name: "release-41", commit: "f".repeat(40) }], total: 1 };
+    await open("/projects/web-app/releases");
+    await click("Cut release");
+    expect(tree.root.findAll((node) => node.props.id === "cut-base")).toHaveLength(0);
+  });
+});
+
 describe("A release", () => {
   test("planned: what it would release, and cutting it", async () => {
     const text = await openRelease(makeRelease({ target_date: "2026-01-05" }));
@@ -460,9 +879,10 @@ describe("A release", () => {
       problem: null,
     };
     for (const [pull_request, says] of [
-      [pull, "Published when pull request #9 merges."],
+      [pull, "Merge pull request #9 to publish this release."],
+      [pull, "Use a merge commit or a fast-forward."],
       [{ ...pull, state: "merged" as const }, "is being published."],
-      [{ ...pull, problem: "Pull request #9 merges into next." }, "merges into next. Open"],
+      [{ ...pull, problem: "Pull request #9 merges into next." }, "merges into next"],
     ] as const) {
       const text = await openRelease(makeRelease({ status: "approved", pull_request }));
       expect(text).toContain("Approved");

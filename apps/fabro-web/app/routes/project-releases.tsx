@@ -1,11 +1,19 @@
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { ArrowPathIcon, TagIcon } from "@heroicons/react/24/outline";
-import type { PaginatedReleaseList, Project, Release, UntrackedTags } from "@qltysh/fabro-api-client";
+import type {
+  PaginatedReleaseList,
+  PlannedItem,
+  Project,
+  Release,
+  ReleaseTrack,
+  UntrackedTags,
+} from "@qltysh/fabro-api-client";
 
 import { ProjectHeader, ProjectPage } from "../components/projects/project-page";
 import { ChangesList, changesSummary } from "../components/releases/changes-list";
 import { CutDialog } from "../components/releases/cut-dialog";
+import { AddItem, PlannedItems } from "../components/releases/planned-items";
 import { ReleaseError } from "../components/releases/release-error";
 import { ReleaseFormDialog } from "../components/releases/release-form-dialog";
 import {
@@ -14,7 +22,7 @@ import {
   TargetDate,
 } from "../components/releases/release-status";
 import { Panel } from "../components/settings-panel";
-import { EmptyState } from "../components/state";
+import { EmptyState, LoadingState } from "../components/state";
 import { useToast } from "../components/toast";
 import {
   COMPACT_SECONDARY_BUTTON_CLASS,
@@ -23,7 +31,8 @@ import {
 } from "../components/ui";
 import { apiData, releasesApi } from "../lib/api-client";
 import { plural } from "../lib/plural";
-import { useReleases, useUnreleased } from "../lib/queries";
+import { activeItemRunIds, planProgress } from "../lib/planning";
+import { usePlannedItems, useReleases, useReleaseTracks, useUnreleased } from "../lib/queries";
 import { useReleaseEvents } from "../lib/release-events";
 import {
   activeRunIds,
@@ -32,7 +41,9 @@ import {
   describeReleaseError,
   formatReleaseDate,
   isReleaseOpen,
+  openReleases,
   releasePath,
+  releasesPath,
   RELEASES_PAGE_SIZE,
 } from "../lib/releases";
 
@@ -43,29 +54,96 @@ export function meta() {
 }
 
 export default function ProjectReleases() {
-  return <ProjectPage>{(project) => <Releases key={project.id} project={project} />}</ProjectPage>;
+  return <ProjectPage>{(project) => <TrackedReleases project={project} />}</ProjectPage>;
 }
 
-function Releases({ project }: { project: Project }) {
-  const unreleased = useUnreleased(project.id);
+/** The releases of the track in the address (`?track=`), or of the default one. */
+function TrackedReleases({ project }: { project: Project }) {
+  const [params] = useSearchParams();
+  const tracks = useReleaseTracks(project.id);
+  const all = tracks.data?.data ?? [];
+  const track =
+    all.find((candidate) => candidate.id === params.get("track"))
+    ?? all.find((candidate) => candidate.is_default);
+  return (
+    <div className="space-y-6">
+      <ProjectHeader project={project} tab="releases" />
+      {all.length > 1 && track ? (
+        <TrackSwitcher project={project} tracks={all} current={track} />
+      ) : null}
+      {tracks.data || tracks.error ? (
+        // One track is the whole project, and its name is never shown.
+        <Releases
+          key={`${project.id}:${track?.id}`}
+          project={project}
+          track={all.length > 1 ? track : undefined}
+        />
+      ) : (
+        <LoadingState label="Loading releases…" />
+      )}
+    </div>
+  );
+}
+
+function TrackSwitcher({
+  project,
+  tracks,
+  current,
+}: {
+  project: Project;
+  tracks: ReleaseTrack[];
+  current: ReleaseTrack;
+}) {
+  const ordered = [...tracks].sort((a, b) => Number(b.is_default) - Number(a.is_default));
+  return (
+    <nav aria-label="Release track" className="flex flex-wrap gap-1.5">
+      {ordered.map((track) => (
+        <Link
+          key={track.id}
+          to={track.is_default ? releasesPath(project) : `${releasesPath(project)}?track=${encodeURIComponent(track.id)}`}
+          aria-current={track.id === current.id ? "page" : undefined}
+          className={`rounded-md px-3 py-1.5 text-sm transition-colors ${
+            track.id === current.id
+              ? "bg-overlay-strong font-medium text-fg"
+              : "text-fg-3 hover:bg-overlay hover:text-fg-2"
+          }`}
+        >
+          {track.name}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+function Releases({ project, track }: { project: Project; track?: ReleaseTrack }) {
+  const unreleased = useUnreleased(project.id, track?.id);
   // The first page has the open releases, whatever page of history is shown.
-  const first = useReleases(project.id, { limit: RELEASES_PAGE_SIZE, offset: 0 });
+  const first = useReleases(project.id, {
+    limit: RELEASES_PAGE_SIZE,
+    offset: 0,
+    track: track?.id,
+  });
+  const plan = usePlannedItems(project.id);
   const toast = useToast();
   const [page, setPage] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [cutting, setCutting] = useState(false);
   const [planning, setPlanning] = useState(false);
   const releases = first.data?.data ?? [];
-  const open = releases.filter(isReleaseOpen);
+  const open = openReleases(releases);
+  const newTrack = track && !track.is_default ? track.id : undefined;
   const suggestedVersion = unreleased.data?.suggested_version;
-  useReleaseEvents(project.id, activeRunIds(releases));
+  useReleaseEvents(project.id, [
+    ...activeRunIds(releases),
+    ...activeItemRunIds(plan.data?.data ?? []),
+  ]);
 
   async function refresh() {
     setRefreshing(true);
     try {
       // The refresh makes the server read GitHub again; the list then follows.
       await unreleased.mutate(
-        apiData(() => releasesApi.getUnreleasedChanges(project.id, undefined, true)),
+        apiData(() => releasesApi.getUnreleasedChanges(project.id, track?.id, true)),
         { revalidate: false },
       );
       await first.mutate();
@@ -77,8 +155,7 @@ function Releases({ project }: { project: Project }) {
   }
 
   return (
-    <div className="space-y-6">
-      <ProjectHeader project={project} tab="releases" />
+    <>
       <UnreleasedPanel
         project={project}
         unreleased={unreleased}
@@ -98,7 +175,13 @@ function Releases({ project }: { project: Project }) {
         </Panel>
       ) : (
         <>
-          <OpenReleasesPanel project={project} releases={open} onPlan={() => setPlanning(true)} />
+          <OpenReleasesPanel
+            project={project}
+            releases={open}
+            items={plan.data?.data ?? []}
+            onPlan={() => setPlanning(true)}
+          />
+          <UnscheduledPanel project={project} plan={plan} />
           {releases.length === 0 ? (
             <EmptyState
               icon={TagIcon}
@@ -106,7 +189,13 @@ function Releases({ project }: { project: Project }) {
               description="Published releases are listed here, including those made on GitHub or by CI. Cut the first one from the changes above."
             />
           ) : (
-            <History project={project} first={first.data} page={page} onPageChange={setPage} />
+            <History
+              project={project}
+              track={track?.id}
+              first={first.data}
+              page={page}
+              onPageChange={setPage}
+            />
           )}
           <UntrackedTagsNote project={project} tags={first.data.untracked_tags} />
         </>
@@ -116,17 +205,19 @@ function Releases({ project }: { project: Project }) {
           project={project}
           releases={open.filter(canCutRelease)}
           suggestedVersion={suggestedVersion}
+          track={newTrack}
           onClose={() => setCutting(false)}
         />
       ) : null}
       {planning ? (
         <ReleaseFormDialog
           project={project}
+          track={newTrack}
           suggestedVersion={suggestedVersion}
           onClose={() => setPlanning(false)}
         />
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -217,16 +308,23 @@ function UnreleasedPanel({
 function OpenReleasesPanel({
   project,
   releases,
+  items,
   onPlan,
 }: {
   project: Project;
   releases: Release[];
+  items: PlannedItem[];
   onPlan: () => void;
 }) {
   return (
     <Panel title="Planned and open">
       {releases.map((release) => (
-        <OpenReleaseRow key={release.id} project={project} release={release} />
+        <OpenReleaseRow
+          key={release.id}
+          project={project}
+          release={release}
+          progress={planProgress(items, release.id)}
+        />
       ))}
       <div className="flex items-center justify-between gap-4 px-4 py-3">
         <span className="text-sm text-fg-muted">
@@ -240,8 +338,57 @@ function OpenReleasesPanel({
   );
 }
 
-function OpenReleaseRow({ project, release }: { project: Project; release: Release }) {
-  const detail = releaseDetail(release);
+/** The items in no release, wherever they are going. */
+function UnscheduledPanel({
+  project,
+  plan,
+}: {
+  project: Project;
+  plan: ReturnType<typeof usePlannedItems>;
+}) {
+  const items = (plan.data?.data ?? []).filter((item) => item.release_id === null);
+  return (
+    <Panel title="Unscheduled">
+      {plan.data ? (
+        <>
+          <PlannedItems project={project} items={items} capabilities={plan.data.capabilities} />
+          {plan.data.delivery_error ? (
+            <p className="px-4 py-2.5 text-xs text-fg-3">
+              GitHub could not be read, so how far an item has got may be out of date: here and in
+              the releases above. ({plan.data.delivery_error})
+            </p>
+          ) : null}
+          <AddItem
+            project={project}
+            capabilities={plan.data.capabilities}
+            empty={
+              items.length === 0
+                ? "Work that is meant for a release, but not for a certain one yet, is listed here."
+                : undefined
+            }
+          />
+        </>
+      ) : plan.error ? (
+        <div className="px-4 py-3.5">
+          <ReleaseError error={describeReleaseError(plan.error, project)} />
+        </div>
+      ) : (
+        <p className="px-4 py-3.5 text-sm text-fg-muted">Reading planned items…</p>
+      )}
+    </Panel>
+  );
+}
+
+function OpenReleaseRow({
+  project,
+  release,
+  progress,
+}: {
+  project: Project;
+  release: Release;
+  progress: string | null;
+}) {
+  const detail = [releaseDetail(release), progress].filter(Boolean).join(" · ");
   return (
     <Link
       to={releasePath(project, release)}
@@ -262,17 +409,23 @@ function OpenReleaseRow({ project, release }: { project: Project; release: Relea
 
 function History({
   project,
+  track,
   first,
   page,
   onPageChange,
 }: {
   project: Project;
+  track?: string;
   first: PaginatedReleaseList;
   page: number;
   onPageChange: (page: number) => void;
 }) {
   // Page 0 is the query the page already has, under the same cache key.
-  const query = useReleases(project.id, { limit: RELEASES_PAGE_SIZE, offset: page * RELEASES_PAGE_SIZE });
+  const query = useReleases(project.id, {
+    limit: RELEASES_PAGE_SIZE,
+    offset: page * RELEASES_PAGE_SIZE,
+    track,
+  });
   const shown = page === 0 ? first : query.data;
   // An open release past the first page has nowhere else to be listed.
   const rows = (shown?.data ?? []).filter((release) => page > 0 || !isReleaseOpen(release));

@@ -58,9 +58,15 @@ export function useReleaseWrites(project: Project) {
       mutateReleaseCaches(mutate, project.id);
     },
 
-    cut: async (release: Release): Promise<Release> => {
+    /** Cut `release`, with the changes since `baseTag` when its track has no earlier one. */
+    cut: async (release: Release, baseTag?: string): Promise<Release> => {
       const cut = settle(
-        await apiData(() => releasesApi.cutRelease(project.id, release.id, { trigger: "web" })),
+        await apiData(() =>
+          releasesApi.cutRelease(project.id, release.id, {
+            trigger: "web",
+            ...(baseTag ? { base_tag: baseTag } : {}),
+          }),
+        ),
       );
       mutateRunListCaches(mutate);
       return cut;

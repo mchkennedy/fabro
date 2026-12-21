@@ -3,6 +3,7 @@ import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import type { Project, Release } from "@qltysh/fabro-api-client";
 
 import { describeReleaseError, isReleaseActive, type ReleaseErrorView } from "../../lib/releases";
+import { useReleaseTracks } from "../../lib/queries";
 import { Label } from "../settings-panel";
 import { useToast } from "../toast";
 import { INPUT_CLASS, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../ui";
@@ -13,16 +14,24 @@ import { useReleaseWrites } from "./use-release-writes";
 export function ReleaseFormDialog({
   project,
   release,
+  track: trackId,
   suggestedVersion = "",
   onClose,
 }: {
   project: Project;
   release?: Release;
+  /** The track of a new release. The default one without it. */
+  track?: string;
   suggestedVersion?: string;
   onClose: () => void;
 }) {
   const toast = useToast();
   const writes = useReleaseWrites(project);
+  const tracks = useReleaseTracks(project.id);
+  const track = tracks.data?.data.find((candidate) => {
+    const id = release?.track_id ?? trackId;
+    return id ? candidate.id === id : candidate.is_default;
+  });
   const inFlight = useRef(false);
   const [version, setVersion] = useState(release?.version ?? suggestedVersion);
   const [name, setName] = useState(release?.name ?? "");
@@ -50,6 +59,7 @@ export function ReleaseFormDialog({
         const planned = await writes.plan({
           ...details,
           ...(version.trim() ? { version: version.trim() } : {}),
+          ...(trackId ? { track: trackId } : {}),
         });
         toast.push({ message: `${planned.tag} planned.` });
       }
@@ -125,7 +135,9 @@ export function ReleaseFormDialog({
                   className={`${INPUT_CLASS} mt-1.5 scheme-dark`}
                 />
                 <p className="mt-1 text-xs/5 text-fg-3">
-                  For your team. A person still cuts the release.
+                  {track?.cut === "ask"
+                    ? "On this day Fabro asks for someone to cut the release."
+                    : "Fabro cuts the release on this day, in UTC. It then waits for approval, so nothing is published without a person."}
                 </p>
               </div>
               {error ? <ReleaseError error={error} /> : null}
