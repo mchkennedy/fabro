@@ -2,6 +2,7 @@
 //! read, written by a Petri run's projector from its projection, beside
 //! the platform records and the projection tables over the same pool.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
@@ -255,6 +256,78 @@ impl RunSummaryStore {
         row.map(|row| decode_run_row(&row, now)).transpose()
     }
 
+    /// The stored runs among `run_ids`, in no order.
+    pub async fn get_many(&self, run_ids: &[RunId], now: DateTime<Utc>) -> Result<Vec<Run>> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
+        query.push(" WHERE runs.id IN (");
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(")");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        decode_run_rows(&rows, now)
+    }
+
+    /// The runs whose pull request is one of `numbers` in the GitHub
+    /// repository `owner/repo`, in any letter case, by pull request number.
+    /// When several runs are linked to one pull request it is the first one
+    /// created, which opened it.
+    ///
+    /// One query over an index on the stored link, however many numbers.
+    pub async fn runs_by_pull_request(
+        &self,
+        owner: &str,
+        repo: &str,
+        numbers: &[u64],
+    ) -> Result<HashMap<u64, PullRequestRun>> {
+        if numbers.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // The expressions are the ones `runs_by_pull_request` indexes.
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT id, title, workflow_slug, workflow_name, \
+                    json_extract(summary_json, '$.pull_request.number') AS number \
+             FROM runs \
+             WHERE lower(json_extract(summary_json, '$.pull_request.owner')) = ",
+        );
+        query
+            .push_bind(owner.to_ascii_lowercase())
+            .push(" AND lower(json_extract(summary_json, '$.pull_request.repo')) = ")
+            .push_bind(repo.to_ascii_lowercase())
+            .push(" AND json_extract(summary_json, '$.pull_request.number') IN (");
+        let mut separated = query.separated(", ");
+        for number in numbers {
+            separated.push_bind(i64::try_from(*number).unwrap_or(i64::MAX));
+        }
+        separated.push_unseparated(
+            ") AND json_extract(summary_json, '$.pull_request.number') IS NOT NULL \
+             ORDER BY created_at_ms, id",
+        );
+        let rows = query.build().fetch_all(&self.pool).await?;
+        let mut runs = HashMap::new();
+        for row in &rows {
+            let number: i64 = row.try_get("number")?;
+            let Ok(number) = u64::try_from(number) else {
+                continue;
+            };
+            if runs.contains_key(&number) {
+                continue;
+            }
+            runs.insert(number, PullRequestRun {
+                id:       parse_stored_run_id(row.try_get("id")?)?,
+                title:    row.try_get("title")?,
+                workflow: row
+                    .try_get::<Option<String>, _>("workflow_slug")?
+                    .or(row.try_get("workflow_name")?),
+            });
+        }
+        Ok(runs)
+    }
+
     /// Every current run row, without the bounded HTTP-list visibility or
     /// pagination semantics.
     pub async fn list_all(&self, now: DateTime<Utc>) -> Result<Vec<Run>> {
@@ -392,6 +465,15 @@ FROM runs",
             has_more: consumed < total,
         })
     }
+}
+
+/// The run behind a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestRun {
+    pub id:       RunId,
+    pub title:    String,
+    /// The workflow's slug, or its name when it has no slug.
+    pub workflow: Option<String>,
 }
 
 /// Identity fields of a stored run summary, cheap to list for selector
@@ -656,9 +738,9 @@ mod tests {
     use chrono::{DateTime, Utc};
     use fabro_types::{
         AutomationRef, BlockedReason, Conclusion, DiffSummary, DirtyStatus, FailureReason,
-        GitContext, PendingReason, PetriAdmission, PullRequestCreationId, RunDiff, RunGraph, RunId,
-        RunProjection, RunSize, RunSpec, RunStatus, RunStatusKind, RunTiming, StageOutcome,
-        SuccessReason, WorkflowSettings, test_support,
+        GitContext, PendingReason, PetriAdmission, PullRequestCreationId, PullRequestLink, RunDiff,
+        RunGraph, RunId, RunProjection, RunSize, RunSpec, RunStatus, RunStatusKind, RunTiming,
+        StageOutcome, SuccessReason, WorkflowSettings, test_support,
     };
     use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
     use strum::VariantArray as _;
@@ -762,6 +844,84 @@ mod tests {
             projected.status = sample_status(*kind);
             write(&store, &projected).await;
         }
+    }
+
+    #[tokio::test]
+    async fn runs_are_found_by_their_pull_requests_in_one_indexed_query() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        let run = |random: u128, title: &str, link: Option<(&str, &str, u64)>| {
+            let at = created_at + chrono::Duration::seconds(i64::try_from(random).unwrap());
+            let id = run_id(at.timestamp_millis().cast_unsigned(), random);
+            let mut projected = projection(id, title, at);
+            projected.pull_request = link.map(|(owner, repo, number)| PullRequestLink {
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                number,
+            });
+            projected
+        };
+        let opener = run(1, "opened", Some(("Acme", "App", 7)));
+        for projected in [
+            &run(2, "linked later", Some(("acme", "app", 7))),
+            &opener,
+            &run(3, "other", Some(("acme", "app", 9))),
+            &run(4, "elsewhere", Some(("acme", "web", 7))),
+            &run(5, "no pull request", None),
+        ] {
+            write(&store, projected).await;
+        }
+
+        let runs = store
+            .runs_by_pull_request("ACME", "app", &[7, 8, 9])
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[&7].id, opener.spec.run_id);
+        assert_eq!(runs[&7].title, "opened");
+        assert_eq!(runs[&7].workflow.as_deref(), Some("test-workflow"));
+        assert_eq!(runs[&9].title, "other");
+        assert!(
+            store
+                .runs_by_pull_request("acme", "app", &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let details: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT id FROM runs \
+             WHERE lower(json_extract(summary_json, '$.pull_request.owner')) = 'acme' \
+               AND lower(json_extract(summary_json, '$.pull_request.repo')) = 'app' \
+               AND json_extract(summary_json, '$.pull_request.number') IN (7, 9) \
+               AND json_extract(summary_json, '$.pull_request.number') IS NOT NULL",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert!(
+            details
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("USING INDEX runs_by_pull_request")),
+            "{details:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_many_returns_the_stored_ones() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        for random in 1..=3 {
+            write(&store, &projection(run_id(1, random), "run", created_at)).await;
+        }
+        let found = store
+            .get_many(&[run_id(1, 1), run_id(1, 3), run_id(1, 9)], created_at)
+            .await
+            .unwrap();
+        let mut ids = found.iter().map(|run| run.id).collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, [run_id(1, 1), run_id(1, 3)]);
+        assert!(store.get_many(&[], created_at).await.unwrap().is_empty());
     }
 
     #[tokio::test]

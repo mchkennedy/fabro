@@ -16,6 +16,7 @@ use crate::token_source::SecretString;
 pub mod access;
 pub mod identity;
 pub mod issues;
+pub mod releases;
 pub mod repositories;
 pub mod token_source;
 
