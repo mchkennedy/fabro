@@ -790,6 +790,35 @@ mod tests {
     }
 
     #[test]
+    fn a_rollback_always_asks_and_has_no_command_until_the_project_gives_one() {
+        let files = render(&request(
+            Pack::Sdlc,
+            Gates::uniform(GatePolicy::Off),
+            Stack::Rust,
+        ))
+        .unwrap();
+        let graph = file(&files, ".fabro/workflows/rollback/workflow.fabro");
+        assert!(graph.contains("gate [shape=hexagon"));
+        assert!(graph.contains("summary -> gate\n"));
+        assert!(!graph.contains("'{{ inputs."));
+        assert!(!graph.contains("\\\"{{ inputs."));
+
+        let config = file(&files, ".fabro/workflows/rollback/workflow.toml")
+            .parse::<toml::Table>()
+            .unwrap();
+        let run = &config["run"];
+        assert_eq!(run["inputs"]["rollback_command"].as_str(), Some(""));
+        assert!(run["inputs"].get("from_tag").is_none());
+        assert_eq!(run["pull_request"]["enabled"].as_bool(), Some(false));
+        // The App must not be able to write workflow files.
+        assert!(
+            run["integrations"]["github"]["permissions"]
+                .get("workflows")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn the_architecture_audit_always_asks_a_human_about_gaps() {
         let files = render(&request(
             Pack::Sdlc,

@@ -3,6 +3,7 @@ mod auth_harness;
 mod auth_tokens;
 mod fake_github;
 mod mcp_client;
+mod pack_project;
 
 use assert_cmd::Command;
 pub(crate) use auth_harness::{
@@ -14,6 +15,7 @@ use fabro_test::{EnvVars, TestContext, preserve_coverage_env};
 use fabro_types::{RunGraph, RunId, RunSpec, RunStreamItem, WorkflowSettings};
 pub(crate) use fake_github::FakeGitHub;
 pub(crate) use mcp_client::McpStdioTestClient;
+pub(crate) use pack_project::{PackProject, Ran};
 
 /// Snapshot a real run's pretty stream without depending on wall-clock values
 /// or the relative delivery of the platform and Petri startup records.

@@ -1,0 +1,277 @@
+// Goes back from a release to an earlier one: says what that undoes and warns
+// about migrations, asks a person, then runs the project's rollback command,
+// or opens a pull request that reverts the changes when there is none.
+//   fabro run rollback -I from_tag=v1.4.0 -I to_tag=v1.3.0
+//
+// It makes no version and no tag, and never moves one. rollback_command in
+// workflow.toml says how the project deploys an earlier release again. No
+// model takes part: the summary is worked out from Git, so it is there at once
+// and the same each time. The scripts need git and python3 in the sandbox.
+digraph Rollback {
+    graph [goal="Roll back {{ inputs.from_tag }} to {{ inputs.to_tag }}", rankdir=LR]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    // The gate shows what the stage named by last_stage answered, which for a
+    // command is what it says here.
+    summary [label="What this undoes", shape=parallelogram, language="python", output_schema="routing", max_retries=0, on_failure="exit",
+        script="
+import json, os, re, subprocess, sys
+
+old = {{ inputs.from_tag }}
+new = {{ inputs.to_tag }}
+pinned = dict([(old, {{ inputs.from_sha }}), (new, {{ inputs.to_sha }})])
+branch = {{ inputs.branch }}
+target = {{ inputs.deploy_target }}
+command = {{ inputs.rollback_command }}.strip()
+newline = chr(10)
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+def git(*args, check=True):
+    done = subprocess.run(['git', '-c', 'core.quotepath=off', *args], capture_output=True, encoding='utf-8', errors='replace')
+    if check and done.returncode:
+        fail('git ' + args[0] + ' failed: ' + done.stderr.strip())
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+for tag in (old, new):
+    if not tag or tag.startswith('-') or subprocess.run(['git', 'check-ref-format', 'refs/tags/' + tag]).returncode:
+        fail('from_tag and to_tag must be tags, such as v1.4.0 and v1.3.0')
+if branch and (branch.startswith('-') or subprocess.run(['git', 'check-ref-format', 'refs/heads/' + branch]).returncode):
+    fail(branch + ' is not a valid branch name')
+
+origin = git('config', '--get', 'remote.origin.url', check=False)
+repository = re.fullmatch('(?:https://github[.]com/|git@github[.]com:|ssh://git@github[.]com/)([^/]+/[^/]+?)(?:[.]git)?/?', origin)
+if not repository:
+    fail('A release is rolled back on GitHub, but this workspace has no github.com origin. Run it on the GitHub repository in a Docker or Daytona environment.')
+if not branch:
+    found = re.search('ref: refs/heads/(.+)' + chr(9) + 'HEAD', git('ls-remote', '--symref', 'origin', 'HEAD'))
+    branch = found[1] if found else fail('The repository has no default branch.')
+
+# The checkout has no tags and may have only recent history.
+fetch = ['fetch', '--quiet', '--force', '--no-tags']
+if git('rev-parse', '--is-shallow-repository') == 'true':
+    fetch.append('--unshallow')
+git(*fetch, 'origin', '+refs/tags/*:refs/tags/*', '+refs/heads/' + branch + ':refs/fabro/branch')
+
+commits = dict()
+for tag in (old, new):
+    commits[tag] = git('rev-parse', '--quiet', '--verify', 'refs/tags/' + tag + '^{commit}', check=False) or fail('Tag ' + tag + ' does not exist')
+    if pinned[tag] and pinned[tag] != commits[tag]:
+        fail('Tag ' + tag + ' is at ' + commits[tag] + ' and no longer at ' + pinned[tag] + ', which this rollback was started for. Nothing was changed.')
+if commits[old] == commits[new]:
+    fail(old + ' and ' + new + ' are the same commit, so there is nothing to undo.')
+span = commits[new] + '..' + commits[old]
+if not git('rev-list', '--max-count=1', span):
+    fail(old + ' has nothing that ' + new + ' does not have, so ' + new + ' is not an earlier release.')
+
+MIGRATIONS = set('migration migrations migrate alembic flyway liquibase'.split())
+def migrates(path):
+    path = path.lower()
+    return bool(set(re.split('[^a-z0-9]+', path)) & MIGRATIONS) or path.rpartition('/')[2] in ('schema.sql', 'schema.rb', 'schema.prisma')
+
+files = [line.split(chr(9), 1) for line in git('diff', '--no-renames', '--name-status', commits[new], commits[old]).splitlines()]
+migrations = [path for _, path in files if migrates(path)]
+changes = git('log', '--first-parent', '--format=%h %s', span).splitlines()
+
+def listed(rows, most=40):
+    shown = ['- ' + row for row in rows[:most]]
+    return shown + (['- and ' + str(len(rows) - most) + ' more'] if len(rows) > most else [])
+
+where = ' on ' + target if target else ''
+report = ['## Roll back ' + old + ' to ' + new + where, '']
+if command:
+    report += ['Approving runs the rollback command of this project for ' + new + ':', '', '    ' + command.replace(newline, newline + '    '), '']
+else:
+    report += ['Approving opens a pull request that takes these changes out of ' + branch + '. **Nothing is deployed by it**: merge it, then release and deploy as usual. This project has no rollback_command.', '']
+if migrations:
+    report += ['**Migrations: going back does not undo them.** Check that ' + new + ' works with the database as it is now:', '', *listed(migrations), '']
+else:
+    report += ['No migration was found in what is undone.', '']
+report += ['### Undone: ' + str(len(changes)) + ' changes in ' + str(len(files)) + ' files', '', *listed(changes)]
+report = newline.join(report)
+print(report)
+print(json.dumps(dict(context_updates=dict([
+    ('rollback_by', 'command' if command else 'pull_request'),
+    ('rollback_plan', dict(old=old, new=new, old_commit=commits[old], new_commit=commits[new], branch=branch, repository=repository[1], migrations=migrations[:40])),
+    ('last_stage', 'summary'),
+    ('response.summary', report),
+]))))
+"]
+
+    // Before anyone is asked, so that a revert that does not work wastes no
+    // approval. What is approved is this commit, which only a ref of this
+    // workspace names until then.
+    prepare [label="Prepare the revert", shape=parallelogram, language="python", stdin_source="context.rollback_plan", max_retries=0, on_failure="exit",
+        script="
+import json, os, shutil, subprocess, sys, tempfile
+
+plan = json.load(sys.stdin)
+old, new = plan['old'], plan['new']
+newline = chr(10)
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+def git(*args, check=True, **options):
+    done = subprocess.run(['git', '-c', 'core.quotepath=off', *args], capture_output=True, encoding='utf-8', errors='replace', **options)
+    if check and done.returncode:
+        fail('git ' + args[0] + ' failed: ' + done.stderr.strip())
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+head = git('rev-parse', 'refs/fabro/branch')
+undo = subprocess.run(['git', 'diff', '--binary', '--full-index', '--no-renames', '--no-color', '--no-ext-diff', plan['old_commit'], plan['new_commit']], capture_output=True)
+if undo.returncode:
+    fail('git diff failed: ' + undo.stderr.decode('utf-8', 'replace').strip())
+if not undo.stdout.strip():
+    fail(old + ' and ' + new + ' have the same files, so there is nothing to revert.')
+def differs(commit):
+    return set(git('diff', '--no-renames', '--name-only', plan['new_commit'], commit).splitlines())
+if not differs(plan['old_commit']) & differs(head):
+    fail(plan['branch'] + ' has none of the changes of ' + old + ' any more, so there is nothing to revert.')
+folder = os.path.join(tempfile.mkdtemp(prefix='fabro-rollback-'), 'revert')
+git('worktree', 'add', '--quiet', '--detach', folder, head)
+try:
+    applied = subprocess.run(['git', 'apply', '--3way', '--index', '--whitespace=nowarn'], input=undo.stdout, cwd=folder, capture_output=True)
+    if applied.returncode:
+        conflicts = git('diff', '--name-only', '--diff-filter=U', cwd=folder)
+        print(conflicts or applied.stderr.decode('utf-8', 'replace').strip())
+        fail('Later changes on ' + plan['branch'] + ' touch the same lines as ' + old + ', so it cannot be reverted by itself. Nothing was changed. Revert it by hand, or set rollback_command in workflow.toml to deploy ' + new + ' again.')
+    tree = git('write-tree', cwd=folder)
+finally:
+    subprocess.run(['git', 'worktree', 'remove', '--force', '--force', folder], capture_output=True)
+    shutil.rmtree(os.path.dirname(folder), ignore_errors=True)
+
+changed = git('diff', '--no-renames', '--name-only', head, tree).splitlines()
+if not changed:
+    fail('The revert changes nothing on ' + plan['branch'] + '.')
+guarded = [path for path in changed if path.startswith('.github/workflows/')]
+if guarded:
+    print(newline.join(guarded))
+    fail('The revert would change GitHub Actions workflows, which Fabro may not write. Nothing was changed. Revert ' + old + ' by hand, or set rollback_command in workflow.toml.')
+message = 'Revert ' + old + ' to ' + new + newline + newline + 'Takes out what came between ' + plan['new_commit'] + ' and ' + plan['old_commit'] + '.' + newline
+commit = git('commit-tree', tree, '-p', head, '-F', '-', input=message)
+git('update-ref', 'refs/fabro/revert', commit)
+print('The revert applies to ' + plan['branch'] + ' at ' + head + ':')
+print(git('diff', '--stat', head, commit))
+"]
+
+    gate [shape=hexagon, label="Roll {{ inputs.from_tag }} back to {{ inputs.to_tag }}? Read above what is undone and how."]
+
+    held [label="Held", shape=parallelogram, max_retries=0, on_failure="exit",
+        script="echo 'the rollback was held by the reviewer; nothing was changed' >&2; exit 1"]
+
+    route [label="How?", shape=diamond]
+
+    // The command is the project's own and may take a while. It is not tried
+    // again by itself: half a rollback is for a person to look at.
+    command [label="Run the rollback command", shape=parallelogram, language="python", stdin_source="context.rollback_plan", output_schema="routing", timeout="60m", max_retries=0, on_failure="exit",
+        script="
+import json, os, re, subprocess, sys
+
+plan = json.load(sys.stdin)
+version = re.search('[0-9]+[.][0-9].*', plan['new'])
+env = dict(os.environ, TAG=plan['new'], VERSION=version[0] if version else plan['new'], COMMIT=plan['new_commit'], FROM_TAG=plan['old'], TRACK={{ inputs.track }}, DEPLOY_TARGET={{ inputs.deploy_target }})
+env.pop('GITHUB_TOKEN', None)
+done = subprocess.run(['sh', '-c', {{ inputs.rollback_command }}], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+print(done.stdout.rstrip())
+if done.returncode:
+    print('rollback_command failed with exit code ' + str(done.returncode) + '. Check what runs now: it may have done some of its work.')
+    sys.exit(1)
+print('Rolled back to ' + plan['new'])
+print(json.dumps(dict(context_updates=dict(rollback=dict(by='command')))))
+"]
+
+    // A second try finds what the first one left.
+    propose [label="Open the revert pull request", shape=parallelogram, language="python", stdin_source="context.rollback_plan", output_schema="routing", max_retries=0, on_failure="exit",
+        script="
+import json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+
+plan = json.load(sys.stdin)
+old, new, base = plan['old'], plan['new'], plan['branch']
+branch = 'fabro/rollback/' + old + '-to-' + new
+newline = chr(10)
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+def git(*args, check=True, **options):
+    done = subprocess.run(['git', *args], capture_output=True, encoding='utf-8', errors='replace', **options)
+    if check and done.returncode:
+        fail('git ' + args[0] + ' failed: ' + done.stderr.strip())
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+token = os.environ.get('GITHUB_TOKEN') or fail('GITHUB_TOKEN is not set. Connect GitHub to the Fabro server, and keep contents = write in workflow.toml.')
+api = (os.environ.get('GITHUB_API_URL') or 'https://api.github.com').rstrip('/') + '/repos/' + plan['repository']
+
+def call(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    headers = dict([('Authorization', 'Bearer ' + token), ('Accept', 'application/vnd.github+json'), ('User-Agent', 'fabro-rollback')])
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(api + path, data=data, headers=headers, method=method), timeout=60) as answer:
+                return answer.status, json.loads(answer.read())
+        except urllib.error.HTTPError as error:
+            status, text = error.code, error.read().decode('utf-8', 'replace')
+        except OSError as error:
+            status, text = 0, str(error)
+        if 0 < status < 500:
+            break
+        time.sleep(2 * attempt)
+    return status, text
+
+def refuse(action, status, text):
+    hint = ' Set pull_requests = write under [run.integrations.github.permissions] in workflow.toml.' if status == 403 else ''
+    fail('GitHub did not ' + action + ' (' + str(status) + '): ' + str(text) + hint)
+
+commit = git('rev-parse', '--quiet', '--verify', 'refs/fabro/revert', check=False) or fail('The prepared revert is gone from this workspace. Run the rollback again.')
+ref = 'refs/heads/' + branch
+pushed = git('ls-remote', 'origin', ref).partition(chr(9))[0]
+if pushed != commit:
+    git('push', '--quiet', '--force-with-lease=' + ref + ':' + pushed, 'origin', commit + ':' + ref)
+
+body = ['Fabro opened this pull request to go back from `' + old + '` to `' + new + '`. It takes out everything that came with `' + old + '` and keeps what was merged after it.', '',
+    'Merging it deploys nothing. Release and deploy as usual afterwards, with a new version: `' + old + '` stays published, and its changelog entry goes with its changes.']
+if plan['migrations']:
+    body += ['', '**Migrations are not undone by this.** Check that the code works with the database as it is. These files are taken out:', '', *['- `' + path + '`' for path in plan['migrations']]]
+wanted = dict(title='Revert ' + old + ' to ' + new, body=newline.join(body), base=base)
+
+def existing():
+    owner = plan['repository'].partition('/')[0]
+    status, pulls = call('GET', '/pulls?state=open&per_page=20&head=' + urllib.parse.quote(owner + ':' + branch))
+    if status != 200:
+        refuse('list the pull requests of ' + branch, status, pulls)
+    return next((pull for pull in pulls if pull['head']['ref'] == branch), None)
+
+pull = existing()
+if pull is None:
+    status, pull = call('POST', '/pulls', dict(wanted, head=branch, maintainer_can_modify=True))
+    if status != 201:
+        # An answer that was lost may still have opened it.
+        pull = existing() or refuse('open the revert of ' + old, status, pull)
+if any((pull['base']['ref'] if name == 'base' else pull.get(name)) != value for name, value in wanted.items()):
+    status, pull = call('PATCH', '/pulls/' + str(pull['number']), wanted)
+    if status != 200:
+        refuse('update the revert of ' + old, status, pull)
+print('Merge ' + pull['html_url'] + ' and release again to go back to ' + new)
+print(json.dumps(dict(context_updates=dict(rollback=dict(by='pull_request', number=pull['number'], url=pull['html_url'])))))
+"]
+
+    done [label="Rolled back", shape=diamond]
+
+    start -> summary
+    summary -> prepare [condition="outcome=succeeded && context.rollback_by=pull_request"]
+    summary -> gate
+    prepare -> gate
+    gate -> route [label="[R] Roll back"]
+    gate -> held  [label="[H] Hold"]
+    route -> command [condition="context.rollback_by=command"]
+    route -> propose
+    command -> done
+    propose -> done -> exit
+}

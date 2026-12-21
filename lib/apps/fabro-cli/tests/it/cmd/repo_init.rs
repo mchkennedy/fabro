@@ -197,6 +197,8 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
       ✔ .fabro/workflows/release/workflow.toml
       ✔ .fabro/workflows/review/workflow.fabro
       ✔ .fabro/workflows/review/workflow.toml
+      ✔ .fabro/workflows/rollback/workflow.fabro
+      ✔ .fabro/workflows/rollback/workflow.toml
       ✔ .fabro/workflows/spec/workflow.fabro
       ✔ .fabro/workflows/spec/workflow.toml
       ✔ .fabro/workflows/test/workflow.fabro
@@ -233,8 +235,9 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
         read(&context, "demo/.fabro/workflows/deliver/workflow.toml").contains("enabled = false")
     );
 
-    // The composed workflow and the release validate from the new project.
-    for workflow in ["deliver", "release"] {
+    // The composed workflow, the release and the rollback validate from the new
+    // project.
+    for workflow in ["deliver", "release", "rollback"] {
         let mut validate = context.command();
         validate.current_dir(context.temp_dir.join("demo"));
         validate.args(["validate", workflow, "--json"]);

@@ -3,10 +3,10 @@
     reason = "integration tests stage fixtures with sync std::fs and git; test infrastructure, not Tokio-hot path"
 )]
 
-//! The release workflow `repo init --pack sdlc` generates, run whole by the
-//! server: a local repository stands in for the one on GitHub, a fake for
-//! GitHub's API, and the twin for the model. `workflow::release_pack` covers
-//! each command stage on its own.
+//! The release and the rollback workflow `repo init --pack sdlc` generates, run
+//! whole by the server: a local repository stands in for the one on GitHub, a
+//! fake for GitHub's API, and the twin for the model. `workflow::release_pack`
+//! and `workflow::rollback_pack` cover each command stage on its own.
 
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -52,9 +52,14 @@ fn reply(entry: &str) -> String {
     )
 }
 
-/// A repository with the generated release workflow, initialized with `args`,
-/// whose sandbox reaches the fake GitHub.
-fn generated_project(context: &TestContext, github: &FakeGitHub, args: &[&str]) -> PathBuf {
+/// A repository with the generated `workflow`, initialized with `args`, whose
+/// sandbox reaches the fake GitHub.
+fn generated_project(
+    context: &TestContext,
+    github: &FakeGitHub,
+    workflow: &str,
+    args: &[&str],
+) -> PathBuf {
     context
         .command()
         .args(["init", "project", "--pack", "sdlc", "--stack", "generic"])
@@ -62,7 +67,7 @@ fn generated_project(context: &TestContext, github: &FakeGitHub, args: &[&str]) 
         .assert()
         .success();
     let project = context.temp_dir.join("project");
-    let release = project.join(".fabro/workflows/release");
+    let release = project.join(".fabro/workflows").join(workflow);
     let checks = project.join(".fabro/checks.sh");
     std::fs::write(&checks, "#!/bin/sh\necho checked\n").expect("checks write");
     std::fs::set_permissions(&checks, std::fs::Permissions::from_mode(0o755))
@@ -126,7 +131,7 @@ async fn a_release_survives_a_crash_at_its_gate_and_publishes_the_revised_entry(
     )
     .await;
 
-    let project = generated_project(&context, &github, &[]);
+    let project = generated_project(&context, &github, "release", &[]);
     let release = project.join(".fabro/workflows/release");
     let head = git(&project, &["rev-parse", "HEAD"]);
     let refs = git(&project, &["for-each-ref"]);
@@ -236,7 +241,10 @@ async fn a_release_with_a_changelog_is_published_after_its_pull_request_merges()
         &[(EnvVars::OPENAI_API_KEY, &namespace)],
     )
     .await;
-    let project = generated_project(&context, &github, &["--changelog", "CHANGELOG.md"]);
+    let project = generated_project(&context, &github, "release", &[
+        "--changelog",
+        "CHANGELOG.md",
+    ]);
     github.state().upstream.clone_from(&project);
     let release = project.join(".fabro/workflows/release");
     let head = git(&project, &["rev-parse", "HEAD"]);
@@ -295,5 +303,56 @@ async fn a_release_with_a_changelog_is_published_after_its_pull_request_merges()
     let releases = github.state().releases.clone();
     assert_eq!(releases.len(), 1);
     assert_eq!(releases[0]["body"], "## 1.0.0\n\nThe lighthouse release.");
+    server.shutdown();
+}
+
+/// Without a rollback command, the approval opens a pull request with the
+/// revert. The gate shows what it undoes, and no model is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_asks_and_opens_a_pull_request_with_the_revert() {
+    let context = test_context!();
+    let github = FakeGitHub::start();
+    let server = RunningServer::start_with("", &[]).await;
+    let project = generated_project(&context, &github, "rollback", &[]);
+    github.state().upstream.clone_from(&project);
+    git(&project, &["tag", "v1.0.0"]);
+    std::fs::create_dir(project.join("migrations")).expect("the folder creates");
+    std::fs::write(project.join("migrations/1.sql"), "create table lamps;").expect("writes");
+    git(&project, &["add", "--all"]);
+    git(&project, &["commit", "--quiet", "-m", "Add lamps (#7)"]);
+    git(&project, &["tag", "v1.1.0"]);
+    let head = git(&project, &["rev-parse", "HEAD"]);
+    let rollback = project.join(".fabro/workflows/rollback");
+    let run_id = run_detached_in(&context, &server, &rollback, "local", &[
+        "-I",
+        "from_tag=v1.1.0",
+        "-I",
+        "to_tag=v1.0.0",
+    ]);
+    let status = wait_for_status(&server, &run_id, &["blocked", "failed"]).await;
+    assert_eq!(status, "blocked", "{}", server.stderr_text());
+    let pending = wait_for_questions(&server, &run_id, 1).await;
+    let shown = pending[0].to_string();
+    assert!(shown.contains("Add lamps (#7)"), "{shown}");
+    assert!(shown.contains("migrations/1.sql"), "{shown}");
+    assert!(github.state().requests.is_empty(), "it asks first");
+
+    answer(
+        &server,
+        &run_id,
+        pending[0]["id"].as_str().expect("an id"),
+        serde_json::json!({ "kind": "selected", "option_key": "R" }),
+    )
+    .await;
+    wait_for_success(&server, &run_id).await;
+    let pulls = github.state().pulls.clone();
+    assert_eq!(pulls.len(), 1);
+    assert_eq!(pulls[0]["title"], "Revert v1.1.0 to v1.0.0");
+    let branch = "fabro/rollback/v1.1.0-to-v1.0.0";
+    assert_eq!(
+        git(&project, &["diff", "--name-status", "main", branch]),
+        "D\tmigrations/1.sql"
+    );
+    assert_eq!(git(&project, &["rev-parse", "main"]), head);
     server.shutdown();
 }

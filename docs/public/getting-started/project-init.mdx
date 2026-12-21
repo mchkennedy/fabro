@@ -90,6 +90,7 @@ Init adds files and keeps the ones that exist, so it is safe to run in a project
 | `brief` | `fabro run brief -I request="..."` | Investigates a request and reports back, then asks what to do next |
 | `explore` | `fabro run explore -I request="..."` | Compares options with cheap spikes and writes up the comparison |
 | `release` | `fabro run release -I version=<version>` | Runs the checks on a commit, writes its changelog entry, and publishes it as a GitHub Release once you approve |
+| `rollback` | `fabro run rollback -I from_tag=<tag> -I to_tag=<earlier tag>` | Says what going back to an earlier release undoes, asks, then runs your rollback command or opens a revert pull request |
 
 `<slug>` names the piece of work, in lowercase letters, digits and dashes. Stages hand work to each other through the spec and plan files, so any stage can be run alone.
 
@@ -128,7 +129,7 @@ fabro repo init --pack sdlc --gates spec=required,architecture=optional,pre-pr=o
 
 `--gates all` and `--gates none` set every gate at once. At a gate you can approve, reject, or type what to change; typed feedback is applied and the gate asks again.
 
-The `release` workflow has an approval gate of its own. It always asks, whatever these settings are.
+The `release` and `rollback` workflows have an approval gate of their own. They always ask, whatever these settings are.
 
 ### The requirements audit
 
@@ -209,6 +210,18 @@ The run needs a Docker or Daytona environment with `git` and `python3`, which th
 <Warning>
 `--auto-approve` picks the first option, which publishes the release without asking.
 </Warning>
+
+### Say how your project rolls back
+
+The `rollback` workflow goes back from one release to an earlier one. It lists what that undoes, warns about files that look like migrations, and asks. What happens then is one setting, `rollback_command`, under `[run.inputs]` in `.fabro/workflows/rollback/workflow.toml`:
+
+```toml
+rollback_command = './scripts/deploy.sh "$TAG"'
+```
+
+The command should deploy an earlier release again. It gets the release to go back to in `$TAG`, `$VERSION` and `$COMMIT`, the undone one in `$FROM_TAG`, and `$TRACK` and `$DEPLOY_TARGET`. It does not get Fabro's GitHub token, so pass the credentials it needs under `[run.environment.env]`.
+
+The setting is empty at first. The workflow then opens a pull request that takes the release's changes out of the default branch and keeps what was merged later. Nothing is deployed until you merge it and release again. When a revert conflicts with later work, the run stops before it asks anyone.
 
 ## Options
 

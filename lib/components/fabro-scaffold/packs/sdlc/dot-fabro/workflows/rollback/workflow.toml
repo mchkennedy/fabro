@@ -1,0 +1,39 @@
+_version = 1
+
+[workflow]
+graph = "workflow.fabro"
+description = "Say what going back to an earlier release undoes, ask, and roll back or open a revert pull request"
+
+# `from_tag` and `to_tag` have no default, so every run must give them: the
+# release to undo and the earlier one to go back to. The rest may stay empty:
+[run.inputs]
+from_sha = ""      # the commit from_tag must be on
+to_sha = ""        # the commit to_tag must be on
+branch = ""        # the repository's default branch; where a revert goes
+track = ""         # the track of the releases, such as `production`
+deploy_target = "" # the GitHub environment the track deploys to
+
+# How this project goes back to an earlier release: a shell command that
+# deploys the release $TAG again, such as: ./scripts/deploy.sh "$TAG"
+# It runs in the repository, on its default branch, after a person approved.
+# It gets $TAG, $VERSION and $COMMIT of the release to go back to, $FROM_TAG of
+# the one that is undone, $TRACK and $DEPLOY_TARGET, and not Fabro's GitHub
+# token. Pass credentials of its own under [run.environment.env].
+#
+# Empty means a pull request that takes the changes of the release out of the
+# default branch. Nothing is deployed until it is merged and released.
+rollback_command = ""
+
+# The run's own branch is never proposed. A revert opens its pull request
+# itself.
+[run.pull_request]
+enabled = false
+
+# For the revert pull request.
+[run.integrations.github.permissions]
+contents = "write"
+pull_requests = "write"
+<% if exclude_globs %>
+[run.checkpoint]
+exclude_globs = [<% for glob in exclude_globs %>"<@ glob @>"<% if not loop.last %>, <% endif %><% endfor %>]
+<% endif %>

@@ -15,6 +15,7 @@ mod full_stack;
 mod hooks;
 mod human_gate;
 mod release_pack;
+mod rollback_pack;
 mod sdlc_pack;
 mod stall;
 
