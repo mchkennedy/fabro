@@ -114,7 +114,7 @@ fn change() -> Value {
         "author": { "name": "Ada", "login": "ada" },
         "committed_at": "2026-12-21T10:00:00Z",
         "pull_request": { "number": 142, "url": "https://github.com/acme/web-app/pull/142" },
-        "run": { "id": RUN, "title": "Add SSO", "workflow": "implement" }
+        "run": { "id": RUN, "title": "Add SSO", "workflow": "implement", "cost_usd_micros": 1_840_000 }
     })
 }
 

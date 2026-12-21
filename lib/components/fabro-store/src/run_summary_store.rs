@@ -289,7 +289,7 @@ impl RunSummaryStore {
         }
         // The expressions are the ones `runs_by_pull_request` indexes.
         let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT id, title, workflow_slug, workflow_name, \
+            "SELECT id, title, workflow_slug, workflow_name, total_usd_micros, \
                     json_extract(summary_json, '$.pull_request.number') AS number \
              FROM runs \
              WHERE lower(json_extract(summary_json, '$.pull_request.owner')) = ",
@@ -318,11 +318,14 @@ impl RunSummaryStore {
                 continue;
             }
             runs.insert(number, PullRequestRun {
-                id:       parse_stored_run_id(row.try_get("id")?)?,
-                title:    row.try_get("title")?,
-                workflow: row
+                id:              parse_stored_run_id(row.try_get("id")?)?,
+                title:           row.try_get("title")?,
+                workflow:        row
                     .try_get::<Option<String>, _>("workflow_slug")?
                     .or(row.try_get("workflow_name")?),
+                cost_usd_micros: row
+                    .try_get::<Option<i64>, _>("total_usd_micros")?
+                    .and_then(|cost| u64::try_from(cost).ok()),
             });
         }
         Ok(runs)
@@ -508,10 +511,11 @@ FROM runs",
 /// The run behind a pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestRun {
-    pub id:       RunId,
-    pub title:    String,
+    pub id:              RunId,
+    pub title:           String,
     /// The workflow's slug, or its name when it has no slug.
-    pub workflow: Option<String>,
+    pub workflow:        Option<String>,
+    pub cost_usd_micros: Option<u64>,
 }
 
 /// Identity fields of a stored run summary, cheap to list for selector
@@ -918,6 +922,7 @@ mod tests {
         assert_eq!(runs[&7].id, opener.spec.run_id);
         assert_eq!(runs[&7].title, "opened");
         assert_eq!(runs[&7].workflow.as_deref(), Some("test-workflow"));
+        assert_eq!(runs[&7].cost_usd_micros, None);
         assert_eq!(runs[&9].title, "other");
         assert!(
             store

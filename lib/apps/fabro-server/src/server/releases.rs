@@ -13,6 +13,7 @@
 //! their dates in [`schedule`]. A release that is published by the merge of a
 //! pull request is in [`publish`].
 
+pub(in crate::server) mod attention;
 pub(in crate::server) mod planning;
 pub(in crate::server) mod publish;
 pub(in crate::server) mod schedule;
@@ -103,6 +104,11 @@ impl<T: Clone> Timed<T> {
             value,
             read_at: Instant::now(),
         }
+    }
+
+    /// The value, however long ago it was read.
+    fn last(&self) -> T {
+        self.value.clone()
     }
 
     fn fresh(&self) -> Option<T> {
@@ -1218,9 +1224,10 @@ impl<'a> Board<'a> {
                     .pull_request
                     .and_then(|number| runs.get(&number))
                     .map(|run| ReleaseChangeRun {
-                        id:       run.id,
-                        title:    run.title.clone(),
-                        workflow: run.workflow.clone(),
+                        id:              run.id,
+                        title:           run.title.clone(),
+                        workflow:        run.workflow.clone(),
+                        cost_usd_micros: run.cost_usd_micros,
                     }),
                 pull_request: change.pull_request.map(|number| ReleaseChangePullRequest {
                     number,

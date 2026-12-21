@@ -47,7 +47,7 @@ function ProjectOverview({ project }: { project: Project }) {
   return (
     <div className="space-y-6">
       <ProjectHeader project={project} tab="overview" />
-      <AttentionPanel project={project} releases={releases.data?.data} />
+      <AttentionPanel project={project} />
       <HeadlineReleasePanel project={project} releases={releases.data} error={releases.error} />
       <ActiveRunsPanel project={project} />
       <WorkflowsPanel project={project} catalog={catalog} onLaunch={setLaunching} />

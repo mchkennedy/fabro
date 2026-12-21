@@ -22,11 +22,11 @@ import type { AttentionKind } from './attention-kind';
  */
 export interface AttentionItem {
     /**
-     * Null for `release_due`.
+     * Null for `release_due` and `release_approved`.
      */
     'run_id': string | null;
     /**
-     * The release\'s id for `release_due`. Null otherwise.
+     * The release this is about: the one that is due or approved, or the one the run cuts. Null for any other run.
      */
     'release_id': string | null;
     'project_id': string;

@@ -102,6 +102,37 @@ describe("AttentionBadge", () => {
     expect(new Set(runLinks)).toEqual(new Set(["/runs/run-q", "/runs/run-a"]));
   });
 
+  test("labels releases as releases, and opens their pages", () => {
+    attention = [
+      makeAttentionItem({ kind: "question", run_id: "run-rel", release_id: "rel-1", title: "Release v1.5.0" }),
+      makeAttentionItem({ kind: "release_due", run_id: null, release_id: "rel-2", title: "Release v1.6.0" }),
+      makeAttentionItem({ kind: "release_approved", run_id: null, release_id: "rel-3", title: "Release v1.4.2" }),
+      makeAttentionItem({ kind: "question", run_id: "run-q", title: "Ship dark mode" }),
+    ];
+    render();
+    expect(badge()!.props["aria-label"]).toBe("4 runs and releases are waiting for a person");
+    const rows = renderer.root.findAllByType("li").map((row) => textContent(row));
+    expect(rows.map((row) => /(Release due|Release|Merge|Question)(?=brief)/.exec(row)?.[1])).toEqual([
+      "Release",
+      "Release due",
+      "Merge",
+      "Question",
+    ]);
+    const links = renderer.root.findAllByType("a").map((link) => link.props.href);
+    expect(links).toEqual([
+      "/projects/web-app/releases/rel-1",
+      "/projects/web-app/releases/rel-2",
+      "/projects/web-app/releases/rel-3",
+      "/runs/run-q",
+      "/projects",
+    ]);
+    act(() => renderer.unmount());
+
+    attention = [attention[1]];
+    render();
+    expect(badge()!.props["aria-label"]).toBe("1 release is waiting for a person");
+  });
+
   test("speaks of one run in the singular", () => {
     attention = [makeAttentionItem({ kind: "question" })];
     render();
@@ -110,7 +141,7 @@ describe("AttentionBadge", () => {
 });
 
 describe("waitingOnInput", () => {
-  test("keeps questions and approvals", () => {
+  test("keeps what a person can unblock", () => {
     const items = [
       makeAttentionItem({ kind: "failed" }),
       makeAttentionItem({ kind: "question" }),

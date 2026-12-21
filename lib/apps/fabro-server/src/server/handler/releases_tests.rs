@@ -710,6 +710,13 @@ async fn a_release_follows_its_run_to_the_question_and_to_a_retry() {
         release["run"]["stage"],
         json!({"id": "gate@1", "label": "gate"})
     );
+    // The question on the attention list says which release it is about.
+    let attention = fixture.get("/attention").await;
+    assert_eq!(list_of(&attention, "run_id"), [retry
+        .spec
+        .run_id
+        .to_string()]);
+    assert_eq!(attention["data"][0]["release_id"], planned["id"]);
     assert_eq!(
         fixture.cut_refused(id, StatusCode::CONFLICT).await,
         "release_run_active"
@@ -1329,6 +1336,17 @@ async fn an_approved_release_is_published_when_its_pull_request_merges() {
             "problem": null,
         })
     );
+    // A person has to merge it.
+    let attention = approved.fixture.get("/attention").await;
+    assert_eq!(list_of(&attention, "kind"), ["release_approved"]);
+    let item = &attention["data"][0];
+    assert_eq!(item["release_id"], waiting["id"]);
+    assert_eq!(item["run_id"], Value::Null);
+    assert_eq!(item["title"], "Release v1.0.0");
+    assert_eq!(
+        item["summary"],
+        "Approved. Merge pull request #9 to publish it"
+    );
     assert_eq!(waiting["publication"], Value::Null);
     assert_eq!(waiting["run"]["failure"], Value::Null);
     round(&approved.fixture, morning()).await;
@@ -1339,6 +1357,11 @@ async fn an_approved_release_is_published_when_its_pull_request_merges() {
     approved.merge();
     let published = approved.landed().await;
     assert_eq!(published["status"], "published");
+    assert_eq!(
+        approved.fixture.get("/attention").await["data"],
+        json!([]),
+        "nothing is left to do"
+    );
     assert_eq!(published["pull_request"], Value::Null);
     assert_eq!(published["publication"]["commit"], approved.commit.as_str());
     assert_eq!(
@@ -1408,6 +1431,11 @@ async fn a_pull_request_that_is_closed_publishes_nothing_until_it_merges_after_a
     assert_eq!(failed["pull_request"]["state"], "closed");
     let reason = text(&failed["run"]["failure"]);
     assert!(reason.contains("closed without merging"), "{reason}");
+    assert_eq!(
+        approved.fixture.get("/attention").await["data"],
+        json!([]),
+        "a failed release is not one to merge"
+    );
     assert!(approved.fixture.github.take_written().is_empty());
 
     approved.merge();
@@ -1628,13 +1656,10 @@ async fn the_demo_has_a_release_in_every_status() {
     let shown = text(&questions["data"][0]["context_display"]);
     assert!(shown.contains("<!-- changelog:start -->"), "{shown}");
     let attention = get("/projects/api-server/attention").await;
-    assert!(
-        attention["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["run_id"] == waiting["id"])
-    );
+    let listed = attention["data"].as_array().unwrap();
+    let asked = listed.iter().find(|item| item["run_id"] == waiting["id"]);
+    assert_eq!(asked.unwrap()["release_id"], releases["data"][1]["id"]);
+    assert!(listed.iter().any(|item| item["kind"] == "release_approved"));
 
     // Nothing is stored, but cutting a new release leads to a page that
     // follows its run.

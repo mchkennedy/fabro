@@ -36,9 +36,11 @@ pub struct ReleaseChangePullRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseChangeRun {
-    pub id:       RunId,
-    pub title:    String,
-    pub workflow: Option<String>,
+    pub id:              RunId,
+    pub title:           String,
+    pub workflow:        Option<String>,
+    /// What the run cost, when that is known.
+    pub cost_usd_micros: Option<u64>,
 }
 
 /// The changes between two commits, newest first.

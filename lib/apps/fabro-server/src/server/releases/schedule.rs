@@ -27,7 +27,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::planning::Planning;
 use super::publish::{Problem, Problems};
-use super::{Board, CutRequest, collect, cut_runs, find_track, hold};
+use super::{Board, CutRequest, attention, collect, cut_runs, find_track, hold};
 use crate::server::{ApiError, AppState, StatusCode};
 
 /// How long after a refused cut the next one is tried. A refusal needs a
@@ -599,7 +599,7 @@ impl Board<'_> {
 /// The releases of `projects` that are due and wait on a person: the track
 /// asks, or the server could not cut them. Reads no GitHub. With `mine`, only
 /// the ones that user planned.
-pub(in crate::server) async fn due_releases(
+pub(super) async fn due_releases(
     state: &AppState,
     projects: &[Project],
     mine: Option<&IdpIdentity>,
@@ -614,9 +614,7 @@ pub(in crate::server) async fn due_releases(
         {
             continue;
         }
-        if mine.is_some_and(|identity| {
-            !matches!(&record.created_by, Principal::User(user) if user.identity == *identity)
-        }) {
+        if !attention::is_of(&record, mine) {
             continue;
         }
         let tracks = store.tracks(&record.project_id, now).await?;

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 use fabro_github::publishing::{NewGitHubRelease, NewTag, ProposedChange, ReleasePublisher};
-use fabro_project::ProjectId;
+use fabro_project::{Project, ProjectId};
 use fabro_release::{
     PullRequestState, ReleaseCut, ReleaseId, ReleasePullRequest, ReleaseRecord, ReleaseTrack,
 };
@@ -23,7 +23,7 @@ use fabro_types::{Run, RunId, RunProjection, RunStatus, StageHandler};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Board, CachedReader, RepositoryFacts, collect, run_store_error};
+use super::{Board, CachedReader, RepositoryFacts, Timed, collect, run_store_error};
 use crate::server::{ApiError, AppState};
 
 /// The last line of a release commit's message, before the tag.
@@ -109,6 +109,56 @@ pub(super) struct Proposed {
 }
 
 impl Proposed {
+    /// The approved release `record`, when it still waits for its merge as
+    /// far as is known without asking GitHub.
+    pub(super) async fn last_known(
+        state: &AppState,
+        project: &Project,
+        record: &ReleaseRecord,
+        cut: &ReleaseCut,
+        run: &Run,
+    ) -> Result<Option<Self>, ApiError> {
+        let tagged = state.releases.with(&project.repository, |entry| {
+            entry
+                .facts
+                .as_ref()
+                .is_some_and(|facts| facts.last().commit(&cut.tag_name).is_some())
+        });
+        if tagged {
+            return Ok(None);
+        }
+        let projection = state
+            .stores
+            .run_summaries
+            .load_petri_projection(&run.id)
+            .await
+            .map_err(|err| run_store_error(&err))?;
+        let Some(proposal) = projection.as_deref().and_then(Proposal::of) else {
+            return Ok(None);
+        };
+        let pull = state.releases.with(&project.repository, |entry| {
+            entry.proposed.get(&proposal.number).map(Timed::last)
+        });
+        let problem = state
+            .releases
+            .due
+            .problems()
+            .of(&record.id, &proposal.commit)
+            .cloned();
+        let proposed = Self {
+            proposal,
+            pull,
+            problem,
+        };
+        // After the merge it is the server's turn, or the release failed.
+        Ok((proposed.stands() && !proposed.has_merged()).then_some(proposed))
+    }
+
+    /// Whether GitHub has said where the pull request is.
+    pub(super) fn is_known(&self) -> bool {
+        self.pull.is_some()
+    }
+
     /// Whether the release is approved and can still be published: the pull
     /// request is open, or it merged and publishing it was not refused.
     pub(super) fn stands(&self) -> bool {

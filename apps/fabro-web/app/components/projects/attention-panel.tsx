@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import type { AttentionItem, AttentionKind, Project, Release } from "@qltysh/fabro-api-client";
+import type { AttentionItem, AttentionKind, Project } from "@qltysh/fabro-api-client";
 
 import { formatRelativeTime } from "../../lib/format";
 import { useProjectAttention } from "../../lib/queries";
@@ -15,6 +15,7 @@ export const ATTENTION_KIND_LABELS: Record<AttentionKind, string> = {
   approval: "Approval",
   failed: "Failed",
   release_due: "Release due",
+  release_approved: "Merge",
 };
 
 /** Questions and approvals read as blocked runs do (amber); failures as
@@ -24,14 +25,27 @@ export const ATTENTION_KIND_CLASSES: Record<AttentionKind, string> = {
   approval: "text-amber",
   failed: "text-coral",
   release_due: "text-amber",
+  release_approved: "text-amber",
 };
 
-/**
- * Runs on the project waiting on a person: questions, approvals, failures. A
- * run that is the approval of one of `releases` is labelled as a release and
- * opens the release's page.
- */
-export function AttentionPanel({ project, releases }: { project: Project; releases?: Release[] }) {
+/** What an item is. The question of a run that cuts a release is a release. */
+export function attentionLabel(item: AttentionItem): string {
+  return item.release_id && item.kind === "question" ? "Release" : ATTENTION_KIND_LABELS[item.kind];
+}
+
+/** Where an item is dealt with: the release's page, else the run's. */
+export function attentionPath(item: AttentionItem): string {
+  return item.release_id
+    ? releasePath({ id: item.project_id }, { id: item.release_id })
+    : `/runs/${encodeURIComponent(item.run_id ?? "")}`;
+}
+
+export function attentionKey(item: AttentionItem): string {
+  return `${item.kind}-${item.run_id ?? item.release_id}`;
+}
+
+/** What on the project waits on a person: questions, approvals, failures and releases. */
+export function AttentionPanel({ project }: { project: Project }) {
   const [mine, setMine] = useState(false);
   const attention = useProjectAttention(project.id, { mine, refreshInterval: REFRESH_MS });
   const now = useTickingNow(true, 15_000);
@@ -39,7 +53,7 @@ export function AttentionPanel({ project, releases }: { project: Project; releas
   return (
     <Panel title="Needs a response">
       <div className="flex items-center justify-between gap-4 px-4 py-2 text-xs text-fg-muted">
-        <span>Questions, approvals and failures from the last 7 days.</span>
+        <span>Questions, approvals, releases, and failures from the last 7 days.</span>
         <div className="flex gap-1" role="group" aria-label="Whose runs">
           {[
             { value: false, label: "Everyone" },
@@ -68,43 +82,20 @@ export function AttentionPanel({ project, releases }: { project: Project; releas
           {mine ? "Nothing of yours needs a response." : "Nothing needs a response."}
         </p>
       ) : (
-        items.map((item) => {
-          // A release that is due has no run yet; it opens its own page.
-          const due = item.release_id ? { id: item.release_id } : undefined;
-          const release = releases?.find(
-            ({ run, status }) => status === "waiting_for_approval" && run?.id === item.run_id,
-          );
-          return (
-            <AttentionRow
-              key={`${item.kind}-${item.run_id ?? item.release_id}`}
-              item={item}
-              now={now}
-              releaseTo={release || due ? releasePath(project, release ?? due) : undefined}
-            />
-          );
-        })
+        items.map((item) => <AttentionRow key={attentionKey(item)} item={item} now={now} />)
       )}
     </Panel>
   );
 }
 
-export function AttentionRow({
-  item,
-  now,
-  releaseTo,
-}: {
-  item: AttentionItem;
-  now: number;
-  /** The page of the release that is due, or that this run is the approval of. */
-  releaseTo?: string;
-}) {
+export function AttentionRow({ item, now }: { item: AttentionItem; now: number }) {
   return (
     <Link
-      to={releaseTo ?? `/runs/${encodeURIComponent(item.run_id)}`}
+      to={attentionPath(item)}
       className="flex items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-overlay"
     >
       <span className={`w-20 shrink-0 text-xs font-medium ${ATTENTION_KIND_CLASSES[item.kind]}`}>
-        {releaseTo && item.kind !== "release_due" ? "Release" : ATTENTION_KIND_LABELS[item.kind]}
+        {attentionLabel(item)}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-fg-2">{item.title}</span>

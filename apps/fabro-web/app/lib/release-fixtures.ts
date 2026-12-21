@@ -62,7 +62,7 @@ export function makeChange(overrides: Partial<ReleaseChange> = {}): ReleaseChang
     author: { name: "Maya", login: "maya" },
     committed_at: "2026-12-01T09:00:00Z",
     pull_request: { number: 412, url: "https://github.com/acme/web-app/pull/412" },
-    run: { id: "run-1", title: "Implement webhook retries", workflow: "deliver" },
+    run: { id: "run-1", title: "Implement webhook retries", workflow: "deliver", cost_usd_micros: null },
     ...overrides,
   };
 }

@@ -11343,7 +11343,7 @@ components:
     ReleaseChangeRun:
       type: object
       additionalProperties: false
-      required: [id, title, workflow]
+      required: [id, title, workflow, cost_usd_micros]
       properties:
         id:
           type: string
@@ -11354,6 +11354,12 @@ components:
           type: ["string", "null"]
           description: The run's workflow, by name, or by slug when it has no name.
           example: Deliver
+        cost_usd_micros:
+          type: ["integer", "null"]
+          format: uint64
+          minimum: 0
+          description: What the run cost, in millionths of a US dollar. Null when it is not known.
+          example: 1840000
 
     ReleaseChangeList:
       description: The changes between two commits, newest first.
@@ -11505,13 +11511,15 @@ components:
       description: |
         Why something needs a response. `release_due` is a release whose
         target date has come and that a person has to cut: its track asks, or
-        the server could not cut it.
+        the server could not cut it. `release_approved` is an approved release
+        whose pull request a person has to merge.
       type: string
       enum:
         - question
         - approval
         - failed
         - release_due
+        - release_approved
 
     AttentionItem:
       description: A run or a release waiting on a person.
@@ -11529,10 +11537,12 @@ components:
       properties:
         run_id:
           type: ["string", "null"]
-          description: Null for `release_due`.
+          description: Null for `release_due` and `release_approved`.
         release_id:
           type: ["string", "null"]
-          description: The release's id for `release_due`. Null otherwise.
+          description: |
+            The release this is about: the one that is due or approved, or the
+            one the run cuts. Null for any other run.
         project_id:
           type: string
         kind:

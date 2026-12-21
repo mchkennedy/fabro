@@ -144,9 +144,10 @@ fn change(
         run:          run
             .and_then(|index| runs::summaries().into_iter().nth(index))
             .map(|run| ReleaseChangeRun {
-                id:       run.id,
-                title:    run.title,
-                workflow: run.workflow.slug,
+                id:              run.id,
+                title:           run.title,
+                workflow:        run.workflow.slug,
+                cost_usd_micros: run.usage.cost.map(|cost| cost.usd_micros),
             }),
     }
 }
@@ -368,6 +369,39 @@ pub(super) fn due_release(project: &Project) -> Option<AttentionItem> {
     })
 }
 
+/// The demo release whose pull request a person has to merge.
+pub(super) fn approved_release(project: &Project) -> Option<AttentionItem> {
+    let release = releases(project)
+        .into_iter()
+        .find(|release| release.status == ReleaseStatus::Approved)?;
+    Some(AttentionItem {
+        run_id:     None,
+        release_id: Some(release.id),
+        project_id: project.id.to_string(),
+        kind:       AttentionKind::ReleaseApproved,
+        title:      format!("Release {}", release.tag),
+        workflow:   "release".to_string(),
+        summary:    format!(
+            "Approved. Merge pull request #{} to publish it",
+            release.pull_request?.number
+        ),
+        at:         release.run?.completed_at?,
+    })
+}
+
+/// The demo release that `run_id` cuts.
+pub(super) fn release_of_run(project: &Project, run_id: &str) -> Option<String> {
+    releases(project)
+        .into_iter()
+        .find(|release| {
+            release
+                .run
+                .as_ref()
+                .is_some_and(|run| run.id.to_string() == run_id)
+        })
+        .map(|release| release.id)
+}
+
 /// The releases in the order they are listed, with their changes.
 fn releases(project: &Project) -> Vec<Release> {
     if project.id.as_str() != "api-server" {
@@ -565,7 +599,7 @@ pub(crate) fn run_summaries() -> Vec<Run> {
 
 /// The run that cutting a demo release starts.
 fn cut_run(tag: &str) -> ReleaseRun {
-    run(105, tag, RunStatus::Submitted)
+    run(106, tag, RunStatus::Submitted)
 }
 
 /// Only `web-dashboard` has released nothing, so its first release is 0.1.0.

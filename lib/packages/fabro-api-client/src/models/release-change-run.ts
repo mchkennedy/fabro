@@ -21,4 +21,8 @@ export interface ReleaseChangeRun {
      * The run\'s workflow, by name, or by slug when it has no name.
      */
     'workflow': string | null;
+    /**
+     * What the run cost, in millionths of a US dollar. Null when it is not known.
+     */
+    'cost_usd_micros': number | null;
 }

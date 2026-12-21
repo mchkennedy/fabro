@@ -131,7 +131,14 @@ describe("Project overview", () => {
       makeRelease({ version: "1.7.0" }),
       makeRelease({ status: "waiting_for_approval", run: makeReleaseRun() }),
     ]);
-    attention = [makeAttentionItem({ kind: "question", run_id: "run-rel", title: "Release v1.5.0" })];
+    attention = [
+      makeAttentionItem({
+        kind: "question",
+        run_id: "run-rel",
+        release_id: "rel-1.5.0",
+        title: "Release v1.5.0",
+      }),
+    ];
     const text = render();
     expect(text).toContain("Next release");
     expect(text).toContain("Read the draft notes and answer");

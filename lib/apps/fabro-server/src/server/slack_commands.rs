@@ -289,7 +289,7 @@ async fn waiting_text(state: &AppState, project: &Project, command: &SlackComman
 }
 
 fn attention_line(state: &AppState, item: &AttentionItem) -> String {
-    // A release that is due has no run.
+    // A release that is due or approved has no run.
     let run_id = item.run_id.as_ref().and_then(|id| id.parse::<RunId>().ok());
     let link = run_id.map_or_else(
         || item.title.clone(),

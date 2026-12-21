@@ -15,14 +15,15 @@
 
 
 /**
- * Why something needs a response. `release_due` is a release whose target date has come and that a person has to cut: its track asks, or the server could not cut it.
+ * Why something needs a response. `release_due` is a release whose target date has come and that a person has to cut: its track asks, or the server could not cut it. `release_approved` is an approved release whose pull request a person has to merge.
  */
 
 export const AttentionKind = {
     QUESTION: 'question',
     APPROVAL: 'approval',
     FAILED: 'failed',
-    RELEASE_DUE: 'release_due'
+    RELEASE_DUE: 'release_due',
+    RELEASE_APPROVED: 'release_approved'
 } as const;
 
 export type AttentionKind = typeof AttentionKind[keyof typeof AttentionKind];

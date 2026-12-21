@@ -20,7 +20,7 @@ use fabro_util::error as error_util;
 use serde::Serialize;
 use tokio::task;
 
-use super::super::releases::schedule;
+use super::super::releases::attention as release_attention;
 use super::super::{
     ApiError, AppState, IntoResponse, Json, Path, RequiredUser, Response, Router, State,
     StatusCode, get, project_integrations,
@@ -163,7 +163,7 @@ pub(in crate::server) async fn attention(
             )
         })?;
     let mut items = project_attention::attention_items(&page.data, projects, identity, now);
-    items.extend(schedule::due_releases(state, projects, identity, now).await?);
+    release_attention::add_releases(state, projects, identity, now, &mut items).await?;
     items.sort_by_key(|item| std::cmp::Reverse(item.at));
     Ok(items)
 }
