@@ -18,6 +18,9 @@
  * Metadata for a `PaginatedRunCommitList` response.
  */
 export interface RunCommitsMeta {
+    /**
+     * Where the commits were read from. `sandbox` is the run branch in the live sandbox. `checkpoints` is the run\'s recorded checkpoints, used when the sandbox is stopped or gone: commits an agent made itself are not listed, and each commit\'s parent is the checkpoint before it.
+     */
     'source': RunCommitsMetaSourceEnum;
     'base_sha': string;
     'head_sha': string;
@@ -27,7 +30,8 @@ export interface RunCommitsMeta {
 }
 
 export const RunCommitsMetaSourceEnum = {
-    SANDBOX: 'sandbox'
+    SANDBOX: 'sandbox',
+    CHECKPOINTS: 'checkpoints'
 } as const;
 
 export type RunCommitsMetaSourceEnum = typeof RunCommitsMetaSourceEnum[keyof typeof RunCommitsMetaSourceEnum];

@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use axum::http::StatusCode;
 use fabro_config::Storage;
 use fabro_petri::providers;
 pub(crate) use fabro_petri::providers::DaytonaCredentials;
@@ -42,6 +43,7 @@ use fabro_types::{
     BundledProvider, RunId, RunSandboxInstance, SandboxInfo, SandboxListMeta, SandboxListResponse,
     SandboxProviderKind, SandboxProviderLookupError,
 };
+use fabro_vault::SecretStoreError;
 use futures_util::future::join_all;
 use sandbox_driver::{
     Error as DriverError, HealthStatus, OwnedProvider, Ownership, ProviderHealth, ProviderKind,
@@ -52,6 +54,8 @@ use sandbox_driver_host::HostProvider;
 use sandbox_driver_protocol::{PluginConfig, PluginSupervisor};
 use tokio::sync::OnceCell;
 use tokio::time;
+
+use crate::error::ApiError;
 
 /// The label Petri stamps on every sandbox it creates for a run, carrying
 /// the run id. Fabro's ownership of a run's sandbox is this label.
@@ -255,7 +259,7 @@ pub(crate) async fn attach_run_sandbox(
 /// [`attach_run_sandbox`] on an already connected, unscoped `provider` for
 /// the record's kind, which attaches by the record's id: the run scope is
 /// applied here.
-async fn attach_run_sandbox_on(
+pub(crate) async fn attach_run_sandbox_on(
     provider: Arc<dyn SandboxProvider>,
     record: &RunSandboxInstance,
     run_id: RunId,
@@ -280,16 +284,21 @@ pub(crate) async fn stop_run_sandboxes(
     environment: &RunEnvironmentSettings,
     run_id: RunId,
 ) -> anyhow::Result<()> {
-    if !environment.lifecycle.stop_on_terminal
-        || environment.provider.bundled() == Some(BundledProvider::Local)
-    {
+    if !stops_on_terminal(environment) {
         return Ok(());
     }
     let provider = connect_provider(&environment.provider, access).await?;
     stop_run_sandboxes_on(provider, run_id).await
 }
 
-async fn stop_run_sandboxes_on(
+/// Whether a run's sandboxes are stopped when it ends. A host sandbox is a
+/// directory, with nothing to stop.
+pub(crate) fn stops_on_terminal(environment: &RunEnvironmentSettings) -> bool {
+    environment.lifecycle.stop_on_terminal
+        && environment.provider.bundled() != Some(BundledProvider::Local)
+}
+
+pub(crate) async fn stop_run_sandboxes_on(
     provider: Arc<dyn SandboxProvider>,
     run_id: RunId,
 ) -> anyhow::Result<()> {
@@ -389,18 +398,21 @@ async fn attach_host_run_sandbox(
 
 /// Brings a sandbox back into use, idempotently: a running sandbox is left
 /// alone; a stopped or paused one is started and its Bash verified.
-pub(crate) async fn activate(sandbox: &dyn Sandbox) -> sandbox_driver::Result<()> {
+/// Whether it had to be started is the answer.
+pub(crate) async fn activate(sandbox: &dyn Sandbox) -> sandbox_driver::Result<bool> {
     let status = sandbox.describe().await?;
     if status.state == SandboxState::Running {
-        return Ok(());
+        return Ok(false);
     }
-    sandbox_driver::activate(sandbox, &WaitOptions::default()).await
+    sandbox_driver::activate(sandbox, &WaitOptions::default()).await?;
+    Ok(true)
 }
 
-/// Attaches to a run's sandbox and brings it to `Running`, for every
-/// access-time caller. A host sandbox is returned as attached: its handle
-/// works in the directory in any recorded state, and starting it is the
-/// worker's alone.
+/// Attaches to a run's sandbox and brings it to `Running`, for the callers
+/// that act on it: Ask Fabro, an upload, an access command. A reader goes
+/// through [`require_running`] instead and never starts a sandbox. A host
+/// sandbox is returned as attached: its handle works in the directory in any
+/// recorded state, and starting it is the worker's alone.
 pub(crate) async fn attach_running_run_sandbox(
     access: &ProviderAccess,
     record: &RunSandboxInstance,
@@ -414,6 +426,72 @@ pub(crate) async fn attach_running_run_sandbox(
         .await
         .with_context(|| format!("Failed to start {} sandbox", record.provider))?;
     Ok(sandbox)
+}
+
+/// The `code` of the error a read answers with when the run's sandbox is not
+/// running, so a client can offer to start it.
+pub(crate) const SANDBOX_STOPPED_CODE: &str = "sandbox_stopped";
+
+/// Why a run's sandbox could not be handed to a reader.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SandboxReadError {
+    #[error("secret store operation failed")]
+    Credentials(#[from] SecretStoreError),
+    /// The sandbox exists and is not running. A reader does not start it.
+    #[error("Run sandbox is {state}. Start the sandbox to use it.")]
+    NotRunning { state: String },
+    #[error("{0:#}")]
+    Unavailable(anyhow::Error),
+}
+
+impl From<SandboxReadError> for ApiError {
+    fn from(error: SandboxReadError) -> Self {
+        let detail = error.to_string();
+        match error {
+            SandboxReadError::Credentials(source) => {
+                tracing::error!(error = ?source, "Loading sandbox credentials failed");
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, detail)
+            }
+            SandboxReadError::NotRunning { .. } => {
+                Self::with_code(StatusCode::CONFLICT, detail, SANDBOX_STOPPED_CODE)
+            }
+            SandboxReadError::Unavailable(_) => Self::new(StatusCode::CONFLICT, detail),
+        }
+    }
+}
+
+/// Refuse a sandbox a reader cannot use as it stands. Reading never starts a
+/// sandbox: a finished run's is stopped to be kept, and only a person
+/// starting it wakes it. A host sandbox is a directory that reads in any
+/// recorded state, and a state the provider cannot tell is left for the read
+/// itself to find out.
+pub(crate) async fn require_running(
+    sandbox: &dyn Sandbox,
+    record: &RunSandboxInstance,
+) -> Result<(), SandboxReadError> {
+    if record.provider.bundled() == Some(BundledProvider::Local) {
+        return Ok(());
+    }
+    let status = sandbox.describe().await.map_err(|error| {
+        SandboxReadError::Unavailable(anyhow::Error::new(error).context(format!(
+            "Failed to describe {} sandbox '{}'",
+            record.provider, record.runtime.id
+        )))
+    })?;
+    match status.state {
+        SandboxState::Running | SandboxState::Unknown => Ok(()),
+        state => Err(SandboxReadError::NotRunning {
+            state: state_name(state),
+        }),
+    }
+}
+
+/// The state as the API spells it.
+fn state_name(state: SandboxState) -> String {
+    serde_json::to_value(state)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "not running".to_string())
 }
 
 /// Whether the backend behind `kind` is reachable and the configured
@@ -598,6 +676,21 @@ impl SandboxInventory {
     #[must_use]
     pub(crate) fn with_host_directories(self, kind: SandboxProviderKind) -> Self {
         self.with_entry(kind, Connection::HostDirectories)
+    }
+
+    /// The provider a test connected for `kind`: what
+    /// [`AppState::attach_run_sandbox`](crate::server::AppState) reaches the
+    /// run's sandbox through instead of a real backend.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn connected(&self, kind: &SandboxProviderKind) -> Option<Arc<dyn SandboxProvider>> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.kind == *kind)
+            .find_map(|entry| match &entry.connection {
+                Connection::Connected(provider) => Some(Arc::clone(provider)),
+                Connection::HostDirectories | Connection::Lazy(_) => None,
+            })
     }
 
     /// A provider already connected, tagged with the kind Fabro persists

@@ -20,6 +20,7 @@ import {
   ConfirmDialog,
 } from "../components/ui";
 import { mutateRunListCaches } from "../lib/board-cache";
+import { ApiError } from "../lib/api-client";
 import { useDemoMode } from "../lib/demo-mode";
 import { useTickingNow } from "../lib/time";
 import { useSWRConfig } from "swr";
@@ -64,7 +65,7 @@ import {
 } from "./run-detail/docked-controls";
 import { buildRunFailureView } from "./run-detail/failure";
 import { RunFailureBanner } from "./run-detail/failure-banner";
-import { RunDetailHeader } from "./run-detail/header";
+import { RunDetailHeader, runClockIsLive } from "./run-detail/header";
 import {
   createLifecycleToastState,
   lifecycleActionVisibility,
@@ -81,6 +82,7 @@ import {
 export const handle = { hideHeader: true };
 
 const RUN_TIMING_REFRESH_INTERVAL_MS = 30_000;
+const LIVE_CLOCK_INTERVAL_MS = 1_000;
 
 type LifecycleTrigger = () => Promise<LifecycleMutationResult | undefined>;
 
@@ -114,6 +116,8 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   const run = summary ? buildRunDetailRun(summary) : null;
   const statusKind = runQuery.data?.lifecycle.status.kind;
   const isBlocked = statusKind === "blocked";
+  // Only a running run takes a steer or an interrupt.
+  const isRunning = statusKind === "running";
   const questionsQuery = useRunQuestions(params.id, isBlocked);
   const pendingQuestions = questionsQuery.data ?? [];
   const { pathname } = useLocation();
@@ -156,21 +160,28 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   // The coding agent's fold says a round was interrupted and the prompt
   // waits for a steer; the stage's state says the stage is still running,
   // which rules out a stage that ended mid-interrupt and a run recorded
-  // before the fold saw its prompts end.
-  const waitingForSteer = Object.values(runStateQuery.data?.stages ?? {}).some(
-    (stage) =>
-      stage.state === "running" &&
-      stage.agent?.activity === AgentSessionActivity.WAITING_FOR_STEER,
-  );
+  // before the fold saw its prompts end. A stage `awaiting_input` waits for an
+  // answer, not a steer: the interview dock has it, and the run is blocked.
+  const waitingForSteer =
+    isRunning &&
+    Object.values(runStateQuery.data?.stages ?? {}).some(
+      (stage) =>
+        stage.state === "running" &&
+        stage.agent?.activity === AgentSessionActivity.WAITING_FOR_STEER,
+    );
   const tabs = buildRunDetailTabs({
     hasSandbox,
     filesCount,
     childrenCount,
   });
   const steerBarRef = useRef<SteerBarHandle | null>(null);
+  // One clock for the header: every second while the run's duration is live,
+  // else only as often as the "last event" age needs.
   const now = useTickingNow(
     summary != null && summary.timestamps.completed_at == null,
-    RUN_TIMING_REFRESH_INTERVAL_MS,
+    summary != null && runClockIsLive(summary)
+      ? LIVE_CLOCK_INTERVAL_MS
+      : RUN_TIMING_REFRESH_INTERVAL_MS,
   );
   const { fullHeight, hideSteerBar } = childRouteLayoutFlags(matches);
 
@@ -263,7 +274,11 @@ export default function RunDetail({ params }: { params: { id: string } }) {
       }
     } catch (error) {
       previewWindow?.close();
-      throw error;
+      // A stopped sandbox is not started for a preview; the server says so.
+      push({
+        message: error instanceof ApiError ? error.message : "Could not open the preview.",
+        tone: "error",
+      });
     }
   };
   const handleConfirmDelete = async () => {
@@ -310,13 +325,13 @@ export default function RunDetail({ params }: { params: { id: string } }) {
         label:        "Send interrupt",
         pendingLabel: "Interrupting…",
         pending:      interruptMutation.isMutating,
-        disabled:     statusKind !== "running" || waitingForSteer,
+        disabled:     !isRunning || waitingForSteer,
         onSelect:     () => void interruptMutation.trigger(),
       },
       {
         key:      "steer",
         label:    "Send steering…",
-        disabled: statusKind !== "running" || hasPendingQuestions,
+        disabled: !isRunning || hasPendingQuestions,
         onSelect: () => {
           focusSteerAfterMenuClose(() => steerBarRef.current?.focus());
         },
@@ -386,7 +401,7 @@ export default function RunDetail({ params }: { params: { id: string } }) {
     runId: params.id,
     hasPendingQuestions,
     dockSuppressed,
-    hideSteerBar,
+    hideSteerBar: hideSteerBar || !isRunning,
   });
   const dockClearance = resolveDockClearance(
     dockIdentity,

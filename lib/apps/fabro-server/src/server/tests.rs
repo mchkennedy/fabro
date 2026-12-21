@@ -7957,6 +7957,7 @@ async fn worker_token_is_rejected_on_user_only_routes() {
         (Method::GET, format!("/runs/{run_id}/settings")),
         (Method::POST, format!("/runs/{run_id}/preview")),
         (Method::POST, format!("/runs/{run_id}/ssh")),
+        (Method::POST, format!("/runs/{run_id}/sandbox/start")),
         (Method::GET, format!("/runs/{run_id}/sandbox/files")),
         (Method::GET, format!("/runs/{run_id}/sandbox/services")),
         (Method::GET, format!("/runs/{run_id}/sandbox/file")),

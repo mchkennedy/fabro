@@ -55,7 +55,7 @@ export interface RunFilesMeta {
      */
     'degraded'?: boolean;
     /**
-     * Why the response degraded. Absent when `degraded` is `false` or omitted.
+     * Why the response degraded. Absent when `degraded` is `false` or omitted. `sandbox_gone` covers a sandbox that is stopped, which a read does not start.
      */
     'degraded_reason'?: RunFilesMetaDegradedReasonEnum;
 }
