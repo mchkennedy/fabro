@@ -1088,7 +1088,7 @@ Where the implementation differs from the decisions above, and why.
   is then refused with `integration_branch_unavailable`, until phase 5 builds
   what a track on another branch needs.
 - **A cut sends `planned_items` empty.** Nothing can be planned into a release
-  before phase 4.
+  before phase 2.
 
 ### Phase 1 (web)
 
