@@ -428,6 +428,51 @@ pub async fn compare_commits_with_client(
     })
 }
 
+/// How many commits `head` has that `base` does not, and how many `base` has
+/// that `head` does not. Both are branches or full commit ids. Reads one
+/// small page, whatever the size of the range.
+pub async fn compare_counts_with_client(
+    client: &impl HttpClient,
+    base_url: &str,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    base: &str,
+    head: &str,
+) -> Result<AheadBehind, ReleaseApiError> {
+    #[derive(Deserialize)]
+    struct Counts {
+        ahead_by:  u32,
+        behind_by: u32,
+    }
+
+    let url = format!("{base_url}/repos/{owner}/{repo}/compare/{base}...{head}?per_page=1");
+    let resp = get(client, &url, token)
+        .await
+        .context("Failed to compare commits")?;
+    match resp.status {
+        200 => {
+            let counts: Counts = resp.json().context("Failed to parse the comparison")?;
+            Ok(AheadBehind {
+                ahead_by:  counts.ahead_by,
+                behind_by: counts.behind_by,
+            })
+        }
+        404 => Err(ReleaseApiError::RangeNotFound {
+            base: base.to_string(),
+            head: head.to_string(),
+        }),
+        status => Err(failed(status, owner, repo, "a comparison")),
+    }
+}
+
+/// How far two commits are apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AheadBehind {
+    pub ahead_by:  u32,
+    pub behind_by: u32,
+}
+
 /// The commits of `head`'s whole history on its first-parent line: what a
 /// first release contains. `head` is a full commit id. The 1000 newest
 /// commits are read, as in [`compare_commits`].
@@ -598,6 +643,30 @@ mod tests {
             .iter()
             .map(|commit| commit.sha.as_str())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_comparison_counts_both_ways() {
+        let mock = MockHttpClient::new().on(
+            HttpMethod::Get,
+            "/repos/acme/app/compare/m1...n1?per_page=1",
+            200,
+            r#"{"ahead_by":3,"behind_by":1,"total_commits":3,"commits":[]}"#,
+        );
+        assert_eq!(
+            compare_counts_with_client(&mock, BASE, "t", "acme", "app", "m1", "n1")
+                .await
+                .unwrap(),
+            AheadBehind {
+                ahead_by:  3,
+                behind_by: 1,
+            }
+        );
+        let missing = MockHttpClient::new().on(HttpMethod::Get, "per_page=1", 404, "{}");
+        assert!(matches!(
+            compare_counts_with_client(&missing, BASE, "t", "acme", "app", "m1", "n1").await,
+            Err(ReleaseApiError::RangeNotFound { .. })
+        ));
     }
 
     #[tokio::test]

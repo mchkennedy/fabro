@@ -64,6 +64,25 @@ struct Object {
     sha: String,
 }
 
+/// What moving a branch forward came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastForward {
+    Moved,
+    /// The branch has commits the target does not.
+    NotFastForward,
+}
+
+/// What merging into a branch came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    /// The merge commit that was made.
+    Merged(String),
+    /// The branch already had everything.
+    AlreadyMerged,
+    /// The two conflict, and a person has to merge them.
+    Conflict,
+}
+
 /// One repository, reached with a bearer token that may write its contents.
 #[derive(Debug, Clone, Copy)]
 pub struct ReleasePublisher<'a, C> {
@@ -261,6 +280,97 @@ impl<C: HttpClient> ReleasePublisher<'_, C> {
             .ok_or_else(|| self.refused(&what, &response))
     }
 
+    /// The commit `branch` is at, or `None` when there is no such branch.
+    pub async fn branch_commit(&self, branch: &str) -> anyhow::Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Named {
+            object: Object,
+        }
+
+        let response = self
+            .send(
+                HttpMethod::Get,
+                &format!("/git/ref/heads/{}", encoded(branch)),
+                None,
+            )
+            .await
+            .context("Failed to read a branch")?;
+        match response.status {
+            200 => Ok(Some(
+                response
+                    .json::<Named>()
+                    .context("Failed to parse a branch")?
+                    .object
+                    .sha,
+            )),
+            404 => Ok(None),
+            _ => Err(self.refused(&format!("read branch {branch}"), &response)),
+        }
+    }
+
+    /// Create `branch` at `commit` unless it exists, and return the commit the
+    /// branch is at afterwards. A branch that exists is never moved.
+    pub async fn create_branch(&self, branch: &str, commit: &str) -> anyhow::Result<String> {
+        if let Some(at) = self.branch_commit(branch).await? {
+            return Ok(at);
+        }
+        let body = json!({ "ref": format!("refs/heads/{branch}"), "sha": commit });
+        let response = self
+            .send(HttpMethod::Post, "/git/refs", Some(&body))
+            .await
+            .context("Failed to create a branch")?;
+        // Someone else may have created it meanwhile.
+        self.branch_commit(branch)
+            .await?
+            .ok_or_else(|| self.refused(&format!("create branch {branch}"), &response))
+    }
+
+    /// Move `branch` forward to `commit`, which must have the branch's head in
+    /// its history. GitHub refuses anything else, and so nothing is lost.
+    pub async fn fast_forward(&self, branch: &str, commit: &str) -> anyhow::Result<FastForward> {
+        let body = json!({ "sha": commit, "force": false });
+        let response = self
+            .send(
+                HttpMethod::Patch,
+                &format!("/git/refs/heads/{}", encoded(branch)),
+                Some(&body),
+            )
+            .await
+            .context("Failed to move a branch")?;
+        match response.status {
+            200 => Ok(FastForward::Moved),
+            // GitHub says "Update is not a fast forward".
+            422 if response.text().contains("fast forward") => Ok(FastForward::NotFastForward),
+            _ => Err(self.refused(&format!("move branch {branch} to {commit}"), &response)),
+        }
+    }
+
+    /// Merge `commit` into `branch` with a merge commit, as a person would by
+    /// merging one branch into another.
+    pub async fn merge_into(
+        &self,
+        branch: &str,
+        commit: &str,
+        message: &str,
+    ) -> anyhow::Result<MergeOutcome> {
+        let body = json!({ "base": branch, "head": commit, "commit_message": message });
+        let response = self
+            .send(HttpMethod::Post, "/merges", Some(&body))
+            .await
+            .context("Failed to merge")?;
+        match response.status {
+            201 => Ok(MergeOutcome::Merged(
+                response
+                    .json::<Object>()
+                    .context("Failed to parse the merge")?
+                    .sha,
+            )),
+            204 => Ok(MergeOutcome::AlreadyMerged),
+            409 => Ok(MergeOutcome::Conflict),
+            _ => Err(self.refused(&format!("merge {commit} into {branch}"), &response)),
+        }
+    }
+
     async fn release_of(&self, tag: &str) -> anyhow::Result<Option<ExistingRelease>> {
         let response = self
             .send(
@@ -343,7 +453,9 @@ struct ExistingRelease {
 
 #[cfg(test)]
 mod tests {
-    use super::{NewGitHubRelease, NewTag, ProposedChange, ReleasePublisher};
+    use super::{
+        FastForward, MergeOutcome, NewGitHubRelease, NewTag, ProposedChange, ReleasePublisher,
+    };
     use crate::HttpMethod::{Get, Patch, Post};
     use crate::tests_mock::MockHttpClient;
 
@@ -461,6 +573,103 @@ mod tests {
             err.to_string().contains("Repository rule violations found"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_branch_is_created_once_and_never_moved() {
+        let client = MockHttpClient::new()
+            .on(Get, &path("/git/ref/heads/next"), 404, "{}")
+            .once()
+            .on(Post, &path("/git/refs"), 201, "{}")
+            .with_req_body(r#"{"ref":"refs/heads/next","sha":"c1"}"#)
+            .on(
+                Get,
+                &path("/git/ref/heads/next"),
+                200,
+                r#"{"object":{"sha":"c1"}}"#,
+            );
+        assert_eq!(
+            publisher(&client)
+                .create_branch("next", "c1")
+                .await
+                .unwrap(),
+            "c1"
+        );
+
+        let there = MockHttpClient::new().on(
+            Get,
+            &path("/git/ref/heads/next"),
+            200,
+            r#"{"object":{"sha":"other"}}"#,
+        );
+        assert_eq!(
+            publisher(&there).create_branch("next", "c1").await.unwrap(),
+            "other"
+        );
+        assert_eq!(there.request_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_branch_moves_forward_only() {
+        let moved = MockHttpClient::new()
+            .on(Patch, &path("/git/refs/heads/next"), 200, "{}")
+            .with_req_body(r#"{"sha":"m1","force":false}"#);
+        assert_eq!(
+            publisher(&moved).fast_forward("next", "m1").await.unwrap(),
+            FastForward::Moved
+        );
+        let refused = MockHttpClient::new().on(
+            Patch,
+            &path("/git/refs/heads/next"),
+            422,
+            r#"{"message":"Update is not a fast forward"}"#,
+        );
+        assert_eq!(
+            publisher(&refused)
+                .fast_forward("next", "m1")
+                .await
+                .unwrap(),
+            FastForward::NotFastForward
+        );
+        let protected = MockHttpClient::new().on(
+            Patch,
+            &path("/git/refs/heads/next"),
+            422,
+            r#"{"message":"Protected branch update failed"}"#,
+        );
+        let err = publisher(&protected)
+            .fast_forward("next", "m1")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Protected branch"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_merge_says_whether_it_was_made() {
+        for (status, body, expected) in [
+            (
+                201,
+                r#"{"sha":"mb"}"#,
+                MergeOutcome::Merged("mb".to_string()),
+            ),
+            (204, "", MergeOutcome::AlreadyMerged),
+            (
+                409,
+                r#"{"message":"Merge conflict"}"#,
+                MergeOutcome::Conflict,
+            ),
+        ] {
+            let client = MockHttpClient::new()
+                .on(Post, &path("/merges"), status, body)
+                .with_req_body(r#"{"base":"next","head":"m1","commit_message":"Level"}"#);
+            assert_eq!(
+                publisher(&client)
+                    .merge_into("next", "m1", "Level")
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
     }
 
     #[tokio::test]

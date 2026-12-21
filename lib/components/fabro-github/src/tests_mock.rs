@@ -18,6 +18,10 @@ pub(crate) struct MockRoute {
     assert_header:    Option<(String, MockHeaderCheck)>,
     assert_body_json: Option<serde_json::Value>,
     response_etag:    Option<String>,
+    /// Answers one request only, so that a later route for the same path
+    /// answers the next.
+    once:             bool,
+    used:             std::sync::atomic::AtomicBool,
 }
 
 pub(crate) enum MockHeaderCheck {
@@ -46,7 +50,15 @@ impl MockHttpClient {
             assert_header: None,
             assert_body_json: None,
             response_etag: None,
+            once: false,
+            used: std::sync::atomic::AtomicBool::new(false),
         });
+        self
+    }
+
+    /// Have the last route answer one request only.
+    pub(crate) fn once(mut self) -> Self {
+        self.routes.last_mut().unwrap().once = true;
         self
     }
 
@@ -83,6 +95,9 @@ impl HttpClient for MockHttpClient {
         self.request_count.fetch_add(1, Ordering::SeqCst);
         for route in &self.routes {
             if method == route.method && url.ends_with(&route.path) {
+                if route.once && route.used.swap(true, Ordering::SeqCst) {
+                    continue;
+                }
                 if let Some((name, MockHeaderCheck::Equals(expected))) = &route.assert_header {
                     let (_, v) = headers
                         .iter()
