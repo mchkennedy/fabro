@@ -1897,7 +1897,7 @@ pub(crate) struct RepoInitArgs {
     pub(crate) path: Option<PathBuf>,
 
     /// Workflows to write: `minimal` is one hello workflow; `sdlc` is spec,
-    /// architecture review, implementation, tests and review. Asked
+    /// architecture review, implementation, tests, review and release. Asked
     /// interactively when omitted in a terminal; otherwise `minimal`
     #[arg(long, value_name = "PACK")]
     pub(crate) pack: Option<Pack>,

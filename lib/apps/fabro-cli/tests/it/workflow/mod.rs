@@ -14,6 +14,7 @@ mod dry_run_examples;
 mod full_stack;
 mod hooks;
 mod human_gate;
+mod release_pack;
 mod sdlc_pack;
 mod stall;
 

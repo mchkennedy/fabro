@@ -563,7 +563,7 @@ const PACK_OPTIONS: ReadonlyArray<CardOption<ProjectPack>> = [
   {
     id:    "sdlc",
     title: "Delivery workflows",
-    body:  "Spec, architecture review, implement, test and review, chained by deliver.",
+    body:  "Spec, architecture review, implement, test and review, chained by deliver, and a workflow that publishes releases.",
   },
   { id: "minimal", title: "Minimal", body: "One hello workflow to try Fabro." },
 ];

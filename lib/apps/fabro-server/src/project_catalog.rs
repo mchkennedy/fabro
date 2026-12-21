@@ -416,7 +416,7 @@ issue_number = ""
     }
 
     #[test]
-    fn the_sdlc_pack_offers_brief_and_explore_with_a_required_request() {
+    fn the_sdlc_pack_offers_its_workflows_with_their_required_inputs() {
         let temp = tempfile::tempdir().unwrap();
         let files = fabro_scaffold::render(&fabro_scaffold::ScaffoldRequest {
             pack:          fabro_scaffold::Pack::Sdlc,
@@ -447,6 +447,17 @@ issue_number = ""
                 "{slug}"
             );
         }
+        let release = workflows
+            .iter()
+            .find(|workflow| workflow.slug == "release")
+            .expect("release is in the sdlc catalog");
+        let required = release
+            .inputs
+            .iter()
+            .filter(|input| input.required)
+            .map(|input| input.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(required, ["version"]);
     }
 
     #[test]

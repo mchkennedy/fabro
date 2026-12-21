@@ -37,7 +37,7 @@ struct Packs;
 pub enum Pack {
     /// One `hello` workflow.
     Minimal,
-    /// Spec, architecture review, implementation, tests and review.
+    /// Spec, architecture review, implementation, tests, review and release.
     Sdlc,
 }
 
@@ -613,6 +613,39 @@ mod tests {
         assert!(!graph.contains("'{{ inputs."));
         assert!(!graph.contains("\\\"{{ inputs."));
         assert!(file(&optional, config).contains("gate_spec = \"on\""));
+    }
+
+    #[test]
+    fn a_release_always_asks_and_publishes_without_a_pull_request() {
+        let mut request = request(Pack::Sdlc, Gates::uniform(GatePolicy::Off), Stack::Rust);
+        request.profile.repo.github_remote = true;
+        let files = render(&request).unwrap();
+        let graph = file(&files, ".fabro/workflows/release/workflow.fabro");
+        assert!(graph.contains("changelog -> gate\n"));
+        assert!(graph.contains("gate [shape=hexagon"));
+        // An input arrives quoted by the engine; quotes around it would let it
+        // run as code.
+        assert!(!graph.contains("'{{ inputs."));
+        assert!(!graph.contains("\\\"{{ inputs."));
+
+        let config = file(&files, ".fabro/workflows/release/workflow.toml")
+            .parse::<toml::Table>()
+            .unwrap();
+        let run = &config["run"];
+        assert_eq!(run["pull_request"]["enabled"].as_bool(), Some(false));
+        assert_eq!(
+            run["integrations"]["github"]["permissions"]["contents"].as_str(),
+            Some("write")
+        );
+        // Every run has to name its version.
+        assert!(run["inputs"].get("version").is_none());
+
+        // The entry's shape is the template file, so editing it is enough.
+        assert!(
+            file(&files, ".fabro/workflows/release/prompts/changelog.md")
+                .contains("{% include \"../changelog-template.md\" %}")
+        );
+        assert!(file(&files, ".fabro/workflows/release/changelog-template.md").contains("## New"));
     }
 
     #[test]

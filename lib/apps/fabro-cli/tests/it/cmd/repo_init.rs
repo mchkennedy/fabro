@@ -24,7 +24,7 @@ fn help() {
 
     Options:
           --json                  Output as JSON [env: FABRO_JSON=]
-          --pack <PACK>           Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests and review. Asked interactively when omitted in a terminal; otherwise `minimal`
+          --pack <PACK>           Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests, review and release. Asked interactively when omitted in a terminal; otherwise `minimal`
           --debug                 Enable DEBUG-level logging (default is INFO) [env: FABRO_DEBUG=]
           --stack <STACK>         Use this stack's usual commands instead of detecting them: rust, node, python, go or generic
           --gates <GATES>         Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate
@@ -190,6 +190,10 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
       ✔ .fabro/workflows/explore/workflow.toml
       ✔ .fabro/workflows/implement/workflow.fabro
       ✔ .fabro/workflows/implement/workflow.toml
+      ✔ .fabro/workflows/release/changelog-template.md
+      ✔ .fabro/workflows/release/prompts/changelog.md
+      ✔ .fabro/workflows/release/workflow.fabro
+      ✔ .fabro/workflows/release/workflow.toml
       ✔ .fabro/workflows/review/workflow.fabro
       ✔ .fabro/workflows/review/workflow.toml
       ✔ .fabro/workflows/spec/workflow.fabro
@@ -228,13 +232,15 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
         read(&context, "demo/.fabro/workflows/deliver/workflow.toml").contains("enabled = false")
     );
 
-    // The composed workflow validates from the new project.
-    let mut validate = context.command();
-    validate.current_dir(context.temp_dir.join("demo"));
-    validate.args(["validate", "deliver", "--json"]);
-    let output = validate.output().unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["valid"], true, "{report:#}");
+    // The composed workflow and the release validate from the new project.
+    for workflow in ["deliver", "release"] {
+        let mut validate = context.command();
+        validate.current_dir(context.temp_dir.join("demo"));
+        validate.args(["validate", workflow, "--json"]);
+        let output = validate.output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["valid"], true, "{report:#}");
+    }
 }
 
 #[test]
