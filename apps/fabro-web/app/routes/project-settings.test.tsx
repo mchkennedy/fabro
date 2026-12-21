@@ -5,14 +5,17 @@ import type {
   Project,
   ProjectIntegrations,
   ReplaceProjectRequest,
+  ReplaceReleaseTrackRequest,
 } from "@qltysh/fabro-api-client";
 
 import { makeCatalog, makeIntegrations, makeProject } from "../lib/project-fixtures";
+import { makeTrack } from "../lib/release-fixtures";
 import { setupReactTestEnv, textContent } from "../lib/test-utils";
 
 let project: Project | null = makeProject();
 let integrations: ProjectIntegrations | null = makeIntegrations();
 let replaced: { id: string; ifMatch: string; body: ReplaceProjectRequest }[] = [];
+let savedTracks: { ifMatch: string; body: ReplaceReleaseTrackRequest }[] = [];
 let renderer: TestRenderer.ReactTestRenderer;
 let teardown: () => void;
 
@@ -22,6 +25,7 @@ mock.module("../lib/queries", () => ({
   useProject: () => ({ ...swr(), data: project }),
   useProjectIntegrations: () => ({ ...swr(), data: integrations }),
   useProjectWorkflows: () => ({ ...swr(), data: makeCatalog() }),
+  useReleaseTracks: () => ({ ...swr(), data: { data: [makeTrack()] } }),
   useEnvironments: () => ({ ...swr(), data: { data: [] } }),
   useSlackChannels: () => ({
     ...swr(),
@@ -32,6 +36,12 @@ const actualApiClient = await import("../lib/api-client");
 mock.module("../lib/api-client", () => ({
   ...actualApiClient,
   apiData: async <T,>(call: () => Promise<{ data: T }>) => (await call()).data,
+  releasesApi: {
+    replaceReleaseTrack: (_id: string, _track: string, ifMatch: string, body: ReplaceReleaseTrackRequest) => {
+      savedTracks.push({ ifMatch, body });
+      return Promise.resolve({ data: makeTrack(body) });
+    },
+  },
   projectsApi: {
     replaceProject: (id: string, ifMatch: string, body: ReplaceProjectRequest) => {
       replaced.push({ id, ifMatch, body });
@@ -68,6 +78,7 @@ describe("Project settings", () => {
     project = makeProject();
     integrations = makeIntegrations();
     replaced = [];
+    savedTracks = [];
   });
 
   afterEach(() => {
@@ -77,12 +88,38 @@ describe("Project settings", () => {
 
   test("shows every panel", () => {
     const text = render();
-    for (const title of ["General", "Workflows", "GitHub", "Slack", "Coding agents (MCP)", "Danger zone"]) {
+    for (const title of ["General", "Workflows", "Releases", "GitHub", "Slack", "Coding agents (MCP)", "Danger zone"]) {
       expect(text).toContain(title);
     }
     expect(text).toContain("acme/web-app");
     expect(text).toContain("https://fabro.example.com/api/v1/webhooks/github");
     expect(text).toContain("fabro auth login --server https://fabro.example.com");
+  });
+
+  test("release settings are saved against the track's revision", async () => {
+    // The project's branch has no `release` workflow.
+    expect(render()).toContain("fabro repo init --pack sdlc");
+    const prefix = renderer.root.find((node) => node.type === "input" && node.props["aria-label"] === "Tag prefix");
+    act(() => prefix.props.onChange({ target: { value: "web-v" } }));
+    expect(textContent(renderer.root)).toContain("web-v1.4.0");
+    const form = renderer.root.find(
+      (node) => node.type === "form" && node.findAll((child) => child === prefix).length > 0,
+    );
+    await act(async () => {
+      await form.props.onSubmit({ preventDefault() {} });
+    });
+    expect(savedTracks).toEqual([
+      {
+        ifMatch: `"${"c".repeat(64)}"`,
+        body: {
+          name: "Production",
+          tag_prefix: "web-v",
+          version_scheme: "semver",
+          branch: null,
+          workflow: "release",
+        },
+      },
+    ]);
   });
 
   test("names what GitHub is missing and links the App installation", () => {

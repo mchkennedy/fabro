@@ -11,6 +11,7 @@ import { ProjectBreadcrumb } from "../components/projects/breadcrumb";
 import { GithubPanel } from "../components/projects/github-panel";
 import { WorkflowsPanel } from "../components/projects/workflows-panel";
 import { McpPanel } from "../components/projects/mcp-panel";
+import { ReleasesPanel } from "../components/projects/releases-panel";
 import { SlackPanel } from "../components/projects/slack-panel";
 import { useSaveProject } from "../components/projects/use-save-project";
 import { useToast } from "../components/toast";
@@ -96,6 +97,7 @@ function ProjectSettingsPage({ project }: { project: Project }) {
       ) : null}
       <GeneralPanel key={project.revision} project={project} />
       <WorkflowsPanel project={project} />
+      <ReleasesPanel project={project} />
       <GithubPanel
         project={project}
         github={data?.github}
