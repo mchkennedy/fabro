@@ -12,7 +12,7 @@ use cookie::{Cookie, CookieJar, Key, SameSite};
 use fabro_redact::DisplaySafeUrl;
 use fabro_static::EnvVars;
 use fabro_types::settings::ServerAuthMethod;
-use fabro_types::{AuthMethod, IdpIdentity};
+use fabro_types::{AuthMethod, IdpIdentity, Principal};
 use fabro_util::dev_token::validate_dev_token_format;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,8 @@ struct AuthMeResponse {
     provider:  String,
     #[serde(rename = "demoMode")]
     demo_mode: bool,
+    /// The feature flags the user holds, such as `releases.plan`.
+    flags:     Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -843,6 +845,10 @@ async fn auth_me(RequestAuth(auth_slot): RequestAuth, headers: HeaderMap) -> Res
     let demo_mode = parse_cookie_header(&headers)
         .get("fabro-demo")
         .is_some_and(|cookie| cookie.value() == "1");
+    let flags = fabro_release::held_flags(&Principal::User(authenticated.principal.clone()))
+        .into_iter()
+        .map(fabro_release::ReleaseAction::as_str)
+        .collect();
     Json(AuthMeResponse {
         user: SessionUser {
             login:       authenticated.principal.login.clone(),
@@ -855,6 +861,7 @@ async fn auth_me(RequestAuth(auth_slot): RequestAuth, headers: HeaderMap) -> Res
         },
         provider: session_provider(authenticated.principal.auth_method).to_string(),
         demo_mode,
+        flags,
     })
     .into_response()
 }

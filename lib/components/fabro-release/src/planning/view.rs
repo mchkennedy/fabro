@@ -194,11 +194,14 @@ pub struct ReleasePlan {
 #[serde(deny_unknown_fields)]
 pub struct ReleaseReconciliation {
     /// Planned, and in the release.
-    pub included:  Vec<ReconciledItem>,
+    pub included:     Vec<ReconciledItem>,
     /// Planned, and not in the release, or only in part.
-    pub missing:   Vec<ReconciledItem>,
+    pub missing:      Vec<ReconciledItem>,
     /// The commits that belong to no planned item.
-    pub unplanned: Vec<String>,
+    pub unplanned:    Vec<String>,
+    /// Missing items whose pull request merged into another branch than the
+    /// one the release was cut from. They are in `missing` too.
+    pub wrong_branch: Vec<crate::WrongBranchItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

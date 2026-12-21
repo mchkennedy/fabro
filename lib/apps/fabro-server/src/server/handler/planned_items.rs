@@ -363,6 +363,9 @@ pub(super) async fn prepare_launch(
         return Err(PlanningError::NotFound { key }.into());
     }
     let item = planning.get(&key).await?;
+    if let Some(branch) = integration_branch(state, project, &item).await? {
+        launch.branch = Some(branch);
+    }
     let catalog = load_catalog(state, project, false).await?;
     let workflow = catalog
         .workflows
@@ -374,6 +377,33 @@ pub(super) async fn prepare_launch(
         fill_inputs(&mut launch.inputs, &item, has);
     }
     Ok(LaunchedItem { planning, item })
+}
+
+/// The integration branch a run for `item` works on: the branch its release
+/// was cut from, or else its release's track's branch. `None` when the item
+/// is in no release, or its release is on the default branch; then the run
+/// goes where the caller asked, as any other run.
+async fn integration_branch(
+    state: &AppState,
+    project: &Project,
+    item: &PlannedItem,
+) -> Result<Option<String>, ApiError> {
+    let Some(release) = &item.release else {
+        return Ok(None);
+    };
+    let store = state.release_store();
+    let Some(record) = store.get(&project.id, release).await? else {
+        return Ok(None);
+    };
+    if let Some(cut) = &record.cut {
+        return Ok(cut.branch.clone());
+    }
+    let tracks = store.tracks(&project.id, Utc::now()).await?;
+    Ok(tracks
+        .into_iter()
+        .find(|track| track.id == record.track_id)
+        .and_then(|track| track.branch)
+        .filter(|branch| *branch != project.default_branch))
 }
 
 fn fill_inputs(inputs: &mut Map<String, Value>, item: &PlannedItem, has: impl Fn(&str) -> bool) {

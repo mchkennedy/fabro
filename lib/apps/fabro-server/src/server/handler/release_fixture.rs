@@ -110,6 +110,8 @@ pub(super) struct FakeRepository {
     pub(super) deployment_reads: usize,
     /// What was written: the method and the path, and what for.
     pub(super) written:          Vec<String>,
+    /// Whether merging one branch into another conflicts.
+    pub(super) conflicts:        bool,
 }
 
 #[derive(Clone, Default)]
@@ -150,6 +152,44 @@ impl FakeGitHub {
             repository.branches.insert("main".to_string(), id.clone());
             id
         })
+    }
+
+    /// Commit on `branch`, which must exist, and return the commit's id.
+    pub(super) fn commit_on(&self, branch: &str, message: &str) -> String {
+        self.with(|repository| {
+            let id = sha(repository.order.len() + 1);
+            let parent = repository.branches[branch].clone();
+            repository.commits.insert(id.clone(), FakeCommit {
+                message: message.to_string(),
+                parents: vec![parent],
+            });
+            repository.order.push(id.clone());
+            repository.branches.insert(branch.to_string(), id.clone());
+            id
+        })
+    }
+
+    /// Merge pull request `number`, as GitHub's merge button does: with a
+    /// merge commit, or squashed into one new commit. Returns the commit it
+    /// left on `main`.
+    pub(super) fn merge_pull(&self, number: u64, squash: bool) -> String {
+        let (head, branch, title) = self.with(|repository| {
+            let pull = &repository.proposed[&number];
+            let field = |value: &Value| value.as_str().unwrap_or_default().to_string();
+            (
+                field(&pull["head"]["sha"]),
+                field(&pull["head"]["ref"]),
+                field(&pull["title"]),
+            )
+        });
+        let merged = if squash {
+            self.commit(&format!("{title} (#{number})"))
+        } else {
+            let message = format!("Merge pull request #{number} from acme/{branch}\n\n{title}");
+            self.commit_with(&message, &[&head])
+        };
+        self.close(number, Some(&merged));
+        merged
     }
 
     /// Commit off `parent` and not on `main`.
@@ -273,7 +313,7 @@ impl FakeGitHub {
                     "state": "open",
                     "merged_at": null,
                     "merge_commit_sha": sha(999),
-                    "head": { "sha": commit },
+                    "head": { "sha": commit, "ref": format!("release/{number}") },
                     "base": { "ref": "main" },
                 }),
             );
@@ -311,6 +351,23 @@ impl FakeGitHub {
                     .into_response();
             }
             let text = |field: &str| body[field].as_str().unwrap().to_string();
+            if let Some(branch) = path.strip_prefix("/git/refs/heads/") {
+                assert_eq!(*method, Method::PATCH);
+                let to = text("sha");
+                let from = repository.branches[branch].clone();
+                if !repository.reachable(&to).contains(&from) {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "message": "Update is not a fast forward" })),
+                    )
+                        .into_response();
+                }
+                repository
+                    .written
+                    .push(format!("fast-forward {branch} to {to}"));
+                repository.branches.insert(branch.to_string(), to.clone());
+                return Json(json!({ "object": { "sha": to } })).into_response();
+            }
             match path {
                 "/git/tags" => {
                     let object = format!("object-{}", repository.objects.len());
@@ -319,6 +376,78 @@ impl FakeGitHub {
                         .push(format!("tag object: {}", text("message")));
                     repository.objects.insert(object.clone(), text("object"));
                     (StatusCode::CREATED, Json(json!({ "sha": object }))).into_response()
+                }
+                "/git/refs" if text("ref").starts_with("refs/heads/") => {
+                    let branch = text("ref").replace("refs/heads/", "");
+                    if repository.branches.contains_key(&branch) {
+                        return (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            Json(json!({ "message": "Reference already exists" })),
+                        )
+                            .into_response();
+                    }
+                    let commit = text("sha");
+                    repository
+                        .written
+                        .push(format!("branch {branch} at {commit}"));
+                    repository.branches.insert(branch, commit.clone());
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "object": { "sha": commit } })),
+                    )
+                        .into_response()
+                }
+                "/merges" => {
+                    let (base, head) = (text("base"), text("head"));
+                    let at = repository.branches[&base].clone();
+                    if repository.reachable(&at).contains(&head) {
+                        return StatusCode::NO_CONTENT.into_response();
+                    }
+                    if repository.conflicts {
+                        return (
+                            StatusCode::CONFLICT,
+                            Json(json!({ "message": "Merge conflict" })),
+                        )
+                            .into_response();
+                    }
+                    let id = sha(repository.order.len() + 1);
+                    repository.commits.insert(id.clone(), FakeCommit {
+                        message: text("commit_message"),
+                        parents: vec![at, head.clone()],
+                    });
+                    repository.order.push(id.clone());
+                    repository.branches.insert(base.clone(), id.clone());
+                    repository.written.push(format!("merge {head} into {base}"));
+                    (StatusCode::CREATED, Json(json!({ "sha": id }))).into_response()
+                }
+                "/pulls" => {
+                    let (base, head) = (text("base"), text("head"));
+                    let number = 100 + repository.proposed.len() as u64;
+                    let commit = repository.branches[&head].clone();
+                    repository
+                        .written
+                        .push(format!("pull request #{number} from {head} into {base}"));
+                    let url = format!("https://github.com/acme/app/pull/{number}");
+                    repository.proposed.insert(
+                        number,
+                        json!({
+                            "number": number,
+                            "html_url": url,
+                            "node_id": format!("PR_{number}"),
+                            "title": text("title"),
+                            "body": text("body"),
+                            "state": "open",
+                            "merged_at": null,
+                            "merge_commit_sha": null,
+                            "head": { "sha": commit, "ref": head },
+                            "base": { "ref": base },
+                        }),
+                    );
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "number": number, "html_url": url, "node_id": format!("PR_{number}") })),
+                    )
+                        .into_response()
                 }
                 "/git/refs" => {
                     let commit = repository.objects[&text("sha")].clone();
@@ -385,6 +514,17 @@ impl FakeRepository {
                 .collect();
             return Json(page(tags)).into_response();
         }
+        if let (true, Some(head)) = (path == "/pulls", param("head")) {
+            let head = head.replace("%3A", ":").replace("%2F", "/");
+            let head = head.strip_prefix("acme:").unwrap_or(&head);
+            let found = self
+                .proposed
+                .values()
+                .filter(|pull| pull["state"] == "open" && pull["head"]["ref"] == head)
+                .cloned()
+                .collect();
+            return Json(page(found)).into_response();
+        }
         if path == "/pulls" {
             let open = self.open.iter().map(|number| json!({ "number": number }));
             return Json(page(open.collect())).into_response();
@@ -403,6 +543,14 @@ impl FakeRepository {
                 "tree": { "sha": self.trees.get(id).map_or(id, String::as_str) },
             }))
             .into_response();
+        }
+        if let Some(branch) = path.strip_prefix("/git/ref/heads/") {
+            return match self.branches.get(branch) {
+                Some(head) => {
+                    Json(json!({ "object": { "type": "commit", "sha": head } })).into_response()
+                }
+                None => StatusCode::NOT_FOUND.into_response(),
+            };
         }
         if let Some(tag) = path.strip_prefix("/git/ref/tags/") {
             return match self.tags.iter().find(|(name, _)| name == tag) {
@@ -446,11 +594,20 @@ impl FakeRepository {
                 "identical"
             } else if self.reachable(head).iter().any(|id| id == base) {
                 "ahead"
+            } else if self.reachable(base).iter().any(|id| id == head) {
+                "behind"
             } else {
                 "diverged"
             };
+            let behind_by = self
+                .reachable(base)
+                .iter()
+                .filter(|id| !self.reachable(head).contains(id))
+                .count();
+            let ahead_by = commits.len();
             return Json(json!({
-                "status": status, "total_commits": commits.len(), "commits": page(commits),
+                "status": status, "total_commits": ahead_by, "commits": page(commits),
+                "ahead_by": ahead_by, "behind_by": behind_by,
             }))
             .into_response();
         }

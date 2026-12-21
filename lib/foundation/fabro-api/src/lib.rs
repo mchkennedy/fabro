@@ -26,22 +26,23 @@ pub mod types {
         SlackProjectSettings, TriggerOutcome as GithubTriggerOutcome,
     };
     pub use fabro_release::{
-        CostMeasure, DeployedRevision, DeploymentMatch, DeploymentState, DeploymentsUnavailable,
-        DeploymentsUnavailableCode, LeadTimeMeasure, MetricGap, MetricGapCount,
-        PlannedItemChange as UpdatePlannedItemRequest, PlannedItemDetail as PlannedItem,
-        PlannedItemDraft as CreatePlannedItemRequest, PlannedItemPullRequest, PlannedItemRun,
-        PlannedItemRunLink, PlannedItemShipment, PlannedItemState, PlanningCapabilities,
-        PullRequestState, ReconciledItem, Release, ReleaseCarryOver, ReleaseChange,
-        ReleaseChangeAuthor, ReleaseChangeList, ReleaseChangePullRequest, ReleaseChangeRun,
-        ReleaseCutRefusal, ReleaseDeployment, ReleaseDeployments,
-        ReleaseDraft as CreateReleaseRequest, ReleaseMetrics, ReleaseMetricsPoint, ReleasePlan,
+        BranchDivergence, CostMeasure, DeployedRevision, DeploymentMatch, DeploymentState,
+        DeploymentsUnavailable, DeploymentsUnavailableCode, LeadTimeMeasure, LevelMethod,
+        MetricGap, MetricGapCount, PlannedItemChange as UpdatePlannedItemRequest,
+        PlannedItemDetail as PlannedItem, PlannedItemDraft as CreatePlannedItemRequest,
+        PlannedItemPullRequest, PlannedItemRun, PlannedItemRunLink, PlannedItemShipment,
+        PlannedItemState, PlanningCapabilities, PullRequestState, ReconciledItem, Release,
+        ReleaseCarryOver, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList,
+        ReleaseChangePullRequest, ReleaseChangeRun, ReleaseCutRefusal, ReleaseDeployment,
+        ReleaseDeployments, ReleaseDraft as CreateReleaseRequest, ReleaseLanding,
+        ReleaseLandingState, ReleaseLevel, ReleaseMetrics, ReleaseMetricsPoint, ReleasePlan,
         ReleasePublication, ReleasePullRequest, ReleaseReconciliation, ReleaseReference,
         ReleaseReplace as ReplaceReleaseRequest, ReleaseRollback, ReleaseRun, ReleaseRunStage,
         ReleaseSchedule, ReleaseStatus, ReleaseTrack,
         ReleaseTrackDraft as CreateReleaseTrackRequest,
         ReleaseTrackReplace as ReplaceReleaseTrackRequest, ReleaseVersionScheme,
         RollbackPullRequest, RollbackStatus, ShareMeasure, TallyMeasure, TrackCut,
-        UnreleasedChanges, UntrackedTag,
+        UnreleasedChanges, UntrackedTag, WrongBranchItem,
     };
     /// Project setup reuses the scaffold crate's types under the schema
     /// names.

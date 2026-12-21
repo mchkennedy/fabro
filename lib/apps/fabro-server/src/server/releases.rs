@@ -14,10 +14,12 @@
 //! pull request is in [`publish`]. Where releases run is in [`deployments`],
 //! cutting one from a release of another track in [`promotion`], and going
 //! back to an earlier one in [`rollback`]. [`notify`] tells a project's Slack
-//! channel about all of it.
+//! channel about all of it. A release cut from an integration branch reaches
+//! the default branch through [`landing`].
 
 pub(in crate::server) mod attention;
 pub(in crate::server) mod deployments;
+pub(in crate::server) mod landing;
 pub(in crate::server) mod metrics;
 pub(in crate::server) mod notify;
 pub(in crate::server) mod planning;
@@ -35,8 +37,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use fabro_github::publishing::{ProposedChange, ReleasePublisher};
 use fabro_github::releases::{
-    self as github_releases, CommitPullRequest, GitHubRelease, GitTags, OpenPullRequests,
-    ReleaseApiError,
+    self as github_releases, AheadBehind, CommitPullRequest, GitHubRelease, GitTags,
+    OpenPullRequests, ReleaseApiError,
 };
 use fabro_project::Project;
 use fabro_release::{
@@ -72,6 +74,8 @@ const MAX_PULL_REQUEST_LOOKUPS: usize = 100;
 const PULL_REQUEST_LOOKUPS_AT_ONCE: usize = 8;
 /// How often a release run that was retried is followed to its retry.
 const MAX_RETRIES_FOLLOWED: usize = 20;
+/// The counts between two commits kept in memory for one repository.
+const MAX_COUNTS: usize = 64;
 
 // -- Cache ------------------------------------------------------------------
 
@@ -150,6 +154,8 @@ struct RepositoryEntry {
     deployments:           Option<Timed<Arc<DeploymentFacts>>>,
     /// `generation`, of the deployments: a push does not change them.
     deployment_generation: u64,
+    /// How far apart two commits are, by base and head.
+    counts:                HashMap<(String, String), AheadBehind>,
 }
 
 /// What was read from GitHub, by repository, and the locks that keep two
@@ -163,6 +169,8 @@ pub(crate) struct ReleaseCache {
     due:         schedule::Schedule,
     /// What it remembers of what the channels were told.
     news:        notify::News,
+    /// Why releases did not land.
+    landings:    landing::Landings,
     /// The projects whose releases' changes are being worked out for their
     /// metrics.
     working_out: Mutex<HashSet<String>>,
@@ -331,6 +339,19 @@ impl GitHubReader {
             tags,
             read_at,
         })
+    }
+
+    async fn compare_counts(&self, base: &str, head: &str) -> Result<AheadBehind, ReleaseApiError> {
+        github_releases::compare_counts_with_client(
+            &self.client,
+            self.host.base_url(),
+            self.contents_token().await?,
+            &self.owner,
+            &self.repo,
+            base,
+            head,
+        )
+        .await
     }
 
     async fn branch_head(&self, branch: &str) -> Result<Option<String>, ReleaseApiError> {
@@ -706,6 +727,8 @@ pub(in crate::server) struct Board<'a> {
     runs:              HashMap<RunId, Run>,
     /// The approved releases that a merge publishes.
     proposed:          HashMap<ReleaseId, publish::Proposed>,
+    /// The landing pull requests of releases that have not landed, by number.
+    landing_pulls:     HashMap<u64, ProposedChange>,
     deployments:       Arc<DeploymentFacts>,
     deployment_owners: DeploymentOwners,
     /// Newest first.
@@ -724,7 +747,9 @@ impl<'a> Board<'a> {
         let board = Self::read(state, project, refresh, Utc::now()).await?;
         // The one place that sees every publication, a tag made by hand
         // included, and every merge.
-        if (board.has_unsettled() || board.has_landed()) && state.releases.due.mark(&project.id) {
+        if (board.has_unsettled() || board.has_landed() || board.has_unlanded())
+            && state.releases.due.mark(&project.id)
+        {
             state.notify_automation_scheduler();
         }
         Ok(board)
@@ -764,6 +789,7 @@ impl<'a> Board<'a> {
             facts = reader.facts(true).await?;
         }
         let proposed = publish::proposed(&reader, &records, &runs, &facts, refresh).await?;
+        let landing_pulls = landing::landing_pulls(&reader, &records, refresh).await;
         let deployment_owners = deployments::owners(&facts, &deployments, |tag| {
             owner_of_tag(&tracks, &records, tag).map(|(track, _)| track)
         });
@@ -774,6 +800,7 @@ impl<'a> Board<'a> {
             facts,
             runs,
             proposed,
+            landing_pulls,
             deployments,
             deployment_owners,
             rollbacks,
@@ -917,7 +944,7 @@ impl<'a> Board<'a> {
             .proposed
             .get(&record.id)
             .filter(|_| publication.is_none())
-            .map(|proposed| proposed.view(self.branch_of(track)));
+            .map(|proposed| proposed.view(self.release_branch_of(record)));
         let mut run = run.map(release_run);
         if let (ReleaseStatus::Failed, Some(run), Some(pull_request)) =
             (status, &mut run, &pull_request)
@@ -959,6 +986,8 @@ impl<'a> Board<'a> {
             can_promote_to: Vec::new(),
             candidate: None,
             deployments: ReleaseDeployments::default(),
+            landing: self.landing_of(record),
+            divergence: None,
             rollbacks: Vec::new(),
             tag,
             change_count: None,
@@ -1003,6 +1032,8 @@ impl<'a> Board<'a> {
             can_promote_to: Vec::new(),
             candidate: None,
             deployments: ReleaseDeployments::default(),
+            landing: None,
+            divergence: None,
             rollbacks: Vec::new(),
             change_count: None,
             changes: None,
@@ -1153,6 +1184,8 @@ impl<'a> Board<'a> {
         self.add_run_detail(&mut release).await?;
         self.add_life(&mut release).await?;
         self.add_changes(&mut release).await?;
+        let track = self.track(Some(release.track_id.as_str()))?;
+        release.divergence = self.divergence(track, false).await;
         if let Some(record) = record {
             release.plan = Some(self.plan(record, &release).await?);
         }
@@ -1425,6 +1458,7 @@ impl<'a> Board<'a> {
             suggested_version: self.suggested_version(track),
             candidate: self.next_candidate(track),
             changes,
+            divergence: self.divergence(track, refresh).await,
             track: track.clone(),
         })
     }
@@ -1728,6 +1762,7 @@ pub(in crate::server) async fn cut(
                 base_tag: plan.base_tag.clone(),
                 head_sha: plan.head.clone(),
                 promoted_from: plan.promoted_from.clone(),
+                branch: plan.track.branch.clone(),
             },
             Utc::now(),
         )

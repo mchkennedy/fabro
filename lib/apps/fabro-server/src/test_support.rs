@@ -846,6 +846,29 @@ fn issue_test_user_token() -> String {
     )
 }
 
+/// A bearer token for a user who signed in with GitHub, where the test router
+/// otherwise signs every request in as the dev-token user.
+#[cfg(test)]
+pub(crate) fn issue_test_github_user_token() -> String {
+    let key = auth::derive_jwt_key(TEST_SESSION_SECRET.as_bytes())
+        .expect("test jwt signing key should derive");
+    auth::issue(
+        &key,
+        "https://fabro.test",
+        &auth::JwtSubject {
+            identity:    IdpIdentity::new("https://github.com", "12345")
+                .expect("test identity should be valid"),
+            login:       "octocat".to_string(),
+            name:        "Octo Cat".to_string(),
+            email:       "octocat@example.com".to_string(),
+            avatar_url:  String::new(),
+            user_url:    String::new(),
+            auth_method: AuthMethod::Github,
+        },
+        ChronoDuration::days(3650),
+    )
+}
+
 #[cfg(test)]
 pub(crate) async fn capture_auth_context(
     AxumState(captured): AxumState<Arc<Mutex<Vec<RequestAuthContext>>>>,

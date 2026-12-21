@@ -72,7 +72,7 @@ impl Schedule {
         std::mem::take(&mut *self.marked.lock().expect("release schedule lock"))
     }
 
-    fn put_off(&self, id: &ReleaseId, until: DateTime<Utc>) {
+    pub(super) fn put_off(&self, id: &ReleaseId, until: DateTime<Utc>) {
         self.later
             .lock()
             .expect("release schedule lock")
@@ -91,7 +91,7 @@ impl Schedule {
         self.problems.lock().expect("release schedule lock")
     }
 
-    fn is_put_off(&self, id: &ReleaseId, now: DateTime<Utc>) -> bool {
+    pub(super) fn is_put_off(&self, id: &ReleaseId, now: DateTime<Utc>) -> bool {
         let mut later = self.later.lock().expect("release schedule lock");
         later.retain(|_, until| *until > now);
         later.contains_key(id)
@@ -156,6 +156,7 @@ pub(in crate::server) async fn run_round(state: Arc<AppState>, now: DateTime<Utc
         Ok(cuts) => settle_published(&state, cuts, now).await,
         Err(err) => failed(&err),
     }
+    super::landing::land_all(&state, now).await;
     notify::tell_news(&state, now).await;
 }
 

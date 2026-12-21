@@ -96,6 +96,43 @@ fn release_api_types_are_the_domain_types() {
     assert_same::<types::ReleaseRollback, fabro_release::ReleaseRollback>();
     assert_same::<types::RollbackPullRequest, fabro_release::RollbackPullRequest>();
     assert_same::<types::RollbackStatus, fabro_release::RollbackStatus>();
+    assert_same::<types::ReleaseLanding, fabro_release::ReleaseLanding>();
+    assert_same::<types::ReleaseLandingState, fabro_release::ReleaseLandingState>();
+    assert_same::<types::ReleaseLevel, fabro_release::ReleaseLevel>();
+    assert_same::<types::LevelMethod, fabro_release::LevelMethod>();
+    assert_same::<types::BranchDivergence, fabro_release::BranchDivergence>();
+    assert_same::<types::WrongBranchItem, fabro_release::WrongBranchItem>();
+}
+
+fn landing() -> Value {
+    json!({
+        "branch": "next",
+        "into": "main",
+        "state": "merged",
+        "pull_request": {
+            "number": 150,
+            "url": "https://github.com/acme/web-app/pull/150",
+            "state": "merged",
+            "problem": null
+        },
+        "level": { "method": "merge_back", "problem": "next and main conflict" },
+        "problem": null
+    })
+}
+
+fn divergence() -> Value {
+    json!({
+        "branch": "next", "default_branch": "main", "exists": true, "ahead_by": 4, "behind_by": 1
+    })
+}
+
+fn wrong_branch() -> Value {
+    json!({
+        "key": ID,
+        "pull_request": { "number": 144, "url": "https://github.com/acme/web-app/pull/144" },
+        "merged_into": "main",
+        "expected": "next"
+    })
 }
 
 fn track() -> Value {
@@ -202,6 +239,8 @@ fn release() -> Value {
         "can_promote_to": ["production"],
         "candidate": reference(),
         "deployments": deployments(),
+        "landing": landing(),
+        "divergence": divergence(),
         "rollbacks": [rollback()],
         "change_count": 2,
         "changes": { "data": [change(), bare_change()], "truncated": true },
@@ -285,7 +324,8 @@ fn plan() -> Value {
                     "moved_at": null
                 }
             }],
-            "unplanned": [SHA]
+            "unplanned": [SHA],
+            "wrong_branch": [wrong_branch()]
         }
     })
 }
@@ -357,6 +397,8 @@ fn outside_release() -> Value {
         "can_promote_to": [],
         "candidate": null,
         "deployments": { "unavailable": null, "truncated": false, "data": [] },
+        "landing": null,
+        "divergence": null,
         "rollbacks": [],
         "change_count": null,
         "changes": null,
@@ -430,9 +472,14 @@ fn release_types_and_schemas_agree() {
             "head_commit": SHA,
             "suggested_version": "1.4.0",
             "candidate": reference(),
-            "changes": release()["changes"]
+            "changes": release()["changes"],
+            "divergence": divergence()
         }),
     );
+    assert_parity::<types::ReleaseLanding>("ReleaseLanding", &landing());
+    assert_parity::<types::ReleaseLevel>("ReleaseLevel", &landing()["level"]);
+    assert_parity::<types::BranchDivergence>("BranchDivergence", &divergence());
+    assert_parity::<types::WrongBranchItem>("WrongBranchItem", &wrong_branch());
 }
 
 #[test]
@@ -459,6 +506,16 @@ fn request_types_and_schemas_agree() {
             "promotes_from": "beta",
             "deploy_target": null,
             "is_default": true
+        }),
+    );
+    assert_parity::<types::ReplaceReleaseTrackRequest>(
+        "ReplaceReleaseTrackRequest",
+        &json!({
+            "name": "Production",
+            "tag_prefix": "v",
+            "version_scheme": "semver",
+            "branch": null,
+            "workflow": "release"
         }),
     );
     let track: types::CreateReleaseTrackRequest = serde_json::from_value(json!({
@@ -592,6 +649,12 @@ fn enum_values_are_the_schema_ones() {
         "release.rolled_back",
     ] {
         assert_parity::<types::ProjectNotifyEvent>("ProjectNotifyEvent", &json!(event));
+    }
+    for state in ["not_opened", "open", "closed", "merged", "landed"] {
+        assert_parity::<types::ReleaseLandingState>("ReleaseLandingState", &json!(state));
+    }
+    for method in ["fast_forward", "merge_back", "none"] {
+        assert_parity::<types::LevelMethod>("LevelMethod", &json!(method));
     }
     for cut in ["automatic", "ask"] {
         assert_parity::<types::TrackCut>("TrackCut", &json!(cut));

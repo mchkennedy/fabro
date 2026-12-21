@@ -11,6 +11,7 @@ mod change;
 mod deployment;
 mod error;
 mod id;
+mod landing;
 mod metrics;
 mod planning;
 mod release;
@@ -21,7 +22,7 @@ pub mod test_support;
 mod track;
 mod version;
 
-pub use access::{ReleaseAction, permits};
+pub use access::{ReleaseAction, held_flags, permits};
 pub use change::{
     CommitMessage, RecordedChange, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList,
     ReleaseChangePullRequest, ReleaseChangeRun, UnreleasedChanges, describe_commit,
@@ -35,6 +36,11 @@ pub use deployment::{
 };
 pub use error::{ReleaseStoreError, ReleaseValidationError};
 pub use id::{ReleaseId, ReleaseRevision, ReleaseRevisionParseError, ReleaseTrackId};
+pub use landing::{
+    BranchDivergence, LANDING_BRANCH_PREFIX, LandingPullRequest, LevelFacts, LevelMethod,
+    ReleaseLanding, ReleaseLandingState, ReleaseLevel, WrongBranchItem, landing_branch,
+    level_method,
+};
 pub use metrics::{
     CostMeasure, LeadTimeMeasure, MAX_METRICS_DAYS, MeasuredChange, MeasuredChanges, MeasuredPlan,
     MeasuredRelease, MeasuredRun, MetricGap, MetricGapCount, MetricsScope, ReleaseMetrics,
@@ -49,7 +55,7 @@ pub use planning::{
     is_shaping_workflow,
 };
 pub use release::{
-    CutRefusal, Release, ReleaseCut, ReleaseCutRefusal, ReleaseDraft, ReleasePublication,
+    CutRefusal, Landed, Release, ReleaseCut, ReleaseCutRefusal, ReleaseDraft, ReleasePublication,
     ReleasePullRequest, ReleaseRecord, ReleaseReplace, ReleaseRun, ReleaseRunStage,
     ReleaseSchedule,
 };

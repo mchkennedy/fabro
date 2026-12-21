@@ -23,7 +23,7 @@ use super::super::releases::metrics::{self, MetricsRequest};
 use super::super::releases::planning::Planning;
 use super::super::releases::promotion::{self, PromoteRequest};
 use super::super::releases::rollback::{self, RollbackRequest};
-use super::super::releases::{self, Board, CutRequest, CutSource};
+use super::super::releases::{self, Board, CutRequest, CutSource, landing};
 use super::super::{
     ApiError, AppState, IntoResponse, Json, Path, RequiredUser, Response, Router, State,
     StatusCode, clamp_page_limit, clamp_page_offset, default_page_limit, get, post,
@@ -180,7 +180,16 @@ async fn replace_release_track(
     let current = releases::find_track(&tracks, Some(&track))?;
     let expected: ReleaseRevision =
         parse_required_if_match(&headers, "release track", &current.id)?;
-    replacement.branch = track_branch(&user, &project, replacement.branch)?;
+    if let Some(branch) = replacement.branch.take() {
+        let branch = track_branch(&user, &project, branch, current.branch.as_deref())?;
+        if branch != current.branch {
+            require_branch_free(&state, &project, current).await?;
+        }
+        if let Some(branch) = &branch {
+            landing::create_integration_branch(&state, &project, branch).await?;
+        }
+        replacement.branch = Some(branch);
+    }
     let track = state
         .release_store()
         .replace_track(&project.id, &current.id, &expected, replacement, Utc::now())
@@ -190,12 +199,19 @@ async fn replace_release_track(
     Ok(track_response(StatusCode::OK, track))
 }
 
-/// A track's branch as it is stored: `None` for the default one, which is
-/// the only one there can be.
+/// A track's branch as it is stored: `None` for the project's default branch,
+/// else an integration branch. Once the change is allowed, the caller creates
+/// the branch from the default branch when the repository does not have it.
+///
+/// Naming another integration branch than the track has needs
+/// `releases.integration_branches`, which turns the feature on. Keeping the
+/// one it has does not, and nor does going back to the default branch: once a
+/// track has an integration branch, everyone on the project works with it.
 fn track_branch(
     user: &UserPrincipal,
     project: &Project,
     branch: Option<String>,
+    current: Option<&str>,
 ) -> Result<Option<String>, ApiError> {
     let other = branch
         .map(|branch| branch.trim().to_string())
@@ -203,18 +219,43 @@ fn track_branch(
     let Some(branch) = other else {
         return Ok(None);
     };
-    authorize(user, ReleaseAction::IntegrationBranches)?;
-    // The action is allowed to everyone while users have no feature flags,
-    // and a track on another branch needs more than this field: its changes
-    // would have to reach the default branch too.
-    Err(ApiError::with_code(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        format!(
-            "releases are cut from the default branch {}; a track cannot use {branch} yet",
-            project.default_branch
-        ),
-        "integration_branch_unavailable",
-    ))
+    if current != Some(branch.as_str())
+        && !permits(
+            &Principal::User(user.clone()),
+            ReleaseAction::IntegrationBranches,
+        )
+    {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            format!(
+                "integration branches are off for you, so a track is cut from the default branch \
+                 {}; turning them on needs {}",
+                project.default_branch,
+                ReleaseAction::IntegrationBranches
+            ),
+            "integration_branches_off",
+        ));
+    }
+    landing::require_valid_branch(&branch)?;
+    Ok(Some(branch))
+}
+
+/// Refuse to change the branch of `track` while a release of it is being cut,
+/// and while its integration branch has work the default branch does not.
+async fn require_branch_free(
+    state: &AppState,
+    project: &Project,
+    track: &ReleaseTrack,
+) -> Result<(), ApiError> {
+    let records = state
+        .release_store()
+        .list(&project.id)
+        .await?
+        .into_iter()
+        .filter(|record| record.track_id == track.id)
+        .collect::<Vec<_>>();
+    releases::require_track_idle(state, &track.id, &records).await?;
+    landing::require_level(state, project, track).await
 }
 
 async fn create_release_track(
@@ -225,7 +266,10 @@ async fn create_release_track(
 ) -> Result<Response, ApiError> {
     authorize(&user, ReleaseAction::Manage)?;
     let project = load_project(&state, id).await?;
-    draft.branch = track_branch(&user, &project, draft.branch)?;
+    draft.branch = track_branch(&user, &project, draft.branch, None)?;
+    if let Some(branch) = &draft.branch {
+        landing::create_integration_branch(&state, &project, branch).await?;
+    }
     let store = state.release_store();
     // The project may have no track yet, and this must not be its only one.
     store.tracks(&project.id, Utc::now()).await?;
@@ -763,3 +807,7 @@ mod deployment_tests;
 #[cfg(test)]
 #[path = "release_metrics_tests.rs"]
 mod metrics_tests;
+
+#[cfg(test)]
+#[path = "integration_branch_tests.rs"]
+mod integration_branch_tests;

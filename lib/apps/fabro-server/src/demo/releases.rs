@@ -1,6 +1,8 @@
 //! Demo releases: `api-server` has one release in every status, one that is
 //! due, some made outside Fabro and a tag that fits no track, and
-//! `web-dashboard` has released nothing. `api-server` has a beta track too:
+//! `web-dashboard` releases from an integration branch, `next`: one release
+//! has landed on `main`, one waits for its landing pull request, and the two
+//! branches have moved apart. `api-server` has a beta track too:
 //! betas run on staging and are promoted to production. One release is being
 //! rolled back, and one was.
 //! Writes are acknowledged but never stored. The runs of the releases have a
@@ -20,13 +22,14 @@ use fabro_api::types::{
 };
 use fabro_project::Project;
 use fabro_release::{
-    DeployedRevision, DeploymentMatch, DeploymentState, DeploymentsUnavailable,
-    DeploymentsUnavailableCode, PullRequestState, Release, ReleaseChange, ReleaseChangeAuthor,
-    ReleaseChangeList, ReleaseChangePullRequest, ReleaseChangeRun, ReleaseDeployment,
-    ReleaseDeployments, ReleaseDraft, ReleasePublication, ReleasePullRequest, ReleaseReference,
-    ReleaseReplace, ReleaseRevision, ReleaseRollback, ReleaseRun, ReleaseRunStage, ReleaseSchedule,
-    ReleaseStatus, ReleaseTrack, ReleaseTrackDraft, ReleaseTrackReplace, ReleaseVersionScheme,
-    RollbackStatus, TrackCut, UnreleasedChanges, UntrackedTag,
+    BranchDivergence, DeployedRevision, DeploymentMatch, DeploymentState, DeploymentsUnavailable,
+    DeploymentsUnavailableCode, LevelMethod, PullRequestState, Release, ReleaseChange,
+    ReleaseChangeAuthor, ReleaseChangeList, ReleaseChangePullRequest, ReleaseChangeRun,
+    ReleaseDeployment, ReleaseDeployments, ReleaseDraft, ReleaseLanding, ReleaseLandingState,
+    ReleaseLevel, ReleasePublication, ReleasePullRequest, ReleaseReference, ReleaseReplace,
+    ReleaseRevision, ReleaseRollback, ReleaseRun, ReleaseRunStage, ReleaseSchedule, ReleaseStatus,
+    ReleaseTrack, ReleaseTrackDraft, ReleaseTrackReplace, ReleaseVersionScheme, RollbackStatus,
+    TrackCut, UnreleasedChanges, UntrackedTag,
 };
 use fabro_types::{
     BlockedReason, FailureReason, InterviewOption, InterviewQuestionRecord, QuestionType, Run,
@@ -46,6 +49,17 @@ const STAGING: &str = "staging";
 
 /// The id every release planned in the demo gets.
 const CREATED_ID: &str = "01kjzv00000000000000000170";
+
+/// The integration branch `web-dashboard` releases from.
+pub(super) const DASHBOARD: &str = "web-dashboard";
+const NEXT: &str = "next";
+/// `web-dashboard`'s first release, which has landed on `main`.
+pub(super) const DASHBOARD_0_1_0: &str = "01kjzv000000000000000000d1";
+/// `web-dashboard`'s second release, whose landing pull request is open.
+pub(super) const DASHBOARD_0_2_0: &str = "01kjzv000000000000000000d2";
+/// The pull request of a `web-dashboard` item that merged into `main`, not
+/// into `next`.
+pub(super) const WRONG_BRANCH_PULL: u64 = 59;
 
 /// The beta that is due and that a person has to cut.
 pub(super) const BETA_DUE_ID: &str = "01kjzv000000000000000001b1";
@@ -120,7 +134,7 @@ fn track(project: &Project) -> ReleaseTrack {
         tag_prefix:     "v".to_string(),
         suffix:         None,
         version_scheme: ReleaseVersionScheme::Semver,
-        branch:         None,
+        branch:         (project.id.as_str() == DASHBOARD).then(|| NEXT.to_string()),
         workflow:       "release".to_string(),
         cadence:        None,
         cut:            TrackCut::Automatic,
@@ -227,24 +241,125 @@ fn unreleased_changes(project: &Project) -> Vec<ReleaseChange> {
         vec![
             change(
                 project,
-                11,
-                "Add dark mode toggle",
+                44,
+                "Show the cost of each run",
                 "Maya",
-                "2026-03-04T11:00:00Z",
-                Some(58),
-                Some(4),
+                "2026-03-06T10:00:00Z",
+                Some(63),
+                None,
             ),
             change(
                 project,
-                10,
-                "First dashboard layout",
+                43,
+                "Filter runs by label",
                 "Theo",
-                "2026-03-02T10:00:00Z",
-                None,
+                "2026-03-05T15:00:00Z",
+                Some(62),
                 None,
             ),
         ]
     }
+}
+
+/// What each `web-dashboard` release had, newest first.
+fn dashboard_changes(project: &Project, version: &str) -> Vec<ReleaseChange> {
+    match version {
+        "0.2.0" => vec![change(
+            project,
+            41,
+            "Add dark mode toggle",
+            "Maya",
+            "2026-03-04T11:00:00Z",
+            Some(58),
+            Some(4),
+        )],
+        _ => vec![change(
+            project,
+            40,
+            "First dashboard layout",
+            "Theo",
+            "2026-03-02T10:00:00Z",
+            None,
+            None,
+        )],
+    }
+}
+
+/// How far `next` is from `main`: the release that has not landed and the
+/// two changes after it are on `next` alone, and the item that merged into
+/// `main` by mistake is on `main` alone.
+pub(super) fn divergence(project: &Project) -> Option<BranchDivergence> {
+    (project.id.as_str() == DASHBOARD).then(|| BranchDivergence {
+        branch:         NEXT.to_string(),
+        default_branch: project.default_branch.clone(),
+        exists:         true,
+        ahead_by:       3,
+        behind_by:      1,
+    })
+}
+
+fn landing(
+    project: &Project,
+    number: u64,
+    state: ReleaseLandingState,
+    level: Option<LevelMethod>,
+) -> ReleaseLanding {
+    ReleaseLanding {
+        branch: NEXT.to_string(),
+        into: project.default_branch.clone(),
+        state,
+        pull_request: Some(ReleasePullRequest {
+            number,
+            url: format!("https://github.com/{}/pull/{number}", project.repository),
+            state: if state.is_on_default_branch() {
+                PullRequestState::Merged
+            } else {
+                PullRequestState::Open
+            },
+            problem: None,
+        }),
+        level: level.map(|method| ReleaseLevel {
+            method,
+            problem: None,
+        }),
+        problem: None,
+    }
+}
+
+/// `web-dashboard`'s releases: 0.1.0 has landed on `main`, and 0.2.0 waits for
+/// its landing pull request.
+fn dashboard_releases(project: &Project) -> Vec<Release> {
+    let published = |id: &str, version: &str, seed: u32, at: &str, sequence: u128| {
+        let tag = format!("v{version}");
+        let changes = dashboard_changes(project, version);
+        Release {
+            status: ReleaseStatus::Published,
+            run: Some(run(sequence, &tag, RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            })),
+            head_sha: Some(sha(seed)),
+            publication: Some(publication(project, seed, &tag, at)),
+            change_count: u32::try_from(changes.len()).ok(),
+            changes: Some(list(changes)),
+            ..planned(project, id, version)
+        }
+    };
+    vec![
+        Release {
+            base_tag: Some("v0.1.0".to_string()),
+            landing: Some(landing(project, 61, ReleaseLandingState::Open, None)),
+            ..published(DASHBOARD_0_2_0, "0.2.0", 41, "2026-03-05T10:00:00Z", 109)
+        },
+        Release {
+            landing: Some(landing(
+                project,
+                57,
+                ReleaseLandingState::Landed,
+                Some(LevelMethod::FastForward),
+            )),
+            ..published(DASHBOARD_0_1_0, "0.1.0", 40, "2026-03-02T16:00:00Z", 108)
+        },
+    ]
 }
 
 fn released_changes(project: &Project) -> Vec<ReleaseChange> {
@@ -298,6 +413,8 @@ fn planned(project: &Project, id: &str, version: &str) -> Release {
         change_count:   None,
         changes:        None,
         schedule:       None,
+        landing:        None,
+        divergence:     None,
         plan:           None,
         cancelled_at:   None,
         created_by:     Some(demo_principal()),
@@ -354,8 +471,9 @@ fn cut(mut release: Release, run: ReleaseRun, changes: Vec<ReleaseChange>) -> Re
         status if status.is_active() => ReleaseStatus::InProgress,
         _ => ReleaseStatus::Failed,
     };
-    release.base_tag = (release.version != "0.1.0").then(|| "v1.4.0".to_string());
-    release.head_sha = Some(sha(31));
+    let dashboard = release.project_id.as_str() == DASHBOARD;
+    release.base_tag = Some(if dashboard { "v0.2.0" } else { "v1.4.0" }.to_string());
+    release.head_sha = Some(sha(if dashboard { 44 } else { 31 }));
     release.change_count = u32::try_from(changes.len()).ok();
     release.changes = Some(list(changes));
     release.run = Some(run);
@@ -474,6 +592,9 @@ pub(super) fn release_of_run(project: &Project, run_id: &str) -> Option<(String,
 
 /// The releases in the order they are listed, with their changes.
 fn releases(project: &Project) -> Vec<Release> {
+    if project.id.as_str() == DASHBOARD {
+        return dashboard_releases(project);
+    }
     if project.id.as_str() != "api-server" {
         return Vec::new();
     }
@@ -1014,9 +1135,11 @@ fn cut_run(tag: &str) -> ReleaseRun {
     run(106, tag, RunStatus::Submitted)
 }
 
-/// Only `web-dashboard` has released nothing, so its first release is 0.1.0.
+/// A project that has released nothing starts at 0.1.0.
 fn suggested_version(project: &Project, track: &ReleaseTrack) -> &'static str {
-    if releases(project).is_empty() {
+    if project.id.as_str() == DASHBOARD {
+        "0.3.0"
+    } else if releases(project).is_empty() {
         "0.1.0"
     } else if track.is_prerelease() {
         "1.6.0-beta.3"
@@ -1086,7 +1209,8 @@ pub(crate) async fn replace_release_track(
     Path((id, track)): Path<(String, String)>,
     Json(replace): Json<ReleaseTrackReplace>,
 ) -> Result<Response, ApiError> {
-    let mut track = find_track(&find(&id)?, Some(&track))?;
+    let project = find(&id)?;
+    let mut track = find_track(&project, Some(&track))?;
     track.name = replace.name;
     track.tag_prefix = replace.tag_prefix;
     track.version_scheme = replace.version_scheme;
@@ -1096,6 +1220,10 @@ pub(crate) async fn replace_release_track(
     track.promotes_from = replace.promotes_from.unwrap_or(track.promotes_from);
     track.deploy_target = replace.deploy_target.unwrap_or(track.deploy_target);
     track.is_default = replace.is_default.unwrap_or(track.is_default);
+    if let Some(branch) = replace.branch {
+        track.branch =
+            branch.filter(|branch| !branch.is_empty() && *branch != project.default_branch);
+    }
     Ok(Json(track).into_response())
 }
 
@@ -1129,6 +1257,9 @@ pub(crate) async fn create_release_track(
         cut: draft.cut,
         promotes_from: draft.promotes_from,
         deploy_target: draft.deploy_target,
+        branch: draft
+            .branch
+            .filter(|branch| !branch.is_empty() && *branch != project.default_branch),
         ..track(&project)
     };
     Ok((StatusCode::CREATED, Json(track)).into_response())
@@ -1201,7 +1332,9 @@ pub(crate) async fn get_unreleased_changes(
     let track = find_track(&project, params.track.as_deref())?;
     let data = unreleased_changes(&project);
     let released = !releases(&project).is_empty();
-    let base_tag = if track.is_prerelease() {
+    let base_tag = if project.id.as_str() == DASHBOARD {
+        "v0.2.0"
+    } else if track.is_prerelease() {
         "v1.6.0-beta.1"
     } else {
         "v1.4.0"
@@ -1212,10 +1345,20 @@ pub(crate) async fn get_unreleased_changes(
             .promotes_from
             .is_some()
             .then(|| reference(&project, "beta", "1.6.0-beta.1")),
+        branch: track
+            .branch
+            .clone()
+            .unwrap_or_else(|| project.default_branch.clone()),
+        divergence: divergence(&project),
         track,
-        branch: project.default_branch.clone(),
         base_tag: released.then(|| base_tag.to_string()),
-        base_commit: released.then(|| sha(24)),
+        base_commit: released.then(|| {
+            sha(if project.id.as_str() == DASHBOARD {
+                41
+            } else {
+                24
+            })
+        }),
         head_commit: data.first().map(|change| change.commit.clone()),
         changes: list(data),
     })
@@ -1243,7 +1386,7 @@ pub(crate) async fn list_releases(
             release.change_count = None;
         }
     }
-    let untracked = if releases.is_empty() {
+    let untracked = if project.id.as_str() != "api-server" || releases.is_empty() {
         Vec::new()
     } else {
         vec![UntrackedTag {
@@ -1297,6 +1440,9 @@ pub(crate) async fn get_release(
     if release.id == CREATED_ID {
         let run = cut_run(&release.tag);
         release = cut(release, run, unreleased_changes(&project));
+    }
+    if release.recorded {
+        release.divergence = divergence(&project);
     }
     Ok(Json(with_plan(&project, release)).into_response())
 }

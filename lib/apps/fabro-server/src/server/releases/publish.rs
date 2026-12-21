@@ -67,7 +67,7 @@ pub(super) enum Problem {
 }
 
 impl Problem {
-    fn text(&self) -> &str {
+    pub(super) fn text(&self) -> &str {
         match self {
             Self::Refused(text) | Self::Failed(text) => text,
         }
@@ -368,7 +368,7 @@ impl Board<'_> {
         else {
             return Ok(());
         };
-        if let Some(what) = proposal.changed(pull, self.branch_of(track)) {
+        if let Some(what) = proposal.changed(pull, self.release_branch_of(record)) {
             return Err(Problem::Refused(format!(
                 "{what}, so what merged is not what was approved. Nothing was published: cut the \
                  release again."
@@ -444,13 +444,35 @@ impl Board<'_> {
     pub(super) fn branch_of<'t>(&'t self, track: &'t ReleaseTrack) -> &'t str {
         track.branch_or(&self.project().default_branch)
     }
+
+    /// The branch `record` was cut from, where its release pull request
+    /// merges: the track's branch when it was cut, which can have changed
+    /// since. Before the cut, the branch its track cuts from.
+    pub(super) fn release_branch_of<'r>(&'r self, record: &'r ReleaseRecord) -> &'r str {
+        if record.cut.is_some() {
+            return super::landing::integration_branch_of(record)
+                .unwrap_or(&self.project().default_branch);
+        }
+        // Not cut yet: where it will be cut from.
+        self.track_of(record)
+            .map_or(&self.project().default_branch, |track| {
+                self.branch_of(track)
+            })
+    }
 }
 
 /// Have the next round look at a project whose repository was pushed to, when
 /// one of its releases may have waited for that push.
+/// A release that waits to land is looked at too: the push may be its
+/// landing pull request merging.
 pub(in crate::server) async fn look_after_push(state: &AppState, project: &ProjectId) {
-    let cuts = match state.release_store().unsettled_cuts().await {
-        Ok(cuts) => cuts,
+    let store = state.release_store();
+    let read = match store.unsettled_cuts().await {
+        Ok(cuts) => store.unlanded().await.map(|unlanded| (cuts, unlanded)),
+        Err(err) => Err(err),
+    };
+    let (cuts, unlanded) = match read {
+        Ok(read) => read,
         Err(err) => {
             tracing::error!(error = %collect(&err), "Reading the releases that were cut failed");
             return;
@@ -458,13 +480,16 @@ pub(in crate::server) async fn look_after_push(state: &AppState, project: &Proje
     };
     let mut cuts = cuts
         .iter()
+        .chain(&unlanded)
         .filter(|record| record.project_id == *project)
         .peekable();
     if cuts.peek().is_none() {
         return;
     }
     let due = &state.releases.due;
-    due.look_now(cuts.map(|record| &record.id));
+    let ids = cuts.map(|record| &record.id).collect::<Vec<_>>();
+    due.look_now(ids.iter().copied());
+    state.releases.landings.look_now(ids);
     due.mark(project);
     state.notify_automation_scheduler();
 }

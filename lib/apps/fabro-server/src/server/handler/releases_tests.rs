@@ -73,7 +73,9 @@ async fn a_project_has_one_track_that_can_be_changed_by_revision() {
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
-    assert_eq!(code(&refused), "integration_branch_unavailable");
+    // An integration branch starts from the default branch's head, which an
+    // empty repository has not got.
+    assert_eq!(code(&refused), "branch_not_found");
 
     let missing = fixture
         .send(
@@ -696,6 +698,7 @@ async fn a_release_follows_its_run_to_the_question_and_to_a_retry() {
                 base_tag:      None,
                 head_sha:      first,
                 promoted_from: None,
+                branch:        None,
             },
             Utc::now(),
         )
@@ -900,9 +903,9 @@ async fn a_new_track_takes_the_tags_that_fit_it_as_its_history() {
             "release_suffix_taken",
         ),
         (
-            json!({"suffix": "rc", "branch": "integration"}),
+            json!({"suffix": "rc", "branch": "fabro/integration"}),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "integration_branch_unavailable",
+            "invalid_branch",
         ),
     ] {
         let mut body = body.clone();
@@ -1696,10 +1699,58 @@ async fn the_demo_has_a_release_in_every_status() {
         );
         get(&format!("/projects/{project}/release-tracks/production")).await;
     }
+}
+
+#[tokio::test]
+async fn the_demo_has_a_track_on_an_integration_branch() {
+    let app = build_test_router(crate::test_support::test_app_state());
+    let get = async |path: &str| {
+        let request = Request::get(format!("/api/v1/projects/web-dashboard{path}"))
+            .header("X-Fabro-Demo", "1")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        fabro_test::expect_axum_json(response, StatusCode::OK, path).await
+    };
+    let track = get("/release-tracks/production").await;
+    assert_eq!(track["branch"], "next");
+    let releases = get("/releases").await;
+    let _: PaginatedReleaseList = serde_json::from_value(releases.clone()).unwrap();
+    assert_eq!(list_of(&releases, "tag"), ["v0.2.0", "v0.1.0"]);
+    assert_eq!(releases["untracked_tags"]["total"], 0);
+
+    // One release has landed on main, and one waits for its pull request.
+    let landed = get("/releases/v0.1.0").await;
+    assert_eq!(landed["landing"]["state"], "landed");
+    assert_eq!(landed["landing"]["level"]["method"], "fast_forward");
+    let waiting = get("/releases/v0.2.0").await;
+    let _: Release = serde_json::from_value(waiting.clone()).unwrap();
+    assert_eq!(waiting["landing"]["state"], "open");
+    assert_eq!(waiting["landing"]["pull_request"]["number"], 61);
+    assert_eq!(waiting["landing"]["into"], "main");
     assert_eq!(
-        get("/projects/web-dashboard/releases").await["data"],
-        json!([])
+        waiting["divergence"],
+        json!({
+            "branch": "next", "default_branch": "main", "exists": true,
+            "ahead_by": 3, "behind_by": 1,
+        })
     );
+    // An item merged into main, not next.
+    let reconciliation = &waiting["plan"]["reconciliation"];
+    let wrong = &reconciliation["wrong_branch"][0];
+    assert_eq!(wrong["merged_into"], "main");
+    assert_eq!(wrong["expected"], "next");
+    assert_eq!(
+        reconciliation["missing"][0]["item"]["key"], wrong["key"],
+        "it is missing from the release too"
+    );
+    assert_eq!(reconciliation["included"].as_array().unwrap().len(), 1);
+
+    let unreleased = get("/unreleased").await;
+    assert_eq!(unreleased["branch"], "next");
+    assert_eq!(unreleased["base_tag"], "v0.2.0");
+    assert_eq!(unreleased["divergence"]["ahead_by"], 3);
+    assert_eq!(unreleased["suggested_version"], "0.3.0");
 }
 
 #[tokio::test]

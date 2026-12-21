@@ -90,6 +90,7 @@ fn cut(tag: &str) -> ReleaseCut {
         base_tag:      Some("v1.3.0".to_string()),
         head_sha:      "a".repeat(40),
         promoted_from: None,
+        branch:        None,
     }
 }
 
@@ -908,4 +909,104 @@ async fn a_notification_is_claimed_once_and_can_be_taken_back() {
     // Turned off and on again, it starts anew.
     assert!(starts(&[], later).await.is_empty());
     assert_eq!(starts(&["release.published"], later).await[event], later);
+}
+
+#[tokio::test]
+async fn a_release_cut_from_an_integration_branch_is_followed_until_it_lands() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    store.tracks(project, now()).await.unwrap();
+    let main = store
+        .create(project, planned("1.3.0"), creator(), now())
+        .await
+        .unwrap();
+    store
+        .record_cut(project, &main.id, &main.revision, cut("v1.3.0"), now())
+        .await
+        .unwrap();
+    let next = store
+        .create(project, planned("1.4.0"), creator(), now())
+        .await
+        .unwrap();
+    let on_next = ReleaseCut {
+        branch: Some("next".to_string()),
+        ..cut("v1.4.0")
+    };
+    let next = store
+        .record_cut(project, &next.id, &next.revision, on_next.clone(), now())
+        .await
+        .unwrap();
+    // Recording the landing is nothing a person edits.
+    let revision = next.revision.clone();
+
+    let unlanded = store.unlanded().await.unwrap();
+    assert_eq!(
+        unlanded.iter().map(|record| &record.id).collect::<Vec<_>>(),
+        [&next.id]
+    );
+    assert_eq!(unlanded[0].cut, Some(on_next));
+    assert_eq!(unlanded[0].landing, None);
+
+    let landing = fabro_release::LandingPullRequest {
+        number: 12,
+        url:    "https://github.com/acme/app/pull/12".to_string(),
+    };
+    store.record_landing(&next.id, &landing).await.unwrap();
+    let stored = store.get(project, &next.id).await.unwrap().unwrap();
+    assert_eq!(stored.landing, Some(landing));
+    assert_eq!(stored.revision, revision);
+
+    let landed = fabro_release::Landed {
+        at:     now(),
+        method: fabro_release::LevelMethod::FastForward,
+    };
+    store.record_landed(&next.id, landed).await.unwrap();
+    assert!(store.unlanded().await.unwrap().is_empty());
+    let stored = store.get(project, &next.id).await.unwrap().unwrap();
+    assert_eq!(stored.landed, Some(landed));
+    assert_eq!(stored.revision, revision);
+}
+
+#[tokio::test]
+async fn a_track_keeps_its_branch_unless_the_replace_names_one() {
+    let fixture = fixture().await;
+    let project = &fixture.project.id;
+    let store = &fixture.releases;
+    let track = store.tracks(project, now()).await.unwrap().remove(0);
+    let replace = |branch| ReleaseTrackReplace {
+        name: track.name.clone(),
+        tag_prefix: track.tag_prefix.clone(),
+        version_scheme: track.version_scheme,
+        branch,
+        workflow: track.workflow.clone(),
+        ..ReleaseTrackReplace::default()
+    };
+    let on_next = store
+        .replace_track(
+            project,
+            &track.id,
+            &track.revision,
+            replace(Some(Some(" next ".to_string()))),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(on_next.branch.as_deref(), Some("next"));
+    let kept = store
+        .replace_track(project, &track.id, &on_next.revision, replace(None), now())
+        .await
+        .unwrap();
+    assert_eq!(kept.branch.as_deref(), Some("next"));
+    let cleared = store
+        .replace_track(
+            project,
+            &track.id,
+            &kept.revision,
+            replace(Some(None)),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleared.branch, None);
 }

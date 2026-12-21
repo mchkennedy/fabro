@@ -13,9 +13,9 @@ use sqlx::{Row as _, Sqlite, Transaction};
 
 use crate::release::normalize_name;
 use crate::{
-    CutRefusal, PlannedItemKey, RecordedChange, ReleaseCut, ReleaseId, ReleaseRecord,
-    ReleaseReplace, ReleaseRevision, ReleaseStoreError, ReleaseTrack, ReleaseTrackDraft,
-    ReleaseTrackId, ReleaseTrackReplace, ReleaseValidationError,
+    CutRefusal, Landed, LandingPullRequest, PlannedItemKey, RecordedChange, ReleaseCut, ReleaseId,
+    ReleaseRecord, ReleaseReplace, ReleaseRevision, ReleaseStoreError, ReleaseTrack,
+    ReleaseTrackDraft, ReleaseTrackId, ReleaseTrackReplace, ReleaseValidationError,
 };
 
 /// The track projection with a suffix. A macro rather than a `const` because
@@ -36,7 +36,8 @@ macro_rules! select_releases_sql {
     ($suffix:expr) => {
         concat!(
             "SELECT id, revision, project_id, track_id, name, version, tag_name,
-                    target_date, base_tag, head_sha, run_id, promoted_from,
+                    target_date, base_tag, head_sha, run_id, promoted_from, cut_branch,
+                    landing_number, landing_url, landed_at_ms, landed_level,
                     cancelled_at_ms, cut_refused_at_ms, cut_refusal_code, cut_refusal, settled_at_ms,
                     created_by, created_at_ms, updated_at_ms
              FROM releases ",
@@ -405,6 +406,8 @@ impl ReleaseStore {
             cancelled_at: None,
             refusal: None,
             settled_at: None,
+            landing: None,
+            landed: None,
             created_by,
             created_at: now,
             updated_at: now,
@@ -569,6 +572,58 @@ impl ReleaseStore {
             .bind(id.as_str())
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    // -- Landing from an integration branch ---------------------------------
+
+    /// The releases of every project that were cut from an integration branch
+    /// and have not landed.
+    pub async fn unlanded(&self) -> Result<Vec<ReleaseRecord>, ReleaseStoreError> {
+        let rows = sqlx::query(select_releases_sql!(
+            "WHERE cut_branch IS NOT NULL AND landed_at_ms IS NULL AND cancelled_at_ms IS NULL
+             ORDER BY created_at_ms, id"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(release_from_row).collect()
+    }
+
+    /// Record the pull request that lands a release. It leaves the revision
+    /// alone: nobody edits it.
+    pub async fn record_landing(
+        &self,
+        id: &ReleaseId,
+        landing: &LandingPullRequest,
+    ) -> Result<(), ReleaseStoreError> {
+        sqlx::query(
+            "UPDATE releases SET landing_number = ?, landing_url = ?
+             WHERE id = ? AND landed_at_ms IS NULL",
+        )
+        .bind(i64::try_from(landing.number).unwrap_or(i64::MAX))
+        .bind(&landing.url)
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Record that a release landed and its integration branch is level.
+    pub async fn record_landed(
+        &self,
+        id: &ReleaseId,
+        landed: Landed,
+    ) -> Result<(), ReleaseStoreError> {
+        let method: &'static str = landed.method.into();
+        sqlx::query(
+            "UPDATE releases SET landed_at_ms = ?, landed_level = ?
+             WHERE id = ? AND landed_at_ms IS NULL",
+        )
+        .bind(landed.at.timestamp_millis())
+        .bind(method)
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1149,7 +1204,8 @@ async fn write_release(
         r"
         UPDATE releases SET
             revision = ?, name = ?, version = ?, target_date = ?, tag_name = ?,
-            base_tag = ?, head_sha = ?, run_id = ?, promoted_from = ?, cancelled_at_ms = ?,
+            base_tag = ?, head_sha = ?, run_id = ?, promoted_from = ?, cut_branch = ?,
+            cancelled_at_ms = ?,
             cut_refused_at_ms = ?, cut_refusal_code = ?, cut_refusal = ?,
             updated_at_ms = ?
         WHERE id = ?
@@ -1164,6 +1220,7 @@ async fn write_release(
     .bind(cut.map(|cut| &cut.head_sha))
     .bind(cut.map(|cut| cut.run_id.to_string()))
     .bind(cut.and_then(|cut| cut.promoted_from.as_ref()))
+    .bind(cut.and_then(|cut| cut.branch.as_ref()))
     .bind(record.cancelled_at.map(|at| at.timestamp_millis()))
     .bind(refusal.map(|refusal| refusal.at.timestamp_millis()))
     .bind(refusal.map(|refusal| &refusal.code))
@@ -1319,6 +1376,29 @@ fn release_from_row(row: &SqliteRow) -> Result<ReleaseRecord, ReleaseStoreError>
             base_tag:      row.try_get("base_tag")?,
             head_sha:      row.try_get("head_sha")?,
             promoted_from: row.try_get("promoted_from")?,
+            branch:        row.try_get("cut_branch")?,
+        }),
+    };
+    let landing = match row.try_get::<Option<i64>, _>("landing_number")? {
+        None => None,
+        Some(number) => Some(LandingPullRequest {
+            number: parsed(&number.to_string(), RESOURCE, &id, "landing_number")?,
+            url:    row
+                .try_get::<Option<String>, _>("landing_url")?
+                .unwrap_or_default(),
+        }),
+    };
+    let landed = match row.try_get::<Option<i64>, _>("landed_at_ms")? {
+        None => None,
+        Some(millis) => Some(Landed {
+            at:     time_from_millis(millis, RESOURCE, &id, "landed_at_ms")?,
+            method: parsed(
+                &row.try_get::<Option<String>, _>("landed_level")?
+                    .unwrap_or_else(|| "none".to_string()),
+                RESOURCE,
+                &id,
+                "landed_level",
+            )?,
         }),
     };
     let refusal = match row.try_get::<Option<i64>, _>("cut_refused_at_ms")? {
@@ -1335,6 +1415,8 @@ fn release_from_row(row: &SqliteRow) -> Result<ReleaseRecord, ReleaseStoreError>
     };
     Ok(ReleaseRecord {
         refusal,
+        landing,
+        landed,
         settled_at: row
             .try_get::<Option<i64>, _>("settled_at_ms")?
             .map(|millis| time_from_millis(millis, RESOURCE, &id, "settled_at_ms"))

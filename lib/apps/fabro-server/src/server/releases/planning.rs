@@ -19,9 +19,9 @@ use fabro_release::{
     PlannedItemDraft, PlannedItemKey, PlannedItemProgress, PlannedItemPullRequest,
     PlannedItemQuery, PlannedItemRun, PlannedItemRunLink, PlannedItemShipment, PlannedItemState,
     PlanningCapabilities, PlanningError, PlanningProvider, PullRequestState, ReconciledItem,
-    Release, ReleaseCarryOver, ReleaseId, ReleasePlan, ReleaseReconciliation, ReleaseRecord,
-    ReleaseTrack, ReleaseTrackId, ReleaseVersion, RunLink, StoredCarryOver, derive_item_state,
-    is_shaping_workflow,
+    Release, ReleaseCarryOver, ReleaseChangePullRequest, ReleaseId, ReleasePlan,
+    ReleaseReconciliation, ReleaseRecord, ReleaseTrack, ReleaseTrackId, ReleaseVersion, RunLink,
+    StoredCarryOver, WrongBranchItem, derive_item_state, is_shaping_workflow,
 };
 use fabro_types::{Run, RunId};
 use serde_json::{Value, json};
@@ -38,6 +38,9 @@ const MAX_RELEASES_SEARCHED: usize = 50;
 /// The most releases whose changes are worked out for one request. They are
 /// stored, so the next request finds them and goes on.
 const MAX_RELEASES_READ: usize = 10;
+/// The most pull requests asked about for where they merged, for one
+/// release.
+const MAX_WRONG_BRANCH_LOOKUPS: usize = 20;
 
 // -- The provider -----------------------------------------------------------
 
@@ -302,7 +305,8 @@ fn served_link(link: RunLink) -> Option<PlannedItemRunLink> {
 /// Where the pull requests that were asked about are.
 #[derive(Default)]
 struct Delivery {
-    /// On the default track's branch and in none of its releases.
+    /// On a track's branch and in none of its releases: the default
+    /// branch, and each integration branch.
     unreleased: HashSet<u64>,
     /// The published release each one is in, by track.
     shipped:    HashMap<ReleaseTrackId, HashMap<u64, TrackTag>>,
@@ -405,20 +409,30 @@ impl Board<'_> {
                 }
             }
         }
-        match self.unreleased_changes(self.track(None)?).await {
-            Ok(Some(changes)) => {
-                delivery.partial |= changes.truncated;
-                delivery.unreleased = changes
-                    .list
-                    .iter()
-                    .filter_map(|change| change.pull_request)
-                    .filter(|number| wanted.contains_key(number))
-                    .collect();
+        // A pull request merges into the branch its run targeted, which is an
+        // integration branch for a release on such a track.
+        let mut branches = HashSet::new();
+        let tracks = std::iter::once(self.track(None)?).chain(&self.tracks);
+        for track in tracks {
+            if !branches.insert(self.branch_of(track)) {
+                continue;
             }
-            Ok(None) => {}
-            Err(err) => {
-                delivery.partial = true;
-                delivery.error = Some(err.detail().to_string());
+            match self.unreleased_changes(track).await {
+                Ok(Some(changes)) => {
+                    delivery.partial |= changes.truncated;
+                    delivery.unreleased.extend(
+                        changes
+                            .list
+                            .iter()
+                            .filter_map(|change| change.pull_request)
+                            .filter(|number| wanted.contains_key(number)),
+                    );
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    delivery.partial = true;
+                    delivery.error = Some(err.detail().to_string());
+                }
             }
         }
         if wanted
@@ -743,6 +757,9 @@ impl Board<'_> {
             }
         };
         plan.reconciliation = self.reconcile(&planning, record, release, &found)?;
+        if let Some(reconciliation) = &mut plan.reconciliation {
+            reconciliation.wrong_branch = self.wrong_branch(record, &reconciliation.missing).await;
+        }
         plan.items = found
             .items
             .data
@@ -756,6 +773,52 @@ impl Board<'_> {
             })
             .collect();
         Ok(plan)
+    }
+
+    /// The missing items of `record` whose pull request merged into another
+    /// branch than the one it was cut from. Only looked for where a track has
+    /// an integration branch, since only then are there two places to merge.
+    /// A pull request GitHub cannot say about is left out.
+    async fn wrong_branch(
+        &self,
+        record: &ReleaseRecord,
+        missing: &[ReconciledItem],
+    ) -> Vec<WrongBranchItem> {
+        if self.tracks.iter().all(|track| track.branch.is_none()) {
+            return Vec::new();
+        }
+        let expected = self.release_branch_of(record).to_string();
+        let mut found = Vec::new();
+        let mut asked = 0;
+        for missing in missing {
+            for pull in missing
+                .item
+                .runs
+                .iter()
+                .filter_map(|run| run.pull_request.as_ref())
+                .filter(|pull| pull.state != PullRequestState::Open)
+            {
+                if asked == MAX_WRONG_BRANCH_LOOKUPS {
+                    return found;
+                }
+                asked += 1;
+                let Ok(read) = self.reader.proposed_change(pull.number, false).await else {
+                    continue;
+                };
+                if read.merged_at.is_some() && read.base_branch != expected {
+                    found.push(WrongBranchItem {
+                        key:          missing.item.key.clone(),
+                        pull_request: ReleaseChangePullRequest {
+                            number: pull.number,
+                            url:    pull.url.clone(),
+                        },
+                        merged_into:  read.base_branch,
+                        expected:     expected.clone(),
+                    });
+                }
+            }
+        }
+        found
     }
 
     /// What was planned into `release` beside what it contains. `None` until
@@ -794,9 +857,10 @@ impl Board<'_> {
             .as_ref()
             .and_then(|publication| publication.published_at);
         let mut reconciliation = ReleaseReconciliation {
-            included:  Vec::new(),
-            missing:   Vec::new(),
-            unplanned: Vec::new(),
+            included:     Vec::new(),
+            missing:      Vec::new(),
+            unplanned:    Vec::new(),
+            wrong_branch: Vec::new(),
         };
         let mut planned = HashSet::new();
         for item in &found.items.data {

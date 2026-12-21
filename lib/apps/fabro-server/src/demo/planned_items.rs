@@ -13,13 +13,13 @@ use fabro_project::Project;
 use fabro_release::{
     PlannedItemChange, PlannedItemDetail, PlannedItemDraft, PlannedItemPullRequest, PlannedItemRun,
     PlannedItemRunLink, PlannedItemShipment, PlannedItemState, PlanningCapabilities,
-    PullRequestState, ReconciledItem, Release, ReleaseCarryOver, ReleaseId, ReleasePlan,
-    ReleaseReconciliation,
+    PullRequestState, ReconciledItem, Release, ReleaseCarryOver, ReleaseChangePullRequest,
+    ReleaseId, ReleasePlan, ReleaseReconciliation, WrongBranchItem,
 };
 use fabro_types::{Run, RunId, RunStatus, SuccessReason};
 
 use super::projects::{find, projects};
-use super::releases::{BETA_DUE_ID, find_release};
+use super::releases::{BETA_DUE_ID, DASHBOARD, DASHBOARD_0_2_0, WRONG_BRANCH_PULL, find_release};
 use super::{runs, ts};
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
@@ -41,6 +41,9 @@ const RETENTION: &str = "01kjzv000000000000000000a5";
 const RETENTION_PER_CUSTOMER: &str = "01kjzv000000000000000000a6";
 const SERVICE_ACCOUNTS: &str = "01kjzv000000000000000000a7";
 const BULK_EXPORT: &str = "01kjzv000000000000000000a8";
+const DARK_MODE: &str = "01kjzv000000000000000000b1";
+/// Its pull request merged into `main`, not into `next`.
+const PDF_EXPORT: &str = "01kjzv000000000000000000b2";
 
 const CAPABILITIES: PlanningCapabilities = PlanningCapabilities {
     create:  true,
@@ -120,6 +123,9 @@ pub(super) fn items(project: &Project) -> Vec<PlannedItemDetail> {
     use PlannedItemRunLink::{Attached, Matched, Started};
     use PlannedItemState::{Building, InReview, Merged, Planned, Released, Shaping};
 
+    if project.id.as_str() == DASHBOARD {
+        return dashboard_items(project);
+    }
     if project.id.as_str() != "api-server" {
         return Vec::new();
     }
@@ -314,6 +320,58 @@ pub(crate) fn run_summaries() -> Vec<Run> {
         .collect()
 }
 
+/// `web-dashboard`'s items, both planned into 0.2.0. Dark mode merged into
+/// `next` and was released; the PDF export merged into `main` by mistake.
+fn dashboard_items(project: &Project) -> Vec<PlannedItemDetail> {
+    let delivered = |sequence, title: &str, at, number| {
+        vec![with_pull_request(
+            run(
+                sequence,
+                title,
+                "deliver",
+                SUCCEEDED,
+                at,
+                PlannedItemRunLink::Started,
+            ),
+            project,
+            number,
+            PullRequestState::Merged,
+        )]
+    };
+    vec![
+        PlannedItemDetail {
+            shipped_in: vec![PlannedItemShipment {
+                track_id: "production".parse().expect("demo track id is valid"),
+                version:  "0.2.0".to_string(),
+                tag:      "v0.2.0".to_string(),
+            }],
+            ..item(
+                DARK_MODE,
+                "Dark mode",
+                "dark-mode",
+                Some(DASHBOARD_0_2_0),
+                0,
+                PlannedItemState::Released,
+                delivered(211, "Deliver dark mode", "2026-03-04T09:00:00Z", 58),
+            )
+        },
+        item(
+            PDF_EXPORT,
+            "Export a dashboard as PDF",
+            "pdf-export",
+            Some(DASHBOARD_0_2_0),
+            1,
+            PlannedItemState::Merged,
+            delivered(
+                212,
+                "Deliver PDF export",
+                "2026-03-04T15:00:00Z",
+                WRONG_BRANCH_PULL,
+            ),
+        ),
+    ]
+}
+
 /// The items of a recorded demo release, beside what it contains.
 pub(super) fn plan(project: &Project, release: &Release) -> Option<ReleasePlan> {
     if !release.recorded {
@@ -354,9 +412,10 @@ pub(super) fn plan(project: &Project, release: &Release) -> Option<ReleasePlan> 
                 .collect::<Vec<_>>()
         };
         let mut reconciliation = ReleaseReconciliation {
-            included:  Vec::new(),
-            missing:   Vec::new(),
-            unplanned: Vec::new(),
+            included:     Vec::new(),
+            missing:      Vec::new(),
+            unplanned:    Vec::new(),
+            wrong_branch: Vec::new(),
         };
         // It was planned into 1.4.0 first, and moved when that was published.
         let moved = find(SIGNING_KEYS).filter(|_| release.id == V1_4_0);
@@ -381,6 +440,20 @@ pub(super) fn plan(project: &Project, release: &Release) -> Option<ReleasePlan> 
                 .iter()
                 .any(|item| item.commits.contains(commit))
         };
+        if release.id == DASHBOARD_0_2_0 {
+            reconciliation.wrong_branch.push(WrongBranchItem {
+                key:          PDF_EXPORT.parse().expect("demo item key is valid"),
+                pull_request: ReleaseChangePullRequest {
+                    number: WRONG_BRANCH_PULL,
+                    url:    format!(
+                        "https://github.com/{}/pull/{WRONG_BRANCH_PULL}",
+                        project.repository
+                    ),
+                },
+                merged_into:  project.default_branch.clone(),
+                expected:     "next".to_string(),
+            });
+        }
         reconciliation.unplanned = changes
             .data
             .iter()
@@ -406,6 +479,7 @@ fn carry_over(release: &Release, item: &PlannedItemDetail) -> ReleaseCarryOver {
         moved_at:   None,
     };
     match (release.id.as_str(), item.key.as_str()) {
+        (DASHBOARD_0_2_0, _) => to(None, None),
         (V1_4_0, _) => ReleaseCarryOver {
             moved_at: Some(ts("2026-02-25T10:01:00Z")),
             ..to(Some(V1_5_0), Some("1.5.0"))

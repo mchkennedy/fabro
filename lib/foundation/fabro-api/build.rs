@@ -949,6 +949,16 @@ fn main() {
         ("TallyMeasure", "fabro_release::TallyMeasure", &[]),
         ("CostMeasure", "fabro_release::CostMeasure", &[]),
         ("ReleaseRollback", "fabro_release::ReleaseRollback", &[]),
+        ("ReleaseLanding", "fabro_release::ReleaseLanding", &[]),
+        (
+            "ReleaseLandingState",
+            "fabro_release::ReleaseLandingState",
+            &[],
+        ),
+        ("ReleaseLevel", "fabro_release::ReleaseLevel", &[]),
+        ("LevelMethod", "fabro_release::LevelMethod", &[]),
+        ("BranchDivergence", "fabro_release::BranchDivergence", &[]),
+        ("WrongBranchItem", "fabro_release::WrongBranchItem", &[]),
         (
             "RollbackPullRequest",
             "fabro_release::RollbackPullRequest",

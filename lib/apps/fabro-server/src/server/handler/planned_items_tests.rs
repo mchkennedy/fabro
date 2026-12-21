@@ -6,7 +6,7 @@ use fabro_store::RunProjection;
 use fabro_types::{PullRequestLink, RunId, RunStatus};
 use serde_json::{Value, json};
 
-use super::super::release_fixture::{Fixture, code, fixture, projection, text};
+use super::super::release_fixture::{Fixture, code, fixture, projection, sha, text};
 use super::*;
 use crate::server::releases::schedule;
 
@@ -687,4 +687,115 @@ async fn a_provider_that_is_down_costs_a_release_its_items_and_nothing_else() {
     );
     schedule::run_round(Arc::clone(&fixture.state), now + chrono::Duration::hours(2)).await;
     assert!(store.unsettled_cuts().await.unwrap().is_empty());
+}
+
+// -- Integration branches ---------------------------------------------------
+
+/// Have the production track cut from `next`, made from `main`.
+async fn cut_from_next(fixture: &Fixture) {
+    let track = fixture.get("/release-tracks/production").await;
+    fixture
+        .send(
+            "PUT",
+            "/projects/app/release-tracks/production",
+            Some(json!({
+                "name": "Production", "tag_prefix": "v", "version_scheme": "semver",
+                "workflow": "release", "branch": "next",
+            })),
+            Some(text(&track["revision"])),
+            StatusCode::OK,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_run_for_an_item_works_on_its_release_s_integration_branch() {
+    let fixture = fixture().await;
+    fixture.github.commit("First (#1)");
+    cut_from_next(&fixture).await;
+    let release = fixture.plan(json!({})).await;
+    let planned = fixture
+        .item(json!({"title": "Saved carts", "release_id": release["id"]}))
+        .await;
+    let unscheduled = fixture.item(json!({"title": "Idea"})).await;
+    let start = async |item: &Value, branch: Option<&str>| {
+        let mut body = json!({
+            "workflow": "implement",
+            "planned_item": {"provider": "fabro", "key": item["key"]},
+        });
+        if let Some(branch) = branch {
+            body["branch"] = json!(branch);
+        }
+        fixture
+            .send(
+                "POST",
+                "/projects/app/runs",
+                Some(body),
+                None,
+                StatusCode::CREATED,
+            )
+            .await;
+    };
+    // The branch comes from the release's track, whatever the caller asks.
+    start(&planned, None).await;
+    start(&planned, Some("feature/mine")).await;
+    // An item in no release, and a run with no item, go where they are sent.
+    start(&unscheduled, None).await;
+    fixture
+        .send(
+            "POST",
+            "/projects/app/runs",
+            Some(json!({"workflow": "implement", "branch": "feature/mine"})),
+            None,
+            StatusCode::CREATED,
+        )
+        .await;
+    let branches = fixture
+        .materializer
+        .captured_inputs()
+        .into_iter()
+        .map(|input| input.target.branch)
+        .collect::<Vec<_>>();
+    assert_eq!(branches, ["next", "next", "main", "feature/mine"]);
+}
+
+#[tokio::test]
+async fn an_item_merged_into_the_wrong_branch_is_said() {
+    let fixture = fixture().await;
+    let github = &fixture.github;
+    let first = github.commit("First (#1)");
+    github.tag("v1.0.0", &first);
+    cut_from_next(&fixture).await;
+    let release = fixture.plan(json!({})).await;
+    let id = text(&release["id"]);
+    let carts = fixture.item_with_pull("Saved carts", id, 10).await;
+    let tax = fixture.item_with_pull("Tax", id, 11).await;
+    // Saved carts merged into next; Tax into main by mistake.
+    github.commit_on("next", "Save carts (#10)");
+    github.propose(10, &sha(990));
+    github.with(|repository| {
+        let pull = repository.proposed.get_mut(&10).unwrap();
+        pull["base"]["ref"] = json!("next");
+    });
+    github.close(10, Some(&sha(990)));
+    let tax_commit = github.commit("Tax (#11)");
+    github.propose(11, &tax_commit);
+    github.close(11, Some(&tax_commit));
+    fixture.state.releases.forget("acme/app");
+
+    let cut = fixture.cut(id, StatusCode::CREATED).await;
+    assert_eq!(cut["status"], "in_progress");
+    let found = &fixture.release(id).await["plan"]["reconciliation"];
+    assert_eq!(titles(&found["included"]), ["Saved carts"]);
+    assert_eq!(found["included"][0]["item"]["key"], carts.as_str());
+    assert_eq!(titles(&found["missing"]), ["Tax"]);
+    assert_eq!(
+        found["wrong_branch"],
+        json!([{
+            "key": tax,
+            "pull_request": {"number": 11, "url": "https://github.com/acme/app/pull/11"},
+            "merged_into": "main",
+            "expected": "next",
+        }])
+    );
 }

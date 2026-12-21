@@ -121,8 +121,13 @@ pub struct ReleaseTrackReplace {
     pub name:           String,
     pub tag_prefix:     String,
     pub version_scheme: ReleaseVersionScheme,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch:         Option<String>,
+    /// An integration branch, or null for the project's default branch.
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub branch:         Option<Option<String>>,
     pub workflow:       String,
     #[serde(
         default,
@@ -232,7 +237,7 @@ impl ReleaseTrack {
                 name:           draft.name,
                 tag_prefix:     draft.tag_prefix.unwrap_or_else(|| "v".to_string()),
                 version_scheme: draft.version_scheme,
-                branch:         draft.branch,
+                branch:         Some(draft.branch),
                 workflow:       draft
                     .workflow
                     .unwrap_or_else(|| DEFAULT_RELEASE_WORKFLOW.to_string()),
@@ -270,10 +275,12 @@ impl ReleaseTrack {
             }
             .into());
         }
-        let branch = replace
-            .branch
-            .map(|branch| branch.trim().to_string())
-            .filter(|branch| !branch.is_empty());
+        let branch = match replace.branch {
+            None => self.branch.clone(),
+            Some(branch) => branch
+                .map(|branch| branch.trim().to_string())
+                .filter(|branch| !branch.is_empty()),
+        };
         if let Some(branch) = &branch {
             if !is_valid_git_branch_name(branch) {
                 return Err(ReleaseValidationError::InvalidBranch {
@@ -799,7 +806,7 @@ mod tests {
                 ..replace()
             },
             ReleaseTrackReplace {
-                branch: Some("a..b".to_string()),
+                branch: Some(Some("a..b".to_string())),
                 ..replace()
             },
             ReleaseTrackReplace {

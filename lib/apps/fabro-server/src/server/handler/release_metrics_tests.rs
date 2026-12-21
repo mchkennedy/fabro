@@ -386,6 +386,7 @@ async fn metrics_of_a_long_history_are_read_over_indexes() {
                     base_tag:      None,
                     head_sha:      "0".repeat(40),
                     promoted_from: None,
+                    branch:        None,
                 },
                 Utc::now(),
             )

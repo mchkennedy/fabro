@@ -6,9 +6,9 @@ use fabro_types::{InterviewQuestionRecord, Principal, RunId, RunStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PullRequestState, ReleaseChangeList, ReleaseDeployments, ReleaseId, ReleasePlan,
-    ReleaseReference, ReleaseRevision, ReleaseRollback, ReleaseStatus, ReleaseStoreError,
-    ReleaseTrackId, ReleaseValidationError,
+    BranchDivergence, LandingPullRequest, PullRequestState, ReleaseChangeList, ReleaseDeployments,
+    ReleaseId, ReleaseLanding, ReleasePlan, ReleaseReference, ReleaseRevision, ReleaseRollback,
+    ReleaseStatus, ReleaseStoreError, ReleaseTrackId, ReleaseValidationError,
 };
 
 const MAX_NAME_CHARS: usize = 200;
@@ -30,6 +30,11 @@ pub struct ReleaseRecord {
     pub refusal:      Option<CutRefusal>,
     /// When the server did what follows from its publication.
     pub settled_at:   Option<DateTime<Utc>>,
+    /// The pull request that lands a release cut from an integration branch
+    /// on the default branch, once it is opened.
+    pub landing:      Option<LandingPullRequest>,
+    /// When it landed and the integration branch was level again, and how.
+    pub landed:       Option<Landed>,
     pub created_by:   Principal,
     pub created_at:   DateTime<Utc>,
     pub updated_at:   DateTime<Utc>,
@@ -45,6 +50,19 @@ pub struct ReleaseCut {
     /// The tag of the release of another track it was cut from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub promoted_from: Option<String>,
+    /// The integration branch it was cut from; `None` for the default
+    /// branch. A track's branch can change later, and its releases still
+    /// land from where they were cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch:        Option<String>,
+}
+
+/// A release that reached the default branch, with its integration branch
+/// level again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Landed {
+    pub at:     DateTime<Utc>,
+    pub method: crate::LevelMethod,
 }
 
 /// A cut the server tried on a release's date and was refused.
@@ -162,6 +180,13 @@ pub struct Release {
     pub candidate:      Option<ReleaseReference>,
     /// Where it is or was deployed: the last deployment to each target.
     pub deployments:    ReleaseDeployments,
+    /// How it reaches the default branch, when it was cut from an integration
+    /// branch and is published.
+    pub landing:        Option<ReleaseLanding>,
+    /// How far its track's integration branch and the default branch have
+    /// moved apart. Only on one release read alone, of a track with an
+    /// integration branch.
+    pub divergence:     Option<BranchDivergence>,
     /// The runs that rolled it back, newest first.
     pub rollbacks:      Vec<ReleaseRollback>,
     pub change_count:   Option<u32>,

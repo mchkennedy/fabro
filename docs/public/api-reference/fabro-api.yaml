@@ -7067,8 +7067,12 @@ paths:
         out of the untracked tags. `is_default: true` makes it the default track
         in place of the one that is.
 
-        A `branch` other than the project's default branch is refused with
-        `integration_branch_unavailable`.
+        A `branch` other than the project's default branch makes the track
+        cut from that integration branch, which Fabro creates from the default
+        branch when GitHub does not have it. It needs the
+        `releases.integration_branches` flag (`integration_branches_off`
+        without it); a name that is no valid branch, or one under `fabro/`, is
+        refused with `invalid_branch`.
       parameters:
         - $ref: "#/components/parameters/ProjectId"
       requestBody:
@@ -7171,10 +7175,14 @@ paths:
         `If-Match` matches its revision. The track's suffix cannot change.
         `cadence`, `cut`, `promotes_from` and `is_default` stay as they are
         when they are left out. The default track changes by making another
-        one the default. A
-        `branch` other than the project's default branch is refused with
-        `integration_branch_unavailable`: releases are cut from the default
-        branch for now.
+        one the default. `branch` stays as it is when it is left out, and
+        `null` goes back to the default branch. Naming an integration branch
+        the track does not have needs the `releases.integration_branches`
+        flag (`integration_branches_off`); Fabro creates the branch from the
+        default branch when GitHub does not have it. Changing or removing the
+        branch is refused with `release_track_in_use` while a release of the
+        track is being cut, and with `integration_branch_not_level` while the
+        branch has commits the default branch does not.
       parameters:
         - $ref: "#/components/parameters/ProjectId"
         - $ref: "#/components/parameters/ReleaseTrackId"
@@ -9821,6 +9829,7 @@ components:
         - user
         - provider
         - demoMode
+        - flags
       properties:
         user:
           $ref: "#/components/schemas/AuthSessionUser"
@@ -9829,6 +9838,17 @@ components:
           example: dev-token
         demoMode:
           type: boolean
+        flags:
+          type: array
+          description: |
+            The feature flags the user holds, as the server answers them, so
+            that the app offers only what the user may do. Today every
+            signed-in user holds the release flags that use releases, and only
+            the user of a server signed in to with the dev token holds
+            `releases.integration_branches`.
+          items:
+            type: string
+          example: ["releases.plan", "releases.cut", "releases.approve", "releases.rollback", "releases.manage", "releases.integration_branches"]
 
     AuthSessionsResponse:
       type: object
@@ -10929,7 +10949,11 @@ components:
           $ref: "#/components/schemas/ReleaseVersionScheme"
         branch:
           type: ["string", "null"]
-          description: The branch releases are cut from; null for the project's default branch.
+          description: |
+            The integration branch releases are cut from, or null for the
+            project's default branch. Runs started for a release of the track
+            target this branch, and each published release lands on the
+            default branch through a pull request of its own.
           example: null
         workflow:
           type: string
@@ -10980,7 +11004,14 @@ components:
           $ref: "#/components/schemas/ReleaseVersionScheme"
         branch:
           type: ["string", "null"]
-          description: Null, or the project's default branch.
+          description: |
+            An integration branch, or null (or the project's default branch)
+            for the default branch. Unchanged when left out. Another branch
+            needs the `releases.integration_branches` flag, and is refused with
+            `integration_branches_off` without it; Fabro creates the branch
+            from the default branch if it does not exist. Changing or removing
+            it is refused with `integration_branch_not_level` while the branch
+            has commits the default branch does not.
         workflow:
           type: string
         cadence:
@@ -11025,7 +11056,10 @@ components:
           $ref: "#/components/schemas/ReleaseVersionScheme"
         branch:
           type: ["string", "null"]
-          description: Null, or the project's default branch.
+          description: |
+            An integration branch, or null for the project's default branch.
+            Another branch needs the `releases.integration_branches` flag, as
+            in a replace.
         workflow:
           type: string
           default: release
@@ -11093,7 +11127,7 @@ components:
         is, and what is on GitHub.
       type: object
       additionalProperties: false
-      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, pull_request, base_tag, head_sha, publication, promoted_from, promoted_to, can_promote_to, candidate, deployments, rollbacks, change_count, changes, schedule, plan, cancelled_at, created_by, created_at, updated_at]
+      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, pull_request, base_tag, head_sha, publication, promoted_from, promoted_to, can_promote_to, candidate, deployments, landing, divergence, rollbacks, change_count, changes, schedule, plan, cancelled_at, created_by, created_at, updated_at]
       properties:
         id:
           type: string
@@ -11188,6 +11222,22 @@ components:
         deployments:
           description: Where it is deployed or was, with the deployment that says so for each target.
           $ref: "#/components/schemas/ReleaseDeployments"
+        landing:
+          description: |
+            For a published release that was cut from an integration branch,
+            how it reaches the project's default branch. Null for every other
+            release.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseLanding"
+            - type: "null"
+        divergence:
+          description: |
+            How far the integration branch of the release's track and the
+            default branch have moved apart. Set only when one release is
+            retrieved, and only for a track with an integration branch.
+          oneOf:
+            - $ref: "#/components/schemas/BranchDivergence"
+            - type: "null"
         rollbacks:
           type: array
           description: The runs that rolled this release back, or tried to, newest first.
@@ -11230,6 +11280,135 @@ components:
         updated_at:
           type: ["string", "null"]
           format: date-time
+
+    ReleaseLanding:
+      description: |
+        How a release cut from an integration branch reaches the default
+        branch. After the release is published, Fabro opens a pull request
+        from the released commit (not the branch's head, which may already
+        have later work) to the default branch. It is to be merged with a
+        merge commit. Afterwards Fabro brings the integration branch level:
+        it fast-forwards it to the default branch when the merge kept the
+        released commit and nothing merged into the integration branch since,
+        and merges the default branch into it otherwise.
+      type: object
+      additionalProperties: false
+      required: [branch, into, state, pull_request, level, problem]
+      properties:
+        branch:
+          type: string
+          description: The integration branch the release was cut from.
+          example: next
+        into:
+          type: string
+          description: The project's default branch.
+          example: main
+        state:
+          $ref: "#/components/schemas/ReleaseLandingState"
+        pull_request:
+          description: The landing pull request, once it is opened.
+          oneOf:
+            - $ref: "#/components/schemas/ReleasePullRequest"
+            - type: "null"
+        level:
+          description: How the integration branch is brought level, once the landing has merged.
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseLevel"
+            - type: "null"
+        problem:
+          type: ["string", "null"]
+          description: What keeps the release from landing, and what to do about it. Null while all is well.
+
+    ReleaseLandingState:
+      description: |
+        - `not_opened`: published, and the landing pull request is not open
+          yet; Fabro opens it in its next round.
+        - `open`: the landing pull request waits for its merge. The release
+          has not landed on the default branch.
+        - `closed`: it was closed without merging. Reopen it to go on.
+        - `merged`: the release is on the default branch, and the integration
+          branch is not level with it yet.
+        - `landed`: on the default branch, with the integration branch level.
+      type: string
+      enum: [not_opened, open, closed, merged, landed]
+
+    ReleaseLevel:
+      description: How the integration branch is brought level after a landing.
+      type: object
+      additionalProperties: false
+      required: [method, problem]
+      properties:
+        method:
+          $ref: "#/components/schemas/LevelMethod"
+        problem:
+          type: ["string", "null"]
+          description: |
+            Why Fabro could not do it, such as a conflict or a protected
+            branch, and what to do by hand. Null while all is well.
+
+    LevelMethod:
+      description: |
+        - `fast_forward`: the integration branch is moved to the default
+          branch's head. The landing kept the released commit (a merge commit)
+          and nothing merged into the integration branch since.
+        - `merge_back`: the default branch is merged into the integration
+          branch. The landing was squashed or rebased, or work merged into the
+          integration branch after the cut.
+        - `none`: nothing was needed: the integration branch already had the
+          landing, or it no longer exists.
+      type: string
+      enum: [fast_forward, merge_back, none]
+
+    BranchDivergence:
+      description: How far an integration branch and the default branch have moved apart.
+      type: object
+      additionalProperties: false
+      required: [branch, default_branch, exists, ahead_by, behind_by]
+      properties:
+        branch:
+          type: string
+          example: next
+        default_branch:
+          type: string
+          example: main
+        exists:
+          type: boolean
+          description: |
+            Whether the integration branch exists on GitHub. Fabro does not
+            create it again by itself; saving the track does.
+        ahead_by:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: Commits on the integration branch that the default branch does not have.
+        behind_by:
+          type: integer
+          format: uint32
+          minimum: 0
+          description: |
+            Commits on the default branch that the integration branch does not
+            have: changes merged there directly. They make the next landing
+            conflict unless the integration branch is brought level.
+
+    WrongBranchItem:
+      description: |
+        A planned item whose pull request merged into another branch than the
+        one its release was cut from, so the release does not have it.
+      type: object
+      additionalProperties: false
+      required: [key, pull_request, merged_into, expected]
+      properties:
+        key:
+          type: string
+          example: checkout-speed
+        pull_request:
+          $ref: "#/components/schemas/ReleaseChangePullRequest"
+        merged_into:
+          type: string
+          example: main
+        expected:
+          type: string
+          example: next
 
     ReleaseMetrics:
       description: A track's release metrics over a period, or one release's figures.
@@ -11777,7 +11956,7 @@ components:
         an item when it came in with a pull request of one of the item's runs.
       type: object
       additionalProperties: false
-      required: [included, missing, unplanned]
+      required: [included, missing, unplanned, wrong_branch]
       properties:
         included:
           type: array
@@ -11796,6 +11975,14 @@ components:
           description: The commits of `changes` that belong to no planned item, newest first.
           items:
             type: string
+        wrong_branch:
+          type: array
+          description: |
+            Missing items whose pull request merged into another branch than
+            the one the release was cut from. They are in `missing` too. Only
+            looked for in a project with a track on an integration branch.
+          items:
+            $ref: "#/components/schemas/WrongBranchItem"
 
     ReconciledItem:
       type: object
@@ -12275,7 +12462,7 @@ components:
       description: What is on a track's branch and in none of its releases.
       type: object
       additionalProperties: false
-      required: [track, branch, base_tag, base_commit, head_commit, suggested_version, candidate, changes]
+      required: [track, branch, base_tag, base_commit, head_commit, suggested_version, candidate, changes, divergence]
       properties:
         track:
           $ref: "#/components/schemas/ReleaseTrack"
@@ -12306,6 +12493,13 @@ components:
             - type: "null"
         changes:
           $ref: "#/components/schemas/ReleaseChangeList"
+        divergence:
+          description: |
+            How far the track's integration branch and the default branch have
+            moved apart. Null on a track cut from the default branch.
+          oneOf:
+            - $ref: "#/components/schemas/BranchDivergence"
+            - type: "null"
 
     CreateReleaseRequest:
       description: Request body for planning a release.
