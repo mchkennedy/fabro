@@ -1,0 +1,177 @@
+//! The release: its record, and the view of it that is served.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use fabro_project::ProjectId;
+use fabro_types::{InterviewQuestionRecord, Principal, RunId, RunStatus};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ReleaseChangeList, ReleaseId, ReleaseRevision, ReleaseStatus, ReleaseStoreError,
+    ReleaseTrackId, ReleaseValidationError,
+};
+
+const MAX_NAME_CHARS: usize = 200;
+
+/// What people decided about a release, and the run that cuts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseRecord {
+    pub id:           ReleaseId,
+    pub revision:     ReleaseRevision,
+    pub project_id:   ProjectId,
+    pub track_id:     ReleaseTrackId,
+    pub name:         Option<String>,
+    pub version:      String,
+    pub target_date:  Option<NaiveDate>,
+    /// Set when the release was cut.
+    pub cut:          Option<ReleaseCut>,
+    pub cancelled_at: Option<DateTime<Utc>>,
+    pub created_by:   Principal,
+    pub created_at:   DateTime<Utc>,
+    pub updated_at:   DateTime<Utc>,
+}
+
+/// What a cut pinned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReleaseCut {
+    pub run_id:   RunId,
+    pub tag_name: String,
+    pub base_tag: Option<String>,
+    pub head_sha: String,
+}
+
+/// The fields hashed into the revision: what a person can change, and the
+/// cut, so that an edit made from what the release was before it is refused.
+#[derive(Serialize)]
+struct RevisionContent<'a> {
+    id:           &'a ReleaseId,
+    name:         Option<&'a str>,
+    version:      &'a str,
+    target_date:  Option<NaiveDate>,
+    cut:          Option<&'a ReleaseCut>,
+    cancelled_at: Option<DateTime<Utc>>,
+}
+
+impl ReleaseRecord {
+    pub(crate) fn content_revision(&self) -> Result<ReleaseRevision, ReleaseStoreError> {
+        let bytes = serde_json::to_vec(&RevisionContent {
+            id:           &self.id,
+            name:         self.name.as_deref(),
+            version:      &self.version,
+            target_date:  self.target_date,
+            cut:          self.cut.as_ref(),
+            cancelled_at: self.cancelled_at,
+        })
+        .map_err(|source| ReleaseStoreError::Serialize { source })?;
+        Ok(ReleaseRevision::from_bytes(&bytes))
+    }
+}
+
+/// A release's own name, or `None` when it is blank.
+pub(crate) fn normalize_name(
+    name: Option<String>,
+) -> Result<Option<String>, ReleaseValidationError> {
+    let name = name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    if name
+        .as_ref()
+        .is_some_and(|name| name.chars().count() > MAX_NAME_CHARS)
+    {
+        return Err(ReleaseValidationError::InvalidReleaseName {
+            max: MAX_NAME_CHARS,
+        });
+    }
+    Ok(name)
+}
+
+/// The body of a release create.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseDraft {
+    /// Defaults to the default track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track:       Option<String>,
+    /// Defaults to the next version in the track's scheme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version:     Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name:        Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_date: Option<NaiveDate>,
+}
+
+/// The body of a release replace. The track cannot change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseReplace {
+    pub version:     String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name:        Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_date: Option<NaiveDate>,
+    pub cancelled:   bool,
+}
+
+/// A release as it is served: the record, where its run is, and what is on
+/// GitHub. One made outside Fabro has no record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    /// The record's id, or the tag of a release without a record.
+    pub id:           String,
+    pub recorded:     bool,
+    pub revision:     Option<ReleaseRevision>,
+    pub project_id:   ProjectId,
+    pub track_id:     ReleaseTrackId,
+    pub name:         Option<String>,
+    pub version:      String,
+    pub tag:          String,
+    pub prerelease:   bool,
+    pub target_date:  Option<NaiveDate>,
+    pub status:       ReleaseStatus,
+    pub run:          Option<ReleaseRun>,
+    pub base_tag:     Option<String>,
+    pub head_sha:     Option<String>,
+    pub publication:  Option<ReleasePublication>,
+    pub change_count: Option<u32>,
+    pub changes:      Option<ReleaseChangeList>,
+    pub cancelled_at: Option<DateTime<Utc>>,
+    pub created_by:   Option<Principal>,
+    pub created_at:   Option<DateTime<Utc>>,
+    pub updated_at:   Option<DateTime<Utc>>,
+}
+
+/// The run that cuts a release.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseRun {
+    pub id:           RunId,
+    pub title:        String,
+    pub status:       RunStatus,
+    /// The stage the run is at, while it is active.
+    pub stage:        Option<ReleaseRunStage>,
+    /// The question the run waits on.
+    pub question:     Option<InterviewQuestionRecord>,
+    /// Why the run ended without publishing.
+    pub failure:      Option<String>,
+    pub created_at:   DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseRunStage {
+    pub id:    String,
+    pub label: String,
+}
+
+/// A release as it is on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleasePublication {
+    pub commit:       String,
+    /// The GitHub Release's page; `None` when there is only a tag.
+    pub url:          Option<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub notes:        Option<String>,
+}

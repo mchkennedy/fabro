@@ -766,7 +766,7 @@ async fn runs_schema_creates_indexes_and_rejects_invalid_rows() -> anyhow::Resul
     )
     .fetch_one(database.pool())
     .await?;
-    assert_eq!(index_count, 6);
+    assert_eq!(index_count, 7);
 
     insert_minimal_run(database.pool(), "submitted", 0, r#"{"id":"run"}"#).await?;
     for (status, diff_additions, summary_json) in [
@@ -845,6 +845,7 @@ async fn runs_schema_has_its_final_shape_without_the_legacy_event_log() -> anyho
             "runs_by_created_at",
             "runs_by_lower_repository_name",
             "runs_by_parent",
+            "runs_by_pull_request",
             "runs_by_status",
             "runs_by_updated_at",
         ]

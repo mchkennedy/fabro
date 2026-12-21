@@ -2034,6 +2034,7 @@ dependencies = [
  "fabro-config",
  "fabro-environment",
  "fabro-project",
+ "fabro-release",
  "fabro-scaffold",
  "fabro-types",
  "jsonschema",
@@ -2661,6 +2662,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabro-release"
+version = "0.449.0-nightly.0"
+dependencies = [
+ "chrono",
+ "fabro-db",
+ "fabro-project",
+ "fabro-types",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "strum 0.28.0",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "ulid",
+]
+
+[[package]]
 name = "fabro-scaffold"
 version = "0.449.0-nightly.0"
 dependencies = [
@@ -2716,6 +2737,7 @@ dependencies = [
  "fabro-proc",
  "fabro-project",
  "fabro-redact",
+ "fabro-release",
  "fabro-scaffold",
  "fabro-slack",
  "fabro-spa",

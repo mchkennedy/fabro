@@ -1,0 +1,147 @@
+//! A release's status, derived from facts on each request.
+
+use fabro_types::RunStatus;
+use serde::{Deserialize, Serialize};
+
+/// Where a release is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum ReleaseStatus {
+    /// Not cut yet.
+    Planned,
+    /// The release run is active.
+    InProgress,
+    /// The release run waits for a person's answer.
+    WaitingForApproval,
+    /// The release run ended and there is no tag.
+    Failed,
+    /// The tag is on GitHub.
+    Published,
+    Cancelled,
+}
+
+/// The facts a status is derived from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseFacts {
+    /// `cancelled_at_ms` is set.
+    pub cancelled:  bool,
+    /// The release's tag exists on GitHub.
+    pub tag_exists: bool,
+    /// The status of the release run. `None` when the release was not cut,
+    /// or its run was deleted.
+    pub run:        Option<RunStatus>,
+}
+
+/// The status `facts` add up to. The tag comes first: a published release is
+/// published whatever its record or its run says. A run that ended well
+/// without a tag did not publish either, so it is a failure.
+#[must_use]
+pub fn derive_status(facts: ReleaseFacts) -> ReleaseStatus {
+    if facts.tag_exists {
+        return ReleaseStatus::Published;
+    }
+    if facts.cancelled {
+        return ReleaseStatus::Cancelled;
+    }
+    match facts.run {
+        None => ReleaseStatus::Planned,
+        Some(RunStatus::Blocked { .. }) => ReleaseStatus::WaitingForApproval,
+        Some(run) if run.is_active() => ReleaseStatus::InProgress,
+        Some(_) => ReleaseStatus::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fabro_types::{BlockedReason, FailureReason, PendingReason, RunStatus, SuccessReason};
+
+    use super::{ReleaseFacts, ReleaseStatus, derive_status};
+
+    fn status(cancelled: bool, tag_exists: bool, run: Option<RunStatus>) -> ReleaseStatus {
+        derive_status(ReleaseFacts {
+            cancelled,
+            tag_exists,
+            run,
+        })
+    }
+
+    const BLOCKED: RunStatus = RunStatus::Blocked {
+        blocked_reason: BlockedReason::HumanInputRequired,
+    };
+    const FAILED: RunStatus = RunStatus::Failed {
+        reason: FailureReason::WorkflowError,
+    };
+
+    #[test]
+    fn no_run_is_planned() {
+        assert_eq!(status(false, false, None), ReleaseStatus::Planned);
+    }
+
+    #[test]
+    fn an_active_run_is_in_progress() {
+        for run in [
+            RunStatus::Submitted,
+            RunStatus::Pending {
+                reason: PendingReason::ApprovalRequired,
+            },
+            RunStatus::Runnable,
+            RunStatus::Starting,
+            RunStatus::Running,
+            RunStatus::Paused { prior_block: None },
+        ] {
+            assert_eq!(
+                status(false, false, Some(run)),
+                ReleaseStatus::InProgress,
+                "{run:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blocked_run_waits_for_approval() {
+        assert_eq!(
+            status(false, false, Some(BLOCKED)),
+            ReleaseStatus::WaitingForApproval
+        );
+    }
+
+    #[test]
+    fn a_run_that_ended_without_a_tag_failed() {
+        for run in [
+            FAILED,
+            RunStatus::Failed {
+                reason: FailureReason::Cancelled,
+            },
+            RunStatus::Dead,
+            RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            },
+        ] {
+            assert_eq!(
+                status(false, false, Some(run)),
+                ReleaseStatus::Failed,
+                "{run:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tag_is_published_whatever_else_is_true() {
+        for run in [None, Some(BLOCKED), Some(FAILED), Some(RunStatus::Running)] {
+            for cancelled in [false, true] {
+                assert_eq!(
+                    status(cancelled, true, run),
+                    ReleaseStatus::Published,
+                    "{run:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_release_without_a_tag_is_cancelled() {
+        assert_eq!(status(true, false, None), ReleaseStatus::Cancelled);
+        assert_eq!(status(true, false, Some(FAILED)), ReleaseStatus::Cancelled);
+    }
+}
