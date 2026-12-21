@@ -249,6 +249,53 @@ impl EnvironmentStore {
         Ok(())
     }
 
+    /// Insert or replace an environment definition managed by `settings.toml`
+    /// reconciliation.
+    pub async fn upsert_reconciled(
+        &self,
+        draft: EnvironmentDraft,
+    ) -> Result<Environment, EnvironmentStoreError> {
+        let EnvironmentDraft { id, settings } = draft;
+        if id.as_str() == RESERVED_LOCAL_ID {
+            return Err(EnvironmentStoreError::Reserved { id });
+        }
+        let environment = Environment::from_settings(id, &settings)?;
+
+        let _mutation = self.mutations.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        execute_environment_insert_sql(&mut transaction, &environment, UPSERT_ENVIRONMENT_SQL)
+            .await?;
+        transaction.commit().await?;
+        self.write_state().insert(environment.clone());
+        Ok(environment)
+    }
+
+    /// Delete `id` only when its revision still matches `expected`. Returns
+    /// `true` if the row was deleted.
+    pub async fn delete_if_revision(
+        &self,
+        id: &EnvironmentId,
+        expected: &EnvironmentRevision,
+    ) -> Result<bool, EnvironmentStoreError> {
+        if id.as_str() == RESERVED_LOCAL_ID {
+            return Err(EnvironmentStoreError::Reserved { id: id.clone() });
+        }
+
+        let _mutation = self.mutations.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let result = sqlx::query("DELETE FROM environments WHERE id = ? AND revision = ?")
+            .bind(id.as_str())
+            .bind(expected.as_str())
+            .execute(&mut *transaction)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        transaction.commit().await?;
+        self.write_state().remove(id);
+        Ok(true)
+    }
+
     pub fn catalog_layer(&self) -> Arc<MergeMap<EnvironmentLayer>> {
         Arc::clone(&self.read_state().catalog)
     }
@@ -543,6 +590,44 @@ UPDATE environments SET
     labels_json = ?,
     env_json = ?
 WHERE id = ? AND revision = ?
+";
+
+const UPSERT_ENVIRONMENT_SQL: &str = r"
+INSERT INTO environments (
+    id,
+    revision,
+    provider,
+    cwd,
+    image_docker,
+    image_dockerfile_inline,
+    resources_cpu,
+    resources_memory,
+    resources_disk,
+    network_mode,
+    network_allow_json,
+    lifecycle_preserve,
+    lifecycle_stop_on_terminal,
+    lifecycle_auto_stop,
+    labels_json,
+    env_json
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    revision = excluded.revision,
+    provider = excluded.provider,
+    cwd = excluded.cwd,
+    image_docker = excluded.image_docker,
+    image_dockerfile_inline = excluded.image_dockerfile_inline,
+    resources_cpu = excluded.resources_cpu,
+    resources_memory = excluded.resources_memory,
+    resources_disk = excluded.resources_disk,
+    network_mode = excluded.network_mode,
+    network_allow_json = excluded.network_allow_json,
+    lifecycle_preserve = excluded.lifecycle_preserve,
+    lifecycle_stop_on_terminal = excluded.lifecycle_stop_on_terminal,
+    lifecycle_auto_stop = excluded.lifecycle_auto_stop,
+    labels_json = excluded.labels_json,
+    env_json = excluded.env_json
 ";
 
 struct EnvironmentSqlRow {

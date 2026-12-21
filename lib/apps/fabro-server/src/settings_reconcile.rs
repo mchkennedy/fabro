@@ -1,0 +1,1176 @@
+//! Reconciles configuration items declared in `settings.toml` into the
+//! server's SQLite-backed configuration stores (`acp_agents`,
+//! `run_agent_default`, `mcp_servers`, `environments`, `integration_settings`).
+//!
+//! Each reconciled scope records the SHA-256 fingerprint of the `settings.toml`
+//! input and (for catalog rows) the store revision that reconciliation wrote in
+//! `settings_file_reconciliation`:
+//! - When `settings.toml` has not changed since the last pass, user edits made
+//!   in the web UI are preserved across reloads and restarts.
+//! - When an administrator modifies `settings.toml`, the changed fingerprint
+//!   triggers an update (or clears stale web overrides for `run_agent_default`
+//!   and Slack) so the web UI and runtime always reflect the config file.
+//! - When an administrator removes or renames an item in `settings.toml`, the
+//!   obsolete row is deleted only if its revision still matches what
+//!   reconciliation wrote (unmodified in the web UI).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::str::FromStr as _;
+
+use chrono::Utc;
+use fabro_acp::AcpCommand;
+use fabro_acp_agent_store::AcpAgentStore;
+use fabro_config::{EnvironmentLayer, McpEntryLayer, MergeMap, RunLayer};
+use fabro_db::DbPool;
+use fabro_environment::{
+    DEFAULT_ENVIRONMENT_ID, EnvironmentDraft, EnvironmentId, EnvironmentRevision, EnvironmentStore,
+};
+use fabro_mcp_store::McpServerStore;
+use fabro_types::settings::run::{
+    AcpAgentSettings, AcpStdioConfig, DockerfileSource, EnvironmentSettings, McpHttpProtocol,
+    McpTransport,
+};
+use fabro_types::{
+    AcpAgentDraft, AcpAgentId, AcpAgentRevision, AgentBackend, McpServerDraft, McpServerId,
+    McpServerRevision, ServerSettings,
+};
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+use sqlx::Row as _;
+use sqlx::sqlite::SqliteRow;
+use tracing::{info, warn};
+
+use crate::integration_settings::{IntegrationSettingsStore, SlackRuntimeSettings};
+
+const SCOPE_ACP_AGENT: &str = "acp_agent";
+const SCOPE_RUN_AGENT_DEFAULT: &str = "run_agent_default";
+const SCOPE_SLACK_INTEGRATION: &str = "integration:slack";
+const SCOPE_MCP_PREFIX: &str = "mcp_server:";
+const SCOPE_ENV_PREFIX: &str = "environment:";
+const MANAGED_DESCRIPTION: &str = "Configured in settings.toml";
+const RESERVED_LOCAL_ENVIRONMENT: &str = "local";
+
+/// Catalog ids that the current `settings.toml` inline definitions were
+/// reconciled to. Held in memory on `AppState` so run defaults and the
+/// `/settings/run-agent` view can point at the live catalog records.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ReconciledSettingsRefs {
+    pub(crate) acp_agent_id:   Option<AcpAgentId>,
+    pub(crate) mcp_server_ids: HashMap<String, McpServerId>,
+}
+
+/// Result of one reconciliation pass over `settings.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ReconciliationOutcome {
+    pub(crate) refs:          ReconciledSettingsRefs,
+    pub(crate) slack_changed: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ReconciliationRow {
+    scope:            String,
+    target_id:        Option<String>,
+    fingerprint:      String,
+    managed_revision: Option<String>,
+}
+
+pub(crate) struct ReconciliationStores<'a> {
+    pub(crate) pool:                 &'a DbPool,
+    pub(crate) acp_agents:           &'a AcpAgentStore,
+    pub(crate) mcp_servers:          &'a McpServerStore,
+    pub(crate) environments:         &'a EnvironmentStore,
+    pub(crate) integration_settings: &'a IntegrationSettingsStore,
+}
+
+/// Reconcile `settings.toml`-derived layers into SQLite-backed stores.
+pub(crate) async fn reconcile_settings_file(
+    stores: &ReconciliationStores<'_>,
+    server_settings: &ServerSettings,
+    run_layer: &RunLayer,
+    environments_layer: &MergeMap<EnvironmentLayer>,
+) -> anyhow::Result<ReconciliationOutcome> {
+    let now_ms = Utc::now().timestamp_millis();
+
+    // Order matters: clear any stale web `run_agent_default` before reconciling
+    // `acp_agents` so an obsolete inline agent is not blocked by FK/default lock.
+    reconcile_run_agent_default(stores.pool, stores.acp_agents, run_layer, now_ms).await?;
+    let acp_agent_id =
+        reconcile_acp_agent(stores.pool, stores.acp_agents, run_layer, now_ms).await?;
+    let mcp_server_ids =
+        reconcile_mcp_servers(stores.pool, stores.mcp_servers, run_layer, now_ms).await?;
+    reconcile_environments(stores.pool, stores.environments, environments_layer, now_ms).await?;
+    let slack_changed = reconcile_slack_integration(
+        stores.pool,
+        stores.integration_settings,
+        server_settings,
+        now_ms,
+    )
+    .await?;
+
+    Ok(ReconciliationOutcome {
+        refs: ReconciledSettingsRefs {
+            acp_agent_id,
+            mcp_server_ids,
+        },
+        slack_changed,
+    })
+}
+
+/// Derive a valid `AcpAgentId` slug from an ACP program path or executable
+/// name.
+pub(crate) fn derive_acp_agent_id(program: &str) -> AcpAgentId {
+    let base = program_basename(program);
+    let mut slug = String::with_capacity(base.len());
+    let mut last_dash = false;
+    for ch in base.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            slug.push(lower);
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.len() > 63 {
+        slug.truncate(63);
+        while slug.ends_with('-') {
+            slug.pop();
+        }
+    }
+    if slug.is_empty() {
+        slug = "settings-acp".to_string();
+    }
+    AcpAgentId::new(slug).expect("derived ACP agent id is always valid")
+}
+
+fn program_basename(program: &str) -> &str {
+    Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(program)
+}
+
+#[derive(Serialize)]
+struct RunAgentDefaultFingerprint<'a> {
+    backend: Option<AgentBackend>,
+    id:      Option<&'a str>,
+    command: Option<&'a str>,
+    config:  Option<&'a AcpStdioConfig>,
+}
+
+async fn reconcile_run_agent_default(
+    pool: &DbPool,
+    acp_agents: &AcpAgentStore,
+    run_layer: &RunLayer,
+    now_ms: i64,
+) -> anyhow::Result<()> {
+    let agent = run_layer.agent.as_ref();
+    let acp = agent.and_then(|agent| agent.acp.as_ref());
+    let fingerprint = sha256_json(&RunAgentDefaultFingerprint {
+        backend: agent.and_then(|agent| agent.backend),
+        id:      acp.and_then(|acp| acp.id.as_deref()),
+        command: acp.and_then(|acp| acp.command.as_deref()),
+        config:  acp.and_then(|acp| acp.config.as_deref()),
+    })?;
+
+    let prev = load_row(pool, SCOPE_RUN_AGENT_DEFAULT).await?;
+    match prev {
+        None => {
+            // First boot after upgrade: record the baseline fingerprint without
+            // clobbering any pre-existing web-saved default.
+            upsert_row(
+                pool,
+                SCOPE_RUN_AGENT_DEFAULT,
+                None,
+                &fingerprint,
+                None,
+                now_ms,
+            )
+            .await?;
+        }
+        Some(row) if row.fingerprint == fingerprint => {}
+        Some(_) => {
+            if acp_agents.default_run_agent().is_some() {
+                acp_agents.clear_default_run_agent().await?;
+                info!(
+                    "Cleared stored default run agent because [run.agent] changed in settings.toml"
+                );
+            }
+            upsert_row(
+                pool,
+                SCOPE_RUN_AGENT_DEFAULT,
+                None,
+                &fingerprint,
+                None,
+                now_ms,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn reconcile_acp_agent(
+    pool: &DbPool,
+    acp_agents: &AcpAgentStore,
+    run_layer: &RunLayer,
+    now_ms: i64,
+) -> anyhow::Result<Option<AcpAgentId>> {
+    let acp = run_layer
+        .agent
+        .as_ref()
+        .and_then(|agent| agent.acp.as_ref());
+
+    let desired = match acp {
+        Some(acp) if acp.id.is_none() && (acp.command.is_some() || acp.config.is_some()) => {
+            match draft_from_acp_settings(acp) {
+                Ok(draft) => {
+                    let fingerprint = sha256_json(&draft)?;
+                    Some((draft, fingerprint))
+                }
+                Err(err) => {
+                    warn!(error = %err, "Skipping reconciliation of invalid [run.agent.acp] in settings.toml");
+                    return Ok(None);
+                }
+            }
+        }
+        _ => None,
+    };
+
+    let prev = load_row(pool, SCOPE_ACP_AGENT).await?;
+
+    if let Some((draft, fingerprint)) = desired {
+        let desired_id = draft.id.clone();
+        if let Some(row) = &prev {
+            if row.fingerprint == fingerprint {
+                return Ok(Some(desired_id));
+            }
+            // File changed: if the agent id changed, clean up the previous
+            // unmodified file-managed row.
+            if let Some(old_id_str) = row.target_id.as_deref() {
+                if old_id_str != desired_id.as_str() {
+                    cleanup_stale_acp_agent(
+                        acp_agents,
+                        old_id_str,
+                        row.managed_revision.as_deref(),
+                    )
+                    .await;
+                }
+            }
+        }
+
+        let definition = acp_agents.upsert_reconciled(draft).await?;
+        upsert_row(
+            pool,
+            SCOPE_ACP_AGENT,
+            Some(definition.id.as_str()),
+            &fingerprint,
+            Some(definition.revision.as_str()),
+            now_ms,
+        )
+        .await?;
+        info!(
+            acp_agent = %definition.id,
+            "Reconciled [run.agent.acp] from settings.toml into SQLite catalog"
+        );
+        Ok(Some(definition.id))
+    } else {
+        if let Some(row) = prev {
+            if let Some(old_id_str) = row.target_id.as_deref() {
+                cleanup_stale_acp_agent(acp_agents, old_id_str, row.managed_revision.as_deref())
+                    .await;
+            }
+            delete_row(pool, SCOPE_ACP_AGENT).await?;
+        }
+        Ok(None)
+    }
+}
+
+fn draft_from_acp_settings(acp: &AcpAgentSettings) -> anyhow::Result<AcpAgentDraft> {
+    let parsed = AcpCommand::from_settings(acp).map_err(anyhow::Error::new)?;
+    let id = derive_acp_agent_id(&parsed.program);
+    let display_name = program_basename(&parsed.program).to_string();
+    let mut command = Vec::with_capacity(1 + parsed.args.len());
+    command.push(parsed.program);
+    command.extend(parsed.args);
+    Ok(AcpAgentDraft {
+        id,
+        display_name,
+        description: Some(MANAGED_DESCRIPTION.to_string()),
+        command,
+        model: acp.model.clone(),
+        reasoning_effort: acp.reasoning_effort.clone(),
+        read_only_mode: acp.read_only_mode.clone(),
+        env: parsed.env,
+    })
+}
+
+async fn cleanup_stale_acp_agent(
+    acp_agents: &AcpAgentStore,
+    old_id_str: &str,
+    managed_revision: Option<&str>,
+) {
+    let (Ok(old_id), Some(Ok(rev))) = (
+        AcpAgentId::new(old_id_str),
+        managed_revision.map(AcpAgentRevision::from_str),
+    ) else {
+        return;
+    };
+    match acp_agents.delete_if_revision(&old_id, &rev).await {
+        Ok(true) => {
+            info!(
+                acp_agent = %old_id,
+                "Removed stale settings.toml-managed ACP agent from SQLite catalog"
+            );
+        }
+        Ok(false) => {}
+        Err(err) => {
+            warn!(
+                acp_agent = %old_id,
+                error = %err,
+                "Failed to remove stale settings.toml-managed ACP agent"
+            );
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalMcpFingerprint<'a> {
+    id:                   &'a str,
+    display_name:         &'a str,
+    description:          Option<&'a str>,
+    transport:            CanonicalMcpTransport<'a>,
+    startup_timeout_secs: u64,
+    tool_timeout_secs:    u64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum CanonicalMcpTransport<'a> {
+    Stdio {
+        command: &'a [String],
+        env:     BTreeMap<&'a str, &'a str>,
+    },
+    Http {
+        protocol: McpHttpProtocol,
+        url:      &'a str,
+        headers:  BTreeMap<&'a str, &'a str>,
+    },
+    Sandbox {
+        protocol: McpHttpProtocol,
+        command:  &'a [String],
+        port:     u16,
+        env:      BTreeMap<&'a str, &'a str>,
+    },
+}
+
+fn canonical_mcp_fingerprint(draft: &McpServerDraft) -> anyhow::Result<String> {
+    let transport = match &draft.transport {
+        McpTransport::Stdio { command, env } => CanonicalMcpTransport::Stdio {
+            command,
+            env: env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect(),
+        },
+        McpTransport::Http {
+            protocol,
+            url,
+            headers,
+        } => CanonicalMcpTransport::Http {
+            protocol: *protocol,
+            url,
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect(),
+        },
+        McpTransport::Sandbox {
+            protocol,
+            command,
+            port,
+            env,
+        } => CanonicalMcpTransport::Sandbox {
+            protocol: *protocol,
+            command,
+            port: *port,
+            env: env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect(),
+        },
+    };
+    sha256_json(&CanonicalMcpFingerprint {
+        id: draft.id.as_str(),
+        display_name: &draft.display_name,
+        description: draft.description.as_deref(),
+        transport,
+        startup_timeout_secs: draft.startup_timeout_secs,
+        tool_timeout_secs: draft.tool_timeout_secs,
+    })
+}
+
+async fn reconcile_mcp_servers(
+    pool: &DbPool,
+    mcp_servers: &McpServerStore,
+    run_layer: &RunLayer,
+    now_ms: i64,
+) -> anyhow::Result<HashMap<String, McpServerId>> {
+    let existing_rows = load_rows_with_prefix(pool, SCOPE_MCP_PREFIX).await?;
+    let existing_by_scope: HashMap<String, ReconciliationRow> = existing_rows
+        .into_iter()
+        .map(|row| (row.scope.clone(), row))
+        .collect();
+
+    let mut desired_scopes = HashSet::new();
+    let mut reconciled_ids = HashMap::new();
+
+    if let Some(mcps) = run_layer.agent.as_ref().map(|agent| &agent.mcps) {
+        for (name, entry) in mcps.iter() {
+            if matches!(entry, McpEntryLayer::Reference { .. }) {
+                continue;
+            }
+            let enabled = match entry {
+                McpEntryLayer::Http { enabled, .. }
+                | McpEntryLayer::Stdio { enabled, .. }
+                | McpEntryLayer::Sandbox { enabled, .. } => enabled.unwrap_or(true),
+                McpEntryLayer::Reference { .. } => unreachable!(),
+            };
+            if !enabled {
+                continue;
+            }
+            let id = match McpServerId::new(name) {
+                Ok(id) => id,
+                Err(err) => {
+                    warn!(
+                        mcp = %name,
+                        error = %err,
+                        "Skipping reconciliation of [run.agent.mcps.{name}] with invalid catalog id"
+                    );
+                    continue;
+                }
+            };
+            let resolved = fabro_config::resolve_mcp_entry(name, entry);
+            let draft = McpServerDraft {
+                id:                   id.clone(),
+                display_name:         name.clone(),
+                description:          Some(MANAGED_DESCRIPTION.to_string()),
+                transport:            resolved.transport,
+                startup_timeout_secs: resolved.startup_timeout_secs,
+                tool_timeout_secs:    resolved.tool_timeout_secs,
+            };
+            let fingerprint = canonical_mcp_fingerprint(&draft)?;
+            let scope = format!("{SCOPE_MCP_PREFIX}{id}");
+            desired_scopes.insert(scope.clone());
+
+            if existing_by_scope
+                .get(&scope)
+                .is_some_and(|row| row.fingerprint == fingerprint)
+            {
+                reconciled_ids.insert(name.clone(), id);
+                continue;
+            }
+
+            match mcp_servers.upsert_reconciled(draft).await {
+                Ok(definition) => {
+                    upsert_row(
+                        pool,
+                        &scope,
+                        Some(definition.id.as_str()),
+                        &fingerprint,
+                        Some(definition.revision.as_str()),
+                        now_ms,
+                    )
+                    .await?;
+                    info!(
+                        mcp_server = %definition.id,
+                        "Reconciled [run.agent.mcps.{name}] from settings.toml into SQLite catalog"
+                    );
+                    reconciled_ids.insert(name.clone(), definition.id);
+                }
+                Err(err) => {
+                    warn!(
+                        mcp = %name,
+                        error = %err,
+                        "Skipping reconciliation of invalid [run.agent.mcps.{name}] in settings.toml"
+                    );
+                }
+            }
+        }
+    }
+
+    for (scope, row) in existing_by_scope {
+        if desired_scopes.contains(&scope) {
+            continue;
+        }
+        if let (Some(Ok(old_id)), Some(Ok(rev))) = (
+            row.target_id.as_deref().map(McpServerId::new),
+            row.managed_revision
+                .as_deref()
+                .map(McpServerRevision::from_str),
+        ) {
+            match mcp_servers.delete_if_revision(&old_id, &rev).await {
+                Ok(true) => {
+                    info!(
+                        mcp_server = %old_id,
+                        "Removed stale settings.toml-managed MCP server from SQLite catalog"
+                    );
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    warn!(
+                        mcp_server = %old_id,
+                        error = %err,
+                        "Failed to remove stale settings.toml-managed MCP server"
+                    );
+                }
+            }
+        }
+        delete_row(pool, &scope).await?;
+    }
+
+    Ok(reconciled_ids)
+}
+
+#[derive(Serialize)]
+struct CanonicalEnvironmentFingerprint<'a> {
+    id:         &'a str,
+    provider:   String,
+    cwd:        Option<&'a str>,
+    docker:     Option<&'a str>,
+    dockerfile: Option<String>,
+    cpu:        Option<i32>,
+    memory:     Option<String>,
+    disk:       Option<String>,
+    net_mode:   String,
+    net_allow:  &'a [String],
+    preserve:   bool,
+    stop_term:  bool,
+    auto_stop:  Option<String>,
+    labels:     BTreeMap<&'a str, &'a str>,
+    env:        BTreeMap<&'a str, String>,
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "environment env maps keep source interpolation strings verbatim in SQLite"
+)]
+fn canonical_environment_fingerprint(
+    id: &EnvironmentId,
+    settings: &EnvironmentSettings,
+) -> anyhow::Result<String> {
+    let dockerfile = settings
+        .image
+        .dockerfile
+        .as_ref()
+        .map(|source| match source {
+            DockerfileSource::Inline(value) => format!("inline:{value}"),
+            DockerfileSource::Path { path } => format!("path:{path}"),
+        });
+    sha256_json(&CanonicalEnvironmentFingerprint {
+        id: id.as_str(),
+        provider: settings.provider.to_string(),
+        cwd: settings.cwd.as_deref(),
+        docker: settings.image.docker.as_deref(),
+        dockerfile,
+        cpu: settings.resources.cpu,
+        memory: settings.resources.memory.map(|size| size.to_string()),
+        disk: settings.resources.disk.map(|size| size.to_string()),
+        net_mode: settings.network.mode.to_string(),
+        net_allow: &settings.network.allow,
+        preserve: settings.lifecycle.preserve,
+        stop_term: settings.lifecycle.stop_on_terminal,
+        auto_stop: settings.lifecycle.auto_stop.map(|dur| dur.to_string()),
+        labels: settings
+            .labels
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect(),
+        env: settings
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_source()))
+            .collect(),
+    })
+}
+
+async fn reconcile_environments(
+    pool: &DbPool,
+    environments: &EnvironmentStore,
+    environments_layer: &MergeMap<EnvironmentLayer>,
+    now_ms: i64,
+) -> anyhow::Result<()> {
+    let existing_rows = load_rows_with_prefix(pool, SCOPE_ENV_PREFIX).await?;
+    let existing_by_scope: HashMap<String, ReconciliationRow> = existing_rows
+        .into_iter()
+        .map(|row| (row.scope.clone(), row))
+        .collect();
+
+    let mut desired_scopes = HashSet::new();
+
+    for (slug, layer) in environments_layer.iter() {
+        if slug == RESERVED_LOCAL_ENVIRONMENT {
+            continue;
+        }
+        let id = match EnvironmentId::new(slug) {
+            Ok(id) => id,
+            Err(err) => {
+                warn!(
+                    environment = %slug,
+                    error = %err,
+                    "Skipping reconciliation of [environments.{slug}] with invalid environment id"
+                );
+                continue;
+            }
+        };
+        let settings = match fabro_config::resolve_environment_layer(layer, slug) {
+            Ok(settings) => settings,
+            Err(errors) => {
+                warn!(
+                    environment = %slug,
+                    error_count = errors.len(),
+                    "Skipping reconciliation of invalid [environments.{slug}] in settings.toml"
+                );
+                continue;
+            }
+        };
+        let fingerprint = canonical_environment_fingerprint(&id, &settings)?;
+        let scope = format!("{SCOPE_ENV_PREFIX}{id}");
+        desired_scopes.insert(scope.clone());
+
+        if existing_by_scope
+            .get(&scope)
+            .is_some_and(|row| row.fingerprint == fingerprint)
+        {
+            continue;
+        }
+
+        match environments
+            .upsert_reconciled(EnvironmentDraft {
+                id: id.clone(),
+                settings,
+            })
+            .await
+        {
+            Ok(environment) => {
+                upsert_row(
+                    pool,
+                    &scope,
+                    Some(environment.id.as_str()),
+                    &fingerprint,
+                    Some(environment.revision.as_str()),
+                    now_ms,
+                )
+                .await?;
+                info!(
+                    environment = %environment.id,
+                    "Reconciled [environments.{slug}] from settings.toml into SQLite catalog"
+                );
+            }
+            Err(err) => {
+                warn!(
+                    environment = %slug,
+                    error = %err,
+                    "Skipping reconciliation of invalid [environments.{slug}] in settings.toml"
+                );
+            }
+        }
+    }
+
+    for (scope, row) in existing_by_scope {
+        if desired_scopes.contains(&scope) {
+            continue;
+        }
+        // Never delete the `default` environment automatically if removed from
+        // settings.toml — `default` is also seeded by `fabro install`.
+        if row.target_id.as_deref() != Some(DEFAULT_ENVIRONMENT_ID) {
+            if let (Some(Ok(old_id)), Some(Ok(rev))) = (
+                row.target_id.as_deref().map(EnvironmentId::new),
+                row.managed_revision
+                    .as_deref()
+                    .map(EnvironmentRevision::from_str),
+            ) {
+                match environments.delete_if_revision(&old_id, &rev).await {
+                    Ok(true) => {
+                        info!(
+                            environment = %old_id,
+                            "Removed stale settings.toml-managed environment from SQLite catalog"
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        warn!(
+                            environment = %old_id,
+                            error = %err,
+                            "Failed to remove stale settings.toml-managed environment"
+                        );
+                    }
+                }
+            }
+        }
+        delete_row(pool, &scope).await?;
+    }
+
+    Ok(())
+}
+
+async fn reconcile_slack_integration(
+    pool: &DbPool,
+    integration_settings: &IntegrationSettingsStore,
+    server_settings: &ServerSettings,
+    now_ms: i64,
+) -> anyhow::Result<bool> {
+    let slack = &server_settings.server.integrations.slack;
+    let file_slack = SlackRuntimeSettings {
+        enabled:            slack.enabled,
+        default_channel_id: slack.default_channel.clone(),
+    };
+    let fingerprint = sha256_json(&file_slack)?;
+    let prev = load_row(pool, SCOPE_SLACK_INTEGRATION).await?;
+
+    match prev {
+        None => {
+            upsert_row(
+                pool,
+                SCOPE_SLACK_INTEGRATION,
+                None,
+                &fingerprint,
+                None,
+                now_ms,
+            )
+            .await?;
+            Ok(false)
+        }
+        Some(row) if row.fingerprint == fingerprint => Ok(false),
+        Some(_) => {
+            if integration_settings.slack().await?.is_some() {
+                integration_settings.clear_slack().await?;
+                info!(
+                    "Cleared stored Slack integration override because [server.integrations.slack] changed in settings.toml"
+                );
+            }
+            upsert_row(
+                pool,
+                SCOPE_SLACK_INTEGRATION,
+                None,
+                &fingerprint,
+                None,
+                now_ms,
+            )
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
+fn sha256_json<T: Serialize>(value: &T) -> anyhow::Result<String> {
+    let bytes = serde_json::to_vec(value)?;
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
+async fn load_row(pool: &DbPool, scope: &str) -> anyhow::Result<Option<ReconciliationRow>> {
+    let row = sqlx::query(
+        "SELECT scope, target_id, fingerprint, managed_revision
+         FROM settings_file_reconciliation
+         WHERE scope = ?",
+    )
+    .bind(scope)
+    .fetch_optional(pool)
+    .await?;
+    row.as_ref().map(row_from_sqlite).transpose()
+}
+
+async fn load_rows_with_prefix(
+    pool: &DbPool,
+    prefix: &str,
+) -> anyhow::Result<Vec<ReconciliationRow>> {
+    let pattern = format!("{prefix}%");
+    let rows = sqlx::query(
+        "SELECT scope, target_id, fingerprint, managed_revision
+         FROM settings_file_reconciliation
+         WHERE scope LIKE ?",
+    )
+    .bind(pattern)
+    .fetch_all(pool)
+    .await?;
+    rows.iter().map(row_from_sqlite).collect()
+}
+
+fn row_from_sqlite(row: &SqliteRow) -> anyhow::Result<ReconciliationRow> {
+    Ok(ReconciliationRow {
+        scope:            row.try_get("scope")?,
+        target_id:        row.try_get("target_id")?,
+        fingerprint:      row.try_get("fingerprint")?,
+        managed_revision: row.try_get("managed_revision")?,
+    })
+}
+
+async fn upsert_row(
+    pool: &DbPool,
+    scope: &str,
+    target_id: Option<&str>,
+    fingerprint: &str,
+    managed_revision: Option<&str>,
+    reconciled_at_ms: i64,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO settings_file_reconciliation (
+             scope, target_id, fingerprint, managed_revision, reconciled_at_ms
+         )
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(scope) DO UPDATE SET
+             target_id = excluded.target_id,
+             fingerprint = excluded.fingerprint,
+             managed_revision = excluded.managed_revision,
+             reconciled_at_ms = excluded.reconciled_at_ms",
+    )
+    .bind(scope)
+    .bind(target_id)
+    .bind(fingerprint)
+    .bind(managed_revision)
+    .bind(reconciled_at_ms)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn delete_row(pool: &DbPool, scope: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM settings_file_reconciliation WHERE scope = ?")
+        .bind(scope)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use fabro_config::{EnvironmentLayer, MergeMap, RunLayer, SettingsLayer};
+    use fabro_db::Database;
+    use fabro_types::{AcpAgentOptions, AcpAgentReplace, RunAgentDefaultSetting};
+
+    use super::*;
+
+    struct TestHarness {
+        _dir:                 tempfile::TempDir,
+        pool:                 DbPool,
+        acp_agents:           AcpAgentStore,
+        mcp_servers:          McpServerStore,
+        environments:         EnvironmentStore,
+        integration_settings: IntegrationSettingsStore,
+    }
+
+    impl TestHarness {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let db = Database::connect(dir.path().join("fabro.sqlite3"))
+                .await
+                .expect("db connect");
+            db.migrate().await.expect("db migrate");
+            let pool = db.clone_pool();
+            let acp_agents = AcpAgentStore::load(pool.clone()).await.expect("acp store");
+            let mcp_servers = McpServerStore::load(pool.clone()).await.expect("mcp store");
+            let environments = EnvironmentStore::load(pool.clone(), true)
+                .await
+                .expect("env store");
+            let integration_settings = IntegrationSettingsStore::new(pool.clone());
+            Self {
+                _dir: dir,
+                pool,
+                acp_agents,
+                mcp_servers,
+                environments,
+                integration_settings,
+            }
+        }
+
+        fn stores(&self) -> ReconciliationStores<'_> {
+            ReconciliationStores {
+                pool:                 &self.pool,
+                acp_agents:           &self.acp_agents,
+                mcp_servers:          &self.mcp_servers,
+                environments:         &self.environments,
+                integration_settings: &self.integration_settings,
+            }
+        }
+
+        async fn reconcile_toml(&self, source: &str) -> ReconciliationOutcome {
+            let doc = format!("_version = 1\n[server.auth]\nmethods = [\"dev-token\"]\n{source}");
+            let layer: SettingsLayer = doc.parse().expect("settings toml parses");
+            let server_settings =
+                fabro_config::ServerSettingsBuilder::from_toml(&doc).expect("server settings");
+            let run_layer: RunLayer = layer.run.unwrap_or_default();
+            let env_layer: MergeMap<EnvironmentLayer> = layer.environments;
+            reconcile_settings_file(&self.stores(), &server_settings, &run_layer, &env_layer)
+                .await
+                .expect("reconcile succeeds")
+        }
+    }
+
+    #[test]
+    fn derives_valid_acp_agent_ids_from_commands() {
+        assert_eq!(derive_acp_agent_id("claude-acp").as_str(), "claude-acp");
+        assert_eq!(
+            derive_acp_agent_id("/usr/local/bin/claude-agent-acp").as_str(),
+            "claude-agent-acp"
+        );
+        assert_eq!(derive_acp_agent_id("agy").as_str(), "agy");
+        assert_eq!(derive_acp_agent_id("My_Agent.sh").as_str(), "my-agent-sh");
+        assert_eq!(derive_acp_agent_id("///").as_str(), "settings-acp");
+        let long = format!("/bin/{}", "a".repeat(80));
+        assert_eq!(derive_acp_agent_id(&long).as_str().len(), 63);
+    }
+
+    #[tokio::test]
+    async fn reconciles_inline_acp_agent_updates_replaces_and_preserves_ui_edits() {
+        let h = TestHarness::new().await;
+
+        // 1. Initial reconciliation creates the inline agent in SQLite.
+        let out = h
+            .reconcile_toml(
+                r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-acp"
+"#,
+            )
+            .await;
+        let claude_id = AcpAgentId::new("claude-acp").unwrap();
+        assert_eq!(out.refs.acp_agent_id.as_ref(), Some(&claude_id));
+        let agent = h.acp_agents.get(&claude_id).expect("agent created");
+        assert_eq!(agent.fields.command, vec!["claude-acp"]);
+        assert_eq!(agent.fields.model, None);
+
+        // Attach detected options to verify command-preserving updates keep them.
+        let detected = AcpAgentOptions {
+            detected_at:              Utc::now(),
+            environment_id:           "default".into(),
+            protocol_version:         1,
+            models:                   vec![],
+            current_model:            Some("sonnet".into()),
+            reasoning_efforts:        vec![],
+            current_reasoning_effort: None,
+            modes:                    vec![],
+        };
+        h.acp_agents
+            .set_detected(&claude_id, detected.clone())
+            .await
+            .unwrap();
+
+        // 2. Admin updates model in settings.toml (command unchanged): updates
+        // SQLite and preserves detected options.
+        h.reconcile_toml(
+            r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-acp"
+model = "opus"
+reasoning_effort = "high"
+"#,
+        )
+        .await;
+        let updated = h.acp_agents.get(&claude_id).unwrap();
+        assert_eq!(updated.fields.model.as_deref(), Some("opus"));
+        assert_eq!(updated.fields.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(updated.detected, Some(detected));
+
+        // 3. User customizes the agent in the web UI while settings.toml does
+        // not change: re-reconciling the same settings.toml preserves the UI edit.
+        let edited = h
+            .acp_agents
+            .replace(&claude_id, &updated.revision, AcpAgentReplace {
+                display_name:      "My Claude".into(),
+                description:       Some("Custom".into()),
+                command:           vec!["claude-acp".into()],
+                model:             Some("sonnet".into()),
+                reasoning_effort:  None,
+                read_only_mode:    Some("plan".into()),
+                env:               BTreeMap::new(),
+                preserve_env_keys: vec![],
+            })
+            .await
+            .unwrap();
+        h.reconcile_toml(
+            r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-acp"
+model = "opus"
+reasoning_effort = "high"
+"#,
+        )
+        .await;
+        let after_noop = h.acp_agents.get(&claude_id).unwrap();
+        assert_eq!(after_noop.revision, edited.revision);
+        assert_eq!(after_noop.fields.display_name, "My Claude");
+
+        // 4. Admin switches settings.toml to a different command: creates the
+        // new agent and keeps the user-customized old agent intact.
+        let out = h
+            .reconcile_toml(
+                r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "agy-acp --strict"
+"#,
+            )
+            .await;
+        let agy_id = AcpAgentId::new("agy-acp").unwrap();
+        assert_eq!(out.refs.acp_agent_id.as_ref(), Some(&agy_id));
+        assert!(h.acp_agents.get(&agy_id).is_some());
+        assert_eq!(h.acp_agents.get(&agy_id).unwrap().fields.command, vec![
+            "agy-acp", "--strict"
+        ]);
+        // Customized claude-acp was preserved.
+        assert!(h.acp_agents.get(&claude_id).is_some());
+
+        // 5. Admin removes [run.agent.acp]: unmodified agy-acp is removed.
+        let out = h.reconcile_toml("[run.agent]\nbackend = \"api\"\n").await;
+        assert_eq!(out.refs.acp_agent_id, None);
+        assert!(h.acp_agents.get(&agy_id).is_none());
+        assert!(h.acp_agents.get(&claude_id).is_some());
+    }
+
+    #[tokio::test]
+    async fn admin_editing_run_agent_in_settings_toml_clears_stale_web_default() {
+        let h = TestHarness::new().await;
+        let initial = r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "claude-acp"
+"#;
+        h.reconcile_toml(initial).await;
+
+        // User pins a web default.
+        let claude_id = AcpAgentId::new("claude-acp").unwrap();
+        h.acp_agents
+            .set_default_run_agent(
+                RunAgentDefaultSetting {
+                    backend:      AgentBackend::Acp,
+                    acp_agent_id: Some(claude_id.clone()),
+                },
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+
+        // Reloading with the same [run.agent] keeps the web default.
+        h.reconcile_toml(initial).await;
+        assert!(h.acp_agents.default_run_agent().is_some());
+
+        // Admin edits [run.agent] in settings.toml: stale web default is
+        // cleared and the unmodified old agent is replaced by the new one.
+        h.reconcile_toml(
+            r#"
+[run.agent]
+backend = "acp"
+
+[run.agent.acp]
+command = "agy-acp"
+"#,
+        )
+        .await;
+        assert_eq!(h.acp_agents.default_run_agent(), None);
+        assert!(h.acp_agents.get(&claude_id).is_none());
+        assert!(
+            h.acp_agents
+                .get(&AcpAgentId::new("agy-acp").unwrap())
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn reconciles_mcp_servers_environments_and_slack_from_settings_toml() {
+        let h = TestHarness::new().await;
+
+        // Seed a pre-existing web Slack override before first boot: first boot
+        // records the baseline fingerprint without clobbering it.
+        h.integration_settings
+            .put_slack(
+                &SlackRuntimeSettings {
+                    enabled:            true,
+                    default_channel_id: Some("C_WEB".into()),
+                },
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+
+        let out = h
+            .reconcile_toml(
+                r#"
+[run.agent.mcps.docs]
+type = "http"
+url = "https://docs.example.com/mcp"
+
+[environments.gpu]
+provider = "docker"
+
+[environments.gpu.image]
+docker = "nvidia/cuda:12.4-base"
+
+[server.integrations.slack]
+enabled = false
+"#,
+            )
+            .await;
+        assert!(!out.slack_changed);
+        assert_eq!(
+            h.integration_settings
+                .slack()
+                .await
+                .unwrap()
+                .unwrap()
+                .default_channel_id
+                .as_deref(),
+            Some("C_WEB")
+        );
+
+        let docs_id = McpServerId::new("docs").unwrap();
+        assert_eq!(out.refs.mcp_server_ids.get("docs"), Some(&docs_id));
+        let docs = h.mcp_servers.get(&docs_id).expect("docs mcp reconciled");
+        assert!(matches!(
+            docs.transport,
+            McpTransport::Http { ref url, .. } if url == "https://docs.example.com/mcp"
+        ));
+
+        let gpu_id = EnvironmentId::new("gpu").unwrap();
+        let gpu = h.environments.get(&gpu_id).expect("gpu env reconciled");
+        assert_eq!(
+            gpu.settings.image.docker.as_deref(),
+            Some("nvidia/cuda:12.4-base")
+        );
+
+        // Admin updates MCP URL, updates Slack in settings.toml, and drops gpu env.
+        let out = h
+            .reconcile_toml(
+                r#"
+[run.agent.mcps.docs]
+type = "http"
+url = "https://docs-v2.example.com/mcp"
+
+[server.integrations.slack]
+enabled = true
+default_channel = "C_FILE"
+"#,
+            )
+            .await;
+        assert!(out.slack_changed);
+        assert_eq!(h.integration_settings.slack().await.unwrap(), None);
+        let docs_v2 = h.mcp_servers.get(&docs_id).unwrap();
+        assert!(matches!(
+            docs_v2.transport,
+            McpTransport::Http { ref url, .. } if url == "https://docs-v2.example.com/mcp"
+        ));
+        assert!(h.environments.get(&gpu_id).is_none());
+    }
+}

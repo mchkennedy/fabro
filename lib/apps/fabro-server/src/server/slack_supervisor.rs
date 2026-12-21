@@ -52,6 +52,10 @@ impl SlackSupervisor {
         }
     }
 
+    pub(crate) fn is_started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
     /// The current service: the running one, or the one built at startup.
     pub(crate) fn service(&self) -> Option<Arc<SlackService>> {
         if let Some(running) = self.running.lock().expect("slack running lock").as_ref() {

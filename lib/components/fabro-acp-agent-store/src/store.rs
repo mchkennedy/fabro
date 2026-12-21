@@ -234,6 +234,85 @@ impl AcpAgentStore {
         Ok(())
     }
 
+    /// Insert or replace an agent definition managed by `settings.toml`
+    /// reconciliation. Preserves `detected` options when the launch command is
+    /// unchanged.
+    pub async fn upsert_reconciled(
+        &self,
+        draft: AcpAgentDraft,
+    ) -> Result<AcpAgentDefinition, AcpAgentStoreError> {
+        let (id, fields) = draft.into();
+        let _mutation = self.mutations.lock().await;
+        let detected = self.get(&id).and_then(|current| {
+            current
+                .detected
+                .filter(|_| current.fields.command == fields.command)
+        });
+        let definition = definition_from_fields(id.clone(), fields, detected)?;
+        let row = AcpAgentSqlRow::from_definition(&definition)?;
+        sqlx::query(
+            r"
+            INSERT INTO acp_agents (
+                id, revision, display_name, description, command_json, env_json,
+                model, reasoning_effort, read_only_mode, detected_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                revision = excluded.revision,
+                display_name = excluded.display_name,
+                description = excluded.description,
+                command_json = excluded.command_json,
+                env_json = excluded.env_json,
+                model = excluded.model,
+                reasoning_effort = excluded.reasoning_effort,
+                read_only_mode = excluded.read_only_mode,
+                detected_json = excluded.detected_json
+            ",
+        )
+        .bind(row.id)
+        .bind(row.revision)
+        .bind(row.display_name)
+        .bind(row.description)
+        .bind(row.command_json)
+        .bind(row.env_json)
+        .bind(row.model)
+        .bind(row.reasoning_effort)
+        .bind(row.read_only_mode)
+        .bind(row.detected_json)
+        .execute(&self.pool)
+        .await?;
+        self.write().defs.insert(id, definition.clone());
+        Ok(definition)
+    }
+
+    /// Delete `id` only when its revision still matches `expected` and it is
+    /// not the stored default run agent. Returns `true` if the row was deleted.
+    pub async fn delete_if_revision(
+        &self,
+        id: &AcpAgentId,
+        expected: &AcpAgentRevision,
+    ) -> Result<bool, AcpAgentStoreError> {
+        let _mutation = self.mutations.lock().await;
+        if self
+            .default_run_agent()
+            .and_then(|default| default.acp_agent_id)
+            .as_ref()
+            == Some(id)
+        {
+            return Ok(false);
+        }
+        let result = sqlx::query("DELETE FROM acp_agents WHERE id = ? AND revision = ?")
+            .bind(id.as_str())
+            .bind(expected.as_str())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        self.write().defs.remove(id);
+        Ok(true)
+    }
+
     /// Store what the agent `id` offered when its options were detected.
     /// The revision does not change.
     pub async fn set_detected(

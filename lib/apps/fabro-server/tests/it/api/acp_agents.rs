@@ -362,11 +362,24 @@ async fn the_default_run_agent_is_the_files_until_one_is_stored() {
         file,
         json!({
             "backend": "acp",
-            "acp_agent_id": null,
+            "acp_agent_id": "file-agent",
             "acp_command": "file-agent --acp",
             "source": "settings_file"
         })
     );
+    // The inline command from settings.toml is automatically present in the
+    // ACP agents catalog so the UI can manage it and detect its models.
+    let reconciled = send(
+        &app,
+        Method::GET,
+        "/acp-agents/file-agent",
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(reconciled["command"], json!(["file-agent", "--acp"]));
+    assert_eq!(reconciled["description"], "Configured in settings.toml");
 
     // ACP needs an agent, and one the catalog holds.
     let no_agent = send(

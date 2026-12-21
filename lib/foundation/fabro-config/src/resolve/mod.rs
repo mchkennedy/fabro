@@ -12,7 +12,7 @@ pub(crate) use environment::resolve_run_environment;
 pub use error::ResolveError;
 use fabro_types::settings::InterpString;
 pub use project::resolve_project;
-pub use run::resolve_run;
+pub use run::{resolve_mcp_entry, resolve_run};
 pub use server::{resolve_server, resolve_server_address};
 pub use workflow::resolve_workflow;
 

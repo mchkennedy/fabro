@@ -7,10 +7,12 @@
 //! `AppState::manifest_run_defaults` applies on every read. Project and
 //! workflow layers still win over the result, as they do over the file.
 
+use std::collections::HashMap;
+
 use fabro_acp::AcpCommand;
-use fabro_config::{RunAgentLayer, RunLayer};
+use fabro_config::{McpEntryLayer, RunAgentLayer, RunLayer};
 use fabro_types::settings::run::AcpAgentSettings;
-use fabro_types::{AgentBackend, RunAgentDefaultSetting};
+use fabro_types::{AcpAgentId, AgentBackend, McpServerId, RunAgentDefaultSetting};
 
 /// `file` with the stored default run agent laid over `[run.agent]`: the
 /// stored backend replaces the file's, and a stored agent replaces the agent
@@ -32,6 +34,45 @@ pub(crate) fn overlay(file: &RunLayer, stored: &RunAgentDefaultSetting) -> RunLa
         });
     }
     run
+}
+
+/// Replace `file`'s inline `[run.agent.acp]` command/config with a catalog
+/// reference to the reconciled `acp_agent_id`, keeping `file`'s `backend` and
+/// `fabro_mcp`. That way edits made to the reconciled agent in the web UI
+/// (model, effort, read-only mode, command) take effect on runs.
+pub(crate) fn overlay_reconciled_acp_id(file: &RunLayer, id: &AcpAgentId) -> RunLayer {
+    let mut run = file.clone();
+    let agent = run.agent.get_or_insert_with(RunAgentLayer::default);
+    agent.acp = Some(AcpAgentSettings {
+        id: Some(id.as_str().into()),
+        fabro_mcp: agent.acp.as_ref().and_then(|acp| acp.fabro_mcp),
+        ..AcpAgentSettings::default()
+    });
+    run
+}
+
+/// Replace inline `[run.agent.mcps.<name>]` entries that were reconciled into
+/// the SQLite catalog with catalog references so edits made in the web UI take
+/// effect on runs.
+pub(crate) fn overlay_reconciled_mcps(
+    file: &mut RunLayer,
+    reconciled_mcps: &HashMap<String, McpServerId>,
+    exists: impl Fn(&McpServerId) -> bool,
+) {
+    if reconciled_mcps.is_empty() {
+        return;
+    }
+    let Some(agent) = file.agent.as_mut() else {
+        return;
+    };
+    for (name, id) in reconciled_mcps {
+        if exists(id) && agent.mcps.contains_key(name) {
+            agent.mcps.insert(name.clone(), McpEntryLayer::Reference {
+                id:      id.to_string(),
+                enabled: Some(true),
+            });
+        }
+    }
 }
 
 /// What `settings.toml` (and the built-in default, the API) gives as the
