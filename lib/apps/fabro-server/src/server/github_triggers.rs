@@ -66,6 +66,10 @@ pub(crate) enum WebhookEvent {
         repository: String,
         branch:     String,
     },
+    /// A tag of `repository` was pushed, moved or deleted.
+    TagPush {
+        repository: String,
+    },
     Other,
 }
 
@@ -89,6 +93,7 @@ pub(crate) fn normalize_webhook(event_type: &str, delivery_id: &str, body: &[u8]
                 repository,
                 branch: branch.to_string(),
             },
+            None if text("/ref").starts_with("refs/tags/") => WebhookEvent::TagPush { repository },
             None => WebhookEvent::Other,
         },
         "issue_comment" if action == "created" => WebhookEvent::Trigger(TriggerEvent {
@@ -276,8 +281,10 @@ impl Handled {
     }
 }
 
-/// A push to a project's default branch: forget its cached catalog.
+/// A push to a repository: forget what its branches and tags were, and, when
+/// it is to a project's default branch, the project's cached catalog.
 pub(crate) async fn handle_push(state: &AppState, repository: &str, branch: &str) {
+    state.releases.forget(repository);
     if let Ok(Some(project)) = state.project_store().get_by_repository(repository).await {
         if project.default_branch == branch {
             state.project_catalogs.forget(&project.id);
@@ -506,6 +513,7 @@ async fn authorized(
         goal: None,
         title: None,
         branch: None,
+        sha: None,
         trigger: "github",
     };
     let (run_id, response) =
@@ -663,6 +671,14 @@ pub(super) mod tests {
             WebhookEvent::Push {
                 repository: "acme/app".to_string(),
                 branch:     "main".to_string(),
+            }
+        );
+        let tag =
+            serde_json::json!({"ref": "refs/tags/v1.4.0", "repository": {"full_name": "acme/app"}});
+        assert_eq!(
+            normalize_webhook("push", "d-5", tag.to_string().as_bytes()),
+            WebhookEvent::TagPush {
+                repository: "acme/app".to_string(),
             }
         );
         let edited =

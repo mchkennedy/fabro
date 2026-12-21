@@ -26,6 +26,7 @@ use serde_json::json;
 
 pub(crate) mod project_setup;
 pub(crate) mod projects;
+pub(crate) mod releases;
 pub(crate) mod slack;
 
 use crate::error::ApiError;

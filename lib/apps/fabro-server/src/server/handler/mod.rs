@@ -21,9 +21,10 @@ mod mcp_servers;
 mod models;
 mod pair;
 mod petri;
-mod project_setup;
+pub(in crate::server) mod project_setup;
 pub(in crate::server) mod projects;
 pub(in crate::server) mod pull_requests;
+mod releases;
 pub(crate) mod run_mcp;
 pub(in crate::server) mod runs;
 mod sandbox;
@@ -33,7 +34,7 @@ mod sessions;
 mod slack;
 mod steer;
 pub(in crate::server) mod system;
-mod usage;
+pub(in crate::server) mod usage;
 mod variables;
 mod worker_control;
 mod workflow_versions;
@@ -210,6 +211,32 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
             "/projects/{id}/integrations",
             get(demo::slack::get_project_integrations),
         )
+        .route(
+            "/projects/{id}/release-tracks",
+            get(demo::releases::list_release_tracks),
+        )
+        .route(
+            "/projects/{id}/release-tracks/{track}",
+            get(demo::releases::get_release_track).put(demo::releases::replace_release_track),
+        )
+        .route(
+            "/projects/{id}/unreleased",
+            get(demo::releases::get_unreleased_changes),
+        )
+        .route(
+            "/projects/{id}/releases",
+            get(demo::releases::list_releases).post(demo::releases::create_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}",
+            get(demo::releases::get_release)
+                .put(demo::releases::replace_release)
+                .delete(demo::releases::delete_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/cut",
+            post(demo::releases::cut_release),
+        )
         .route("/attention", get(demo::projects::list_attention))
         .route("/health/diagnostics", post(demo::run_diagnostics))
         .route("/settings", get(demo::get_server_settings))
@@ -271,6 +298,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(artifacts::routes())
         .merge(automations::routes())
         .merge(projects::routes())
+        .merge(releases::routes())
         .merge(mcp_servers::routes())
         .merge(acp_agents::routes())
         .merge(environments::routes())

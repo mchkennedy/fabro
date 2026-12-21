@@ -68,6 +68,7 @@ use fabro_petri::providers::SandboxProviderConfig;
 use fabro_petri::prune::{self, PruneError, PruneRequest};
 use fabro_project::{PollCursorStore, ProjectStore, TriggerEventStore};
 use fabro_redact::redact_jsonl_line;
+use fabro_release::ReleaseStore;
 use fabro_slack::client::{self as slack_client, PostedMessage as SlackPostedMessage, SlackClient};
 use fabro_slack::config::{
     SlackCredentialResolution,
@@ -131,6 +132,7 @@ use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Pr
 use tower_http::compression::{CompressionLayer, CompressionLevel};
 use tracing::{Instrument, debug, error, info, warn};
 
+use self::releases::ReleaseCache;
 use crate::auth::{self, GithubEndpoints, auth_translation_middleware, demo_routing_middleware};
 use crate::automation_materializer::{
     AutomationRunMaterializeInput, AutomationRunMaterialized, AutomationRunMaterializer,
@@ -181,6 +183,7 @@ mod handler;
 pub(crate) mod petri_runs;
 mod project_integrations;
 mod pull_request_supervisor;
+mod releases;
 pub(crate) mod resource_sampler;
 pub(crate) mod run_records;
 pub(crate) mod sandbox_idle;
@@ -1309,6 +1312,7 @@ pub struct AppState {
     project_repo_cache: Arc<GitRepoCache>,
     /// The last workflow catalog read for each project.
     pub(crate) project_catalogs: ProjectCatalogCache,
+    releases: ReleaseCache,
     /// The GitHub calls of project triggers, replaced in tests.
     #[cfg(test)]
     pub(crate) github_trigger_host: std::sync::Mutex<Option<Arc<dyn github_triggers::TriggerHost>>>,
@@ -1394,6 +1398,7 @@ pub(crate) struct AppStores {
     pub(crate) auth_sessions:        Arc<AuthSessionStore>,
     pub(crate) automations:          Arc<AutomationStore>,
     pub(crate) projects:             Arc<ProjectStore>,
+    pub(crate) releases:             ReleaseStore,
     pub(crate) trigger_events:       Arc<TriggerEventStore>,
     pub(crate) poll_cursors:         Arc<PollCursorStore>,
     pub(crate) integration_settings: Arc<IntegrationSettingsStore>,
@@ -1476,6 +1481,10 @@ impl AppState {
 
     pub(crate) fn project_store(&self) -> &ProjectStore {
         &self.stores.projects
+    }
+
+    pub(crate) fn release_store(&self) -> &ReleaseStore {
+        &self.stores.releases
     }
 
     pub(crate) fn trigger_event_store(&self) -> &TriggerEventStore {
@@ -2754,6 +2763,9 @@ async fn github_webhook(
         github_triggers::WebhookEvent::Push { repository, branch } => {
             github_triggers::handle_push(&state, &repository, &branch).await;
         }
+        github_triggers::WebhookEvent::TagPush { repository } => {
+            state.releases.forget(&repository);
+        }
         github_triggers::WebhookEvent::Other => {}
     }
     StatusCode::OK
@@ -3114,6 +3126,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     .context("backfill automation environment selectors")?;
     let automation_store = Arc::new(AutomationStore::new(db_pool.clone()));
     let project_store = Arc::new(ProjectStore::new(db_pool.clone()));
+    let release_store = ReleaseStore::new(db_pool.clone());
     let trigger_event_store = Arc::new(TriggerEventStore::new(db_pool.clone()));
     let poll_cursor_store = Arc::new(PollCursorStore::new(db_pool.clone()));
     let integration_settings_store = Arc::new(IntegrationSettingsStore::new(db_pool.clone()));
@@ -3329,6 +3342,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             auth_sessions,
             automations: automation_store,
             projects: project_store,
+            releases: release_store,
             trigger_events: trigger_event_store,
             poll_cursors: poll_cursor_store,
             integration_settings: integration_settings_store,
@@ -3344,6 +3358,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         automation_repo_cache,
         project_repo_cache,
         project_catalogs: ProjectCatalogCache::default(),
+        releases: ReleaseCache::default(),
         #[cfg(test)]
         github_trigger_host: std::sync::Mutex::new(None),
         #[cfg(test)]

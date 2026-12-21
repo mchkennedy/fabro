@@ -133,6 +133,7 @@ async fn launch(
         goal: None,
         title: None,
         branch: None,
+        sha: None,
         trigger: "slack",
     };
     let (run_id, response) = projects::launch_project_run(

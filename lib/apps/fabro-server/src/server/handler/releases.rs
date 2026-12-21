@@ -1,0 +1,418 @@
+//! A project's release tracks, its releases, and what is not released yet.
+
+use std::sync::Arc;
+
+use axum::http::HeaderMap;
+use axum_extra::extract::Query as ExtraQuery;
+use chrono::Utc;
+use fabro_api::types::{
+    CutReleaseRequest, PaginatedReleaseList, PaginationMeta, ProjectRunTrigger,
+    ReleaseTrackListResponse, UntrackedTags,
+};
+use fabro_release::{
+    NewRelease, Release, ReleaseAction, ReleaseDraft, ReleaseReplace, ReleaseRevision,
+    ReleaseTrack, ReleaseTrackReplace, permits,
+};
+use fabro_types::{Principal, UserPrincipal};
+
+use super::super::releases::{self, Board, CutRequest};
+use super::super::{
+    ApiError, AppState, IntoResponse, Json, Path, RequiredUser, Response, Router, State,
+    StatusCode, clamp_page_limit, clamp_page_offset, default_page_limit, get, post,
+};
+use super::projects::load_project;
+use super::{json_with_etag_response, parse_required_if_match};
+
+/// The most untracked tags listed. There is nothing to do with one but see
+/// that it is there.
+const MAX_UNTRACKED_TAGS: usize = 100;
+
+pub(super) fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/projects/{id}/release-tracks", get(list_release_tracks))
+        .route(
+            "/projects/{id}/release-tracks/{track}",
+            get(get_release_track).put(replace_release_track),
+        )
+        .route("/projects/{id}/unreleased", get(get_unreleased_changes))
+        .route(
+            "/projects/{id}/releases",
+            get(list_releases).post(create_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}",
+            get(get_release).put(replace_release).delete(delete_release),
+        )
+        .route("/projects/{id}/releases/{release}/cut", post(cut_release))
+}
+
+/// Refuse unless `user` may do `action`. Every handler that changes a
+/// release or a track asks here; reading needs no more than being signed in.
+fn authorize(user: &UserPrincipal, action: ReleaseAction) -> Result<(), ApiError> {
+    if permits(&Principal::User(user.clone()), action) {
+        return Ok(());
+    }
+    Err(ApiError::with_code(
+        StatusCode::FORBIDDEN,
+        format!("you are not allowed to do this; it needs {action}"),
+        "release_action_forbidden",
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct UnreleasedParams {
+    #[serde(default)]
+    track:   Option<String>,
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct ListReleasesParams {
+    #[serde(default)]
+    track:   Option<String>,
+    #[serde(default)]
+    refresh: bool,
+    #[serde(rename = "page[limit]", default = "default_page_limit")]
+    limit:   u32,
+    #[serde(rename = "page[offset]", default)]
+    offset:  u32,
+}
+
+async fn list_release_tracks(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let data = state
+        .release_store()
+        .tracks(&project.id, Utc::now())
+        .await?;
+    Ok(Json(ReleaseTrackListResponse { data }).into_response())
+}
+
+async fn get_release_track(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path((id, track)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let tracks = state
+        .release_store()
+        .tracks(&project.id, Utc::now())
+        .await?;
+    let track = releases::find_track(&tracks, Some(&track))?.clone();
+    Ok(track_response(track))
+}
+
+async fn replace_release_track(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((id, track)): Path<(String, String)>,
+    Json(mut replacement): Json<ReleaseTrackReplace>,
+) -> Result<Response, ApiError> {
+    authorize(&user, ReleaseAction::Manage)?;
+    let project = load_project(&state, id).await?;
+    let tracks = state
+        .release_store()
+        .tracks(&project.id, Utc::now())
+        .await?;
+    let current = releases::find_track(&tracks, Some(&track))?;
+    let expected: ReleaseRevision =
+        parse_required_if_match(&headers, "release track", &current.id)?;
+    replacement.branch = replacement
+        .branch
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty() && *branch != project.default_branch);
+    if let Some(branch) = &replacement.branch {
+        authorize(&user, ReleaseAction::IntegrationBranches)?;
+        // The action is allowed to everyone while users have no feature
+        // flags, and a track on another branch needs more than this field:
+        // its changes would have to reach the default branch too.
+        return Err(ApiError::with_code(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "releases are cut from the default branch {}; a track cannot use {branch} yet",
+                project.default_branch
+            ),
+            "integration_branch_unavailable",
+        ));
+    }
+    let track = state
+        .release_store()
+        .replace_track(&project.id, &current.id, &expected, replacement, Utc::now())
+        .await?;
+    tracing::info!(project = %project.id, track = %track.id, "Release track changed");
+    Ok(track_response(track))
+}
+
+async fn get_unreleased_changes(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    ExtraQuery(params): ExtraQuery<UnreleasedParams>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let board = Board::load(&state, &project, params.refresh).await?;
+    let track = board.track(params.track.as_deref())?;
+    let unreleased = board.unreleased(track, params.refresh).await?;
+    Ok(Json(unreleased).into_response())
+}
+
+async fn list_releases(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    ExtraQuery(params): ExtraQuery<ListReleasesParams>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let board = Board::load(&state, &project, params.refresh).await?;
+    let track = params
+        .track
+        .as_deref()
+        .map(|track| board.track(Some(track)))
+        .transpose()?;
+    let offset = clamp_page_offset(params.offset) as usize;
+    let (data, total) = board
+        .page(track, clamp_page_limit(params.limit) as usize, offset)
+        .await?;
+    let untracked = board.untracked_tags()?;
+    Ok(Json(PaginatedReleaseList {
+        meta: PaginationMeta {
+            has_more: offset + data.len() < total,
+            total:    i64::try_from(total).ok(),
+        },
+        data,
+        untracked_tags: UntrackedTags {
+            total: u32::try_from(untracked.len()).unwrap_or(u32::MAX),
+            data:  untracked.into_iter().take(MAX_UNTRACKED_TAGS).collect(),
+        },
+    })
+    .into_response())
+}
+
+async fn create_release(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(draft): Json<ReleaseDraft>,
+) -> Result<Response, ApiError> {
+    authorize(&user, ReleaseAction::Plan)?;
+    let project = load_project(&state, id).await?;
+    let board = Board::load(&state, &project, false).await?;
+    let track = board.track(draft.track.as_deref())?;
+    let version = match draft.version {
+        Some(version) => track
+            .parse_version(&version)
+            .map_err(|err| releases::invalid_version(&err))?
+            .to_string(),
+        None => board.suggested_version(track),
+    };
+    let tag = track.tag_of(&version);
+    if board.tag_exists(&tag) {
+        return Err(releases::tag_exists_error(&tag));
+    }
+    let record = state
+        .release_store()
+        .create(
+            &project.id,
+            NewRelease {
+                track_id: track.id.clone(),
+                version,
+                name: draft.name,
+                target_date: draft.target_date,
+            },
+            Principal::User(user),
+            Utc::now(),
+        )
+        .await?;
+    tracing::info!(project = %project.id, release = %record.id, %tag, "Release planned");
+    let release = load_release(&state, &project, record.id.as_str()).await?;
+    Ok(release_response(StatusCode::CREATED, release))
+}
+
+async fn get_release(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path((id, release)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let project = load_project(&state, id).await?;
+    let release = load_release(&state, &project, &release).await?;
+    Ok(release_response(StatusCode::OK, release))
+}
+
+async fn replace_release(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((id, reference)): Path<(String, String)>,
+    Json(replacement): Json<ReleaseReplace>,
+) -> Result<Response, ApiError> {
+    authorize(&user, ReleaseAction::Plan)?;
+    let project = load_project(&state, id).await?;
+    let id = record_id(&state, &project, &reference).await?;
+    let expected: ReleaseRevision = parse_required_if_match(&headers, "release", &id)?;
+    let _held = releases::hold(&state, &id).await;
+    let board = Board::load(&state, &project, false).await?;
+    let record = board
+        .record(id.as_str())
+        .ok_or_else(|| releases::release_not_found(&reference))?;
+    let changes_version = replacement.version.trim() != record.version;
+    let cancels = replacement.cancelled && record.cancelled_at.is_none();
+    if cancels && record.cut.is_some() {
+        authorize(&user, ReleaseAction::Cut)?;
+    }
+    if changes_version || cancels {
+        board.require_open(record)?;
+    }
+    if changes_version {
+        let track = board.track(Some(record.track_id.as_str()))?;
+        let version = track
+            .parse_version(&replacement.version)
+            .map_err(|err| releases::invalid_version(&err))?;
+        let tag = track.tag_of(&version.to_string());
+        if board.tag_exists(&tag) {
+            return Err(releases::tag_exists_error(&tag));
+        }
+    }
+    state
+        .release_store()
+        .replace(&project.id, &id, &expected, replacement, Utc::now())
+        .await?;
+    let release = load_release(&state, &project, id.as_str()).await?;
+    Ok(release_response(StatusCode::OK, release))
+}
+
+async fn delete_release(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((id, reference)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    authorize(&user, ReleaseAction::Plan)?;
+    let project = load_project(&state, id).await?;
+    let id = record_id(&state, &project, &reference).await?;
+    let expected: ReleaseRevision = parse_required_if_match(&headers, "release", &id)?;
+    let _held = releases::hold(&state, &id).await;
+    let record = state
+        .release_store()
+        .get(&project.id, &id)
+        .await?
+        .ok_or_else(|| releases::release_not_found(&reference))?;
+    releases::require_idle(&state, &record).await?;
+    state
+        .release_store()
+        .delete(&project.id, &id, &expected)
+        .await?;
+    tracing::info!(project = %project.id, release = %id, "Release deleted");
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn cut_release(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((id, reference)): Path<(String, String)>,
+    body: Option<Json<CutReleaseRequest>>,
+) -> Result<Response, Response> {
+    let refuse = |err: ApiError| err.into_response();
+    authorize(&user, ReleaseAction::Cut).map_err(refuse)?;
+    let project = load_project(&state, id).await.map_err(refuse)?;
+    let id = record_id(&state, &project, &reference)
+        .await
+        .map_err(refuse)?;
+    let (base_tag, trigger) = body.map_or((None, None), |Json(body)| (body.base_tag, body.trigger));
+    let request = CutRequest {
+        base_tag,
+        trigger: match trigger.unwrap_or(ProjectRunTrigger::Api) {
+            ProjectRunTrigger::Web => "web",
+            ProjectRunTrigger::Api => "api",
+            ProjectRunTrigger::Mcp => "mcp",
+        },
+    };
+    // On its own task: a client that goes away must not leave a run that was
+    // started and not recorded.
+    let cutting = {
+        let (state, project, id) = (Arc::clone(&state), project.clone(), id.clone());
+        tokio::spawn(async move {
+            let _held = releases::hold(&state, &id).await;
+            Box::pin(releases::cut(
+                Arc::clone(&state),
+                &project,
+                &id,
+                request,
+                user,
+                headers,
+            ))
+            .await
+        })
+    };
+    cutting.await.map_err(|err| {
+        tracing::error!(error = %err, project = %project.id, release = %id, "Cutting a release panicked");
+        refuse(ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the release could not be cut",
+        ))
+    })??;
+    let release = load_release(&state, &project, id.as_str())
+        .await
+        .map_err(refuse)?;
+    Ok(release_response(StatusCode::CREATED, release))
+}
+
+/// The id of the recorded release that `reference` names. An id is read from
+/// the store alone; a tag needs the tracks too. A release without a record is
+/// not found: there is nothing of it to change.
+async fn record_id(
+    state: &AppState,
+    project: &fabro_project::Project,
+    reference: &str,
+) -> Result<fabro_release::ReleaseId, ApiError> {
+    if let Ok(id) = reference.parse() {
+        return Ok(id);
+    }
+    let store = state.release_store();
+    let tracks = store.tracks(&project.id, Utc::now()).await?;
+    let records = store.list(&project.id).await?;
+    records
+        .into_iter()
+        .find(|record| releases::release_tag(&tracks, record).is_ok_and(|tag| tag == reference))
+        .map(|record| record.id)
+        .ok_or_else(|| {
+            ApiError::with_code(
+                StatusCode::NOT_FOUND,
+                format!("Fabro has no record of release {reference}"),
+                "release_not_found",
+            )
+        })
+}
+
+async fn load_release(
+    state: &AppState,
+    project: &fabro_project::Project,
+    reference: &str,
+) -> Result<Release, ApiError> {
+    Board::load(state, project, false)
+        .await?
+        .release(reference)
+        .await
+}
+
+fn track_response(track: ReleaseTrack) -> Response {
+    let revision = track.revision.clone();
+    json_with_etag_response(StatusCode::OK, "release track", &revision, track)
+}
+
+/// A release without a record has no revision, and so no ETag.
+fn release_response(status: StatusCode, release: Release) -> Response {
+    match release.revision.clone() {
+        Some(revision) => json_with_etag_response(status, "release", &revision, release),
+        None => (status, Json(release)).into_response(),
+    }
+}
+
+#[cfg(test)]
+#[path = "releases_tests.rs"]
+mod tests;

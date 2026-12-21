@@ -355,6 +355,7 @@ async fn create_project_run(
         goal: request.goal,
         title: request.title,
         branch: request.branch,
+        sha: None,
         trigger,
     };
     Ok(launch_project_run(state, &project, launch, actor, headers)
@@ -369,6 +370,8 @@ pub(in crate::server) struct ProjectLaunch {
     pub(in crate::server) goal:     Option<String>,
     pub(in crate::server) title:    Option<String>,
     pub(in crate::server) branch:   Option<String>,
+    /// The commit of `branch` to run on; `None` for its head.
+    pub(in crate::server) sha:      Option<String>,
     /// The `fabro.trigger` label: `web`, `api`, `mcp`, `github` or `slack`.
     pub(in crate::server) trigger:  &'static str,
 }
@@ -465,7 +468,7 @@ async fn prepare_project_run(
                 repo: project.repository.clone(),
                 branch,
                 tag: None,
-                sha: None,
+                sha: launch.sha,
             },
             workflow_source: Some(GitRunTarget {
                 repo:   project.repository.clone(),

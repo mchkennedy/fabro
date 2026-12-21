@@ -102,6 +102,7 @@ pub struct TestAppStateBuilder {
     env_lookup:                   EnvLookup,
     llm_overlay:                  LlmLayer,
     automation_materializer:      Option<TestAutomationRunMaterializer>,
+    github_api_base_url:          Option<String>,
     #[cfg(test)]
     worker_runtime:               Option<Arc<dyn WorkerRuntime>>,
 }
@@ -124,6 +125,7 @@ impl Default for TestAppStateBuilder {
             env_lookup:                   default_env_lookup(),
             llm_overlay:                  LlmLayer::default(),
             automation_materializer:      None,
+            github_api_base_url:          None,
             #[cfg(test)]
             worker_runtime:               None,
         }
@@ -181,6 +183,12 @@ impl TestAppStateBuilder {
     /// Parses `toml` as the operator `[llm]` overlay.
     pub fn llm_overlay_toml(self, toml: &str) -> Self {
         self.llm_overlay(llm_overlay_from_toml(toml))
+    }
+
+    /// Point GitHub API calls at a test server.
+    pub fn github_api_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.github_api_base_url = Some(base_url.into());
+        self
     }
 
     pub fn automation_materializer(mut self, materializer: TestAutomationRunMaterializer) -> Self {
@@ -302,7 +310,7 @@ impl TestAppStateBuilder {
             preloaded_vault,
             server_secrets: load_test_server_secrets(server_env_path, self.server_secret_env),
             env_lookup: self.env_lookup,
-            github_api_base_url: None,
+            github_api_base_url: self.github_api_base_url,
             active_config_path,
             http_client: Some(
                 fabro_http::test_http_client().expect("test HTTP client should build"),

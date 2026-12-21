@@ -33,7 +33,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/project-setup/apply", post(apply))
 }
 
-fn not_configured() -> ApiError {
+pub(in crate::server) fn not_configured() -> ApiError {
     ApiError::with_code(
         StatusCode::SERVICE_UNAVAILABLE,
         "GitHub is not configured on this server. Configure the GitHub integration first.",

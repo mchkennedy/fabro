@@ -23,7 +23,7 @@ use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::server::{AppState, PaginationParams};
 
-fn demo_principal() -> Principal {
+pub(super) fn demo_principal() -> Principal {
     Principal::user(
         IdpIdentity::new("fabro:demo", "demo").expect("demo identity should be valid"),
         "demo".to_string(),
