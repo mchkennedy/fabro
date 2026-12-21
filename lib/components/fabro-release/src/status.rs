@@ -14,6 +14,9 @@ pub enum ReleaseStatus {
     InProgress,
     /// The release run waits for a person's answer.
     WaitingForApproval,
+    /// The release was approved, and its tag follows the merge of the pull
+    /// request its run opened.
+    Approved,
     /// The release run ended and there is no tag.
     Failed,
     /// The tag is on GitHub.
@@ -28,6 +31,9 @@ pub struct ReleaseFacts {
     pub cancelled:  bool,
     /// The release's tag exists on GitHub.
     pub tag_exists: bool,
+    /// The release run opened a pull request with the approved release, and
+    /// its merge can still publish it.
+    pub approved:   bool,
     /// The status of the release run. `None` when the release was not cut,
     /// or its run was deleted.
     pub run:        Option<RunStatus>,
@@ -35,7 +41,8 @@ pub struct ReleaseFacts {
 
 /// The status `facts` add up to. The tag comes first: a published release is
 /// published whatever its record or its run says. A run that ended well
-/// without a tag did not publish either, so it is a failure.
+/// without a tag did not publish either, so it is a failure, unless a merge
+/// is what publishes the release.
 #[must_use]
 pub fn derive_status(facts: ReleaseFacts) -> ReleaseStatus {
     if facts.tag_exists {
@@ -48,6 +55,7 @@ pub fn derive_status(facts: ReleaseFacts) -> ReleaseStatus {
         None => ReleaseStatus::Planned,
         Some(RunStatus::Blocked { .. }) => ReleaseStatus::WaitingForApproval,
         Some(run) if run.is_active() => ReleaseStatus::InProgress,
+        Some(RunStatus::Succeeded { .. }) if facts.approved => ReleaseStatus::Approved,
         Some(_) => ReleaseStatus::Failed,
     }
 }
@@ -62,6 +70,7 @@ mod tests {
         derive_status(ReleaseFacts {
             cancelled,
             tag_exists,
+            approved: false,
             run,
         })
     }
@@ -124,6 +133,30 @@ mod tests {
                 "{run:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_approved_release_waits_for_its_merge_until_it_is_tagged_or_cancelled() {
+        let status = |cancelled, tag_exists, run| {
+            derive_status(ReleaseFacts {
+                cancelled,
+                tag_exists,
+                approved: true,
+                run: Some(run),
+            })
+        };
+        let succeeded = RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        };
+        assert_eq!(status(false, false, succeeded), ReleaseStatus::Approved);
+        assert_eq!(status(false, true, succeeded), ReleaseStatus::Published);
+        assert_eq!(status(true, false, succeeded), ReleaseStatus::Cancelled);
+        // Cut again, the new run decides.
+        assert_eq!(
+            status(false, false, RunStatus::Running),
+            ReleaseStatus::InProgress
+        );
+        assert_eq!(status(false, false, FAILED), ReleaseStatus::Failed);
     }
 
     #[test]

@@ -25,6 +25,7 @@ export function makeRelease(overrides: Partial<Release> = {}): Release {
     target_date: null,
     status: "planned",
     run: null,
+    pull_request: null,
     base_tag: null,
     head_sha: null,
     publication: null,

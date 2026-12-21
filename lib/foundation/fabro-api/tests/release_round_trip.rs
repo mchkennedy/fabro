@@ -57,6 +57,7 @@ fn release_api_types_are_the_domain_types() {
     assert_same::<types::ReleaseRun, fabro_release::ReleaseRun>();
     assert_same::<types::ReleaseRunStage, fabro_release::ReleaseRunStage>();
     assert_same::<types::ReleasePublication, fabro_release::ReleasePublication>();
+    assert_same::<types::ReleasePullRequest, fabro_release::ReleasePullRequest>();
     assert_same::<types::ReleaseChange, fabro_release::ReleaseChange>();
     assert_same::<types::ReleaseChangeAuthor, fabro_release::ReleaseChangeAuthor>();
     assert_same::<types::ReleaseChangePullRequest, fabro_release::ReleaseChangePullRequest>();
@@ -157,6 +158,15 @@ fn publication() -> Value {
     })
 }
 
+fn release_pull_request() -> Value {
+    json!({
+        "number": 143,
+        "url": "https://github.com/acme/web-app/pull/143",
+        "state": "open",
+        "problem": "pull request #143 merges into next and not into main"
+    })
+}
+
 fn release() -> Value {
     json!({
         "id": "01kd0xw7v4q3z8m2n5p6r7s8t9",
@@ -171,6 +181,7 @@ fn release() -> Value {
         "target_date": "2027-01-15",
         "status": "waiting_for_approval",
         "run": run(),
+        "pull_request": release_pull_request(),
         "base_tag": "v1.3.0",
         "head_sha": SHA,
         "publication": publication(),
@@ -275,6 +286,7 @@ fn outside_release() -> Value {
         "target_date": null,
         "status": "published",
         "run": null,
+        "pull_request": null,
         "base_tag": null,
         "head_sha": SHA,
         "publication": { "commit": SHA, "url": null, "published_at": null, "notes": null },
@@ -295,6 +307,7 @@ fn release_types_and_schemas_agree() {
     assert_parity::<types::ReleaseRun>("ReleaseRun", &run());
     assert_parity::<types::ReleaseRunStage>("ReleaseRunStage", &run()["stage"]);
     assert_parity::<types::ReleasePublication>("ReleasePublication", &publication());
+    assert_parity::<types::ReleasePullRequest>("ReleasePullRequest", &release_pull_request());
     assert_parity::<types::ReleaseChange>("ReleaseChange", &change());
     assert_parity::<types::ReleaseChange>("ReleaseChange", &bare_change());
     assert_parity::<types::ReleaseChangeAuthor>("ReleaseChangeAuthor", &change()["author"]);
@@ -441,6 +454,7 @@ fn enum_values_are_the_schema_ones() {
         "planned",
         "in_progress",
         "waiting_for_approval",
+        "approved",
         "failed",
         "published",
         "cancelled",

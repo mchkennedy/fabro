@@ -21,8 +21,8 @@ use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
 use fabro_types::{Principal, RunStatusKind};
 use serde_json::Value;
 
-use super::AppState;
 use super::handler::projects::{self, ProjectLaunch};
+use super::{AppState, releases};
 
 /// What a webhook delivery or polled item carries, normalized.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +289,7 @@ pub(crate) async fn handle_push(state: &AppState, repository: &str, branch: &str
         if project.default_branch == branch {
             state.project_catalogs.forget(&project.id);
         }
+        releases::publish::look_after_push(state, &project.id).await;
     }
 }
 

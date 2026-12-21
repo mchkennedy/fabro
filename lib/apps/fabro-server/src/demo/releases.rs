@@ -16,10 +16,11 @@ use fabro_api::types::{
 };
 use fabro_project::Project;
 use fabro_release::{
-    Release, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList, ReleaseChangePullRequest,
-    ReleaseChangeRun, ReleaseDraft, ReleasePublication, ReleaseReplace, ReleaseRevision,
-    ReleaseRun, ReleaseRunStage, ReleaseSchedule, ReleaseStatus, ReleaseTrack, ReleaseTrackDraft,
-    ReleaseTrackReplace, ReleaseVersionScheme, TrackCut, UnreleasedChanges, UntrackedTag,
+    PullRequestState, Release, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList,
+    ReleaseChangePullRequest, ReleaseChangeRun, ReleaseDraft, ReleasePublication,
+    ReleasePullRequest, ReleaseReplace, ReleaseRevision, ReleaseRun, ReleaseRunStage,
+    ReleaseSchedule, ReleaseStatus, ReleaseTrack, ReleaseTrackDraft, ReleaseTrackReplace,
+    ReleaseVersionScheme, TrackCut, UnreleasedChanges, UntrackedTag,
 };
 use fabro_types::{
     BlockedReason, FailureReason, InterviewOption, InterviewQuestionRecord, QuestionType, Run,
@@ -243,6 +244,7 @@ fn planned(project: &Project, id: &str, version: &str) -> Release {
         target_date:  None,
         status:       ReleaseStatus::Planned,
         run:          None,
+        pull_request: None,
         base_tag:     None,
         head_sha:     None,
         publication:  None,
@@ -436,6 +438,25 @@ fn releases(project: &Project) -> Vec<Release> {
         }),
         ..planned(project, BETA_DUE_ID, "1.5.0-beta.1")
     });
+    let approved = {
+        let run = run(105, "v1.4.2", RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        });
+        Release {
+            status: ReleaseStatus::Approved,
+            pull_request: Some(ReleasePullRequest {
+                number:  414,
+                url:     format!("https://github.com/{}/pull/414", project.repository),
+                state:   PullRequestState::Open,
+                problem: None,
+            }),
+            ..cut(
+                planned(project, "01kjzv00000000000000000142", "1.4.2"),
+                run,
+                unreleased_changes(project)[1..].to_vec(),
+            )
+        }
+    };
     let failed = {
         let mut run = run(103, "v1.4.1", RunStatus::Failed {
             reason: FailureReason::WorkflowError,
@@ -492,6 +513,7 @@ fn releases(project: &Project) -> Vec<Release> {
         in_progress,
         future,
         failed,
+        approved,
         earlier_beta(
             project,
             "1.4.0-beta.2",
@@ -871,7 +893,7 @@ pub(crate) async fn cut_release(
         ReleaseStatus::InProgress | ReleaseStatus::WaitingForApproval => {
             Some(("the release has a run in progress", "release_run_active"))
         }
-        ReleaseStatus::Planned | ReleaseStatus::Failed => None,
+        ReleaseStatus::Planned | ReleaseStatus::Approved | ReleaseStatus::Failed => None,
     };
     if let Some((message, code)) = refusal {
         return Err(ApiError::with_code(StatusCode::CONFLICT, message, code));

@@ -420,6 +420,7 @@ export * from './release-cut-refusal';
 export * from './release-plan';
 export * from './release-project-settings';
 export * from './release-publication';
+export * from './release-pull-request';
 export * from './release-reconciliation';
 export * from './release-run';
 export * from './release-run-stage';

@@ -2,17 +2,18 @@
 //! has its commits, tags, releases and pull requests.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::RawQuery;
-use axum::http::{Request, header};
+use axum::http::{Method, Request, Uri, header};
 use chrono::Utc;
 use fabro_static::EnvVars;
 use fabro_store::{RunProjection, RunSummaryStore};
 use fabro_types::{
     Conclusion, DirtyStatus, FailureReason, GitContext, GitRunTarget, RunId, RunStatus,
-    StageOutcome, SuccessReason, test_support as types_test_support,
+    StageHandler, StageOutcome, SuccessReason, test_support as types_test_support,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -75,6 +76,14 @@ pub(super) struct FakeRepository {
     /// Paths that answer 403.
     pub(super) refused:  Vec<&'static str>,
     pub(super) requests: Vec<String>,
+    /// Pull requests by number, as one is read.
+    pub(super) proposed: BTreeMap<u64, Value>,
+    /// The tree of each commit that shares one with another.
+    pub(super) trees:    BTreeMap<String, String>,
+    /// Tag objects without a ref yet.
+    pub(super) objects:  BTreeMap<String, String>,
+    /// What was written: the method and the path, and what for.
+    pub(super) written:  Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -155,12 +164,100 @@ impl FakeGitHub {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let github = self.clone();
-        let app = Router::new().fallback(move |uri: axum::http::Uri, RawQuery(query): RawQuery| {
-            let github = github.clone();
-            async move { github.answer(uri.path(), query.as_deref().unwrap_or_default()) }
-        });
+        let app = Router::new().fallback(
+            move |method: Method, uri: Uri, RawQuery(query): RawQuery, body: Bytes| {
+                let github = github.clone();
+                async move {
+                    if method == Method::GET {
+                        github.answer(uri.path(), query.as_deref().unwrap_or_default())
+                    } else {
+                        let body = serde_json::from_slice(&body).unwrap();
+                        github.write(&method, uri.path(), &body)
+                    }
+                }
+            },
+        );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         format!("http://{address}")
+    }
+
+    /// A pull request with `commit`, open against `main`.
+    pub(super) fn propose(&self, number: u64, commit: &str) {
+        self.with(|repository| {
+            repository.proposed.insert(
+                number,
+                json!({
+                    "state": "open",
+                    "merged_at": null,
+                    "merge_commit_sha": sha(999),
+                    "head": { "sha": commit },
+                    "base": { "ref": "main" },
+                }),
+            );
+        });
+    }
+
+    pub(super) fn close(&self, number: u64, merged_as: Option<&str>) {
+        self.with(|repository| {
+            let pull = repository.proposed.get_mut(&number).unwrap();
+            pull["state"] = json!("closed");
+            if let Some(commit) = merged_as {
+                pull["merged_at"] = json!("2026-12-20T10:00:00Z");
+                pull["merge_commit_sha"] = json!(commit);
+            }
+        });
+    }
+
+    /// What was written since the last call.
+    pub(super) fn take_written(&self) -> Vec<String> {
+        self.with(|repository| std::mem::take(&mut repository.written))
+    }
+
+    fn write(&self, method: &Method, path: &str, body: &Value) -> Response {
+        self.with(|repository| {
+            let path = path.strip_prefix("/repos/acme/app").unwrap();
+            if repository
+                .refused
+                .iter()
+                .any(|refused| *refused == format!("{method} {path}"))
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "message": "Resource not accessible by integration" })),
+                )
+                    .into_response();
+            }
+            let text = |field: &str| body[field].as_str().unwrap().to_string();
+            match path {
+                "/git/tags" => {
+                    let object = format!("object-{}", repository.objects.len());
+                    repository
+                        .written
+                        .push(format!("tag object: {}", text("message")));
+                    repository.objects.insert(object.clone(), text("object"));
+                    (StatusCode::CREATED, Json(json!({ "sha": object }))).into_response()
+                }
+                "/git/refs" => {
+                    let commit = repository.objects[&text("sha")].clone();
+                    let tag = text("ref").replace("refs/tags/", "");
+                    repository.written.push(format!("tag {tag} at {commit}"));
+                    repository.tags.push((tag, commit));
+                    (StatusCode::CREATED, Json(json!({}))).into_response()
+                }
+                "/releases" => {
+                    let tag = text("tag_name");
+                    repository.written.push(format!("release {tag}"));
+                    let mut release = body.clone();
+                    release["id"] = json!(repository.releases.len());
+                    release["html_url"] =
+                        json!(format!("https://github.com/acme/app/releases/tag/{tag}"));
+                    release["published_at"] = json!("2026-12-20T10:00:00Z");
+                    repository.releases.push(release);
+                    (StatusCode::CREATED, Json(json!({}))).into_response()
+                }
+                _ => panic!("the fake GitHub does not know {method} {path}"),
+            }
+        })
     }
 
     pub(super) fn answer(&self, path: &str, query: &str) -> Response {
@@ -209,6 +306,39 @@ impl FakeRepository {
             let open = self.open.iter().map(|number| json!({ "number": number }));
             return Json(page(open.collect())).into_response();
         }
+        if let Some(number) = path.strip_prefix("/pulls/") {
+            return Json(self.proposed[&number.parse().unwrap()].clone()).into_response();
+        }
+        if let Some(id) = path.strip_prefix("/git/commits/") {
+            let Some(commit) = self.commits.get(id) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let parents = commit.parents.iter().map(|sha| json!({ "sha": sha }));
+            return Json(json!({
+                "message": commit.message,
+                "parents": parents.collect::<Vec<_>>(),
+                "tree": { "sha": self.trees.get(id).map_or(id, String::as_str) },
+            }))
+            .into_response();
+        }
+        if let Some(tag) = path.strip_prefix("/git/ref/tags/") {
+            return match self.tags.iter().find(|(name, _)| name == tag) {
+                Some((_, commit)) => {
+                    Json(json!({ "object": { "type": "commit", "sha": commit } })).into_response()
+                }
+                None => StatusCode::NOT_FOUND.into_response(),
+            };
+        }
+        if let Some(tag) = path.strip_prefix("/releases/tags/") {
+            return match self
+                .releases
+                .iter()
+                .find(|release| release["tag_name"] == tag)
+            {
+                Some(release) => Json(release.clone()).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            };
+        }
         if path == "/releases" {
             return Json(page(self.releases.clone())).into_response();
         }
@@ -229,8 +359,17 @@ impl FakeRepository {
                 .filter(|(id, _)| !known.contains(id))
                 .map(|(_, commit)| commit)
                 .collect::<Vec<_>>();
-            return Json(json!({ "total_commits": commits.len(), "commits": page(commits) }))
-                .into_response();
+            let status = if base == head {
+                "identical"
+            } else if self.reachable(head).iter().any(|id| id == base) {
+                "ahead"
+            } else {
+                "diverged"
+            };
+            return Json(json!({
+                "status": status, "total_commits": commits.len(), "commits": page(commits),
+            }))
+            .into_response();
         }
         if path == "/commits" {
             let mut commits = self
@@ -462,7 +601,24 @@ impl Fixture {
                 .unwrap();
             return;
         }
-        // Only the engine records a success, and no engine runs here.
+        self.succeed(run_id, None).await;
+    }
+
+    /// End a run whose workflow opened pull request `number` with the release
+    /// commit `commit`.
+    pub(super) async fn end_proposing(&self, run_id: &str, number: u64, commit: &str) {
+        self.github.propose(number, commit);
+        let url = format!("https://github.com/acme/app/pull/{number}");
+        let updates = json!({ "context_updates": {
+            "release_approval": "waiting",
+            "release_pull_request": { "number": number, "url": url, "commit": commit },
+        }});
+        let output = format!("Merge {url} to publish it\n{updates}\n");
+        self.succeed(run_id.parse().unwrap(), Some(output)).await;
+    }
+
+    /// Only the engine records a success, and no engine runs here.
+    async fn succeed(&self, run_id: RunId, proposed: Option<String>) {
         let mut projection = self
             .state
             .load_run_projection(&run_id)
@@ -478,6 +634,11 @@ impl Fixture {
             StageOutcome::Succeeded,
             None,
         ));
+        if let Some(output) = proposed {
+            let stage = projection.stage_entry("propose", 1, NonZeroU32::MIN);
+            stage.handler = Some(StageHandler::Command);
+            stage.output = Some(output);
+        }
         self.store_run(&projection).await;
     }
 

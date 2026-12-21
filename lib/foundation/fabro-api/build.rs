@@ -842,6 +842,11 @@ fn main() {
         ("ReleaseRun", "fabro_release::ReleaseRun", &[]),
         ("ReleaseRunStage", "fabro_release::ReleaseRunStage", &[]),
         (
+            "ReleasePullRequest",
+            "fabro_release::ReleasePullRequest",
+            &[],
+        ),
+        (
             "ReleasePublication",
             "fabro_release::ReleasePublication",
             &[],

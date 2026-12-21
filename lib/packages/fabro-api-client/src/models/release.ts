@@ -27,6 +27,9 @@ import type { ReleasePlan } from './release-plan';
 import type { ReleasePublication } from './release-publication';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ReleasePullRequest } from './release-pull-request';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ReleaseRun } from './release-run';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -69,6 +72,7 @@ export interface Release {
     'target_date': string | null;
     'status': ReleaseStatus;
     'run': ReleaseRun | null;
+    'pull_request': ReleasePullRequest | null;
     /**
      * The release this one follows on its track. Null before the cut, and for the first release of a track.
      */

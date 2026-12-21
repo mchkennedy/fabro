@@ -113,9 +113,53 @@ pub fn describe_commit(message: &str) -> CommitMessage {
     }
 }
 
+/// Whether a commit is a release's own, which the release workflow made to
+/// keep the changelog and the version in the repository, or the merge of the
+/// pull request it opened with that commit.
+#[must_use]
+pub fn is_release_commit(message: &str) -> bool {
+    let mut lines = message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let merge = lines
+        .next()
+        .and_then(|first| first.strip_prefix("Merge pull request #"))
+        .and_then(|rest| rest.split_once(" from "))
+        .and_then(|(_, branch)| branch.split_once('/'))
+        .is_some_and(|(_, branch)| branch.starts_with("fabro/release/"));
+    merge
+        || lines
+            .next_back()
+            .is_some_and(|last| last.starts_with("Fabro-Release: "))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::describe_commit;
+    use super::{describe_commit, is_release_commit};
+
+    #[test]
+    fn a_release_does_not_list_its_own_commit() {
+        for (message, expected) in [
+            ("Release 1.4.0\n\nFaster.\n\nFabro-Release: v1.4.0\n", true),
+            (
+                "Release v1.4.0 (#9)\n\nFaster.\n\nFabro-Release: v1.4.0",
+                true,
+            ),
+            (
+                "Merge pull request #9 from acme/fabro/release/v1.4.0\n\nRelease v1.4.0",
+                true,
+            ),
+            (
+                "Merge pull request #9 from acme/release/v1.4.0\n\nRelease",
+                false,
+            ),
+            ("Read the trailer\n\nFabro-Release: is it\n\nMore.", false),
+            ("Release 1.4.0", false),
+        ] {
+            assert_eq!(is_release_commit(message), expected, "{message}");
+        }
+    }
 
     #[test]
     fn a_commit_message_gives_the_title_and_the_pull_request() {

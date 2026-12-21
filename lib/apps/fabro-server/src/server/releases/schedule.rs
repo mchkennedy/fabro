@@ -1,13 +1,14 @@
 //! What happens to releases without anyone asking: a dated release is cut
-//! when it is due, and once a release is published the next one is planned
-//! and what it does not have is moved there.
+//! when it is due, an approved one is published when its pull request has
+//! merged, and once a release is published the next one is planned and what it
+//! does not have is moved there.
 //!
 //! The automation scheduler calls [`run_round`] with the time, at least every
 //! half minute. Everything a round decides from is stored, so a round after a
 //! restart does what the ones that were missed would have.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::body::to_bytes;
 use axum::http::HeaderMap;
@@ -20,11 +21,12 @@ use fabro_release::{
     ReleaseRecord, ReleaseSchedule, ReleaseStatus, ReleaseStoreError, ReleaseTrack,
     StoredCarryOver, TrackCut,
 };
-use fabro_types::{IdpIdentity, Principal, SystemActorKind};
+use fabro_types::{IdpIdentity, Principal, RunStatus, SystemActorKind};
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::planning::Planning;
+use super::publish::{Problem, Problems};
 use super::{Board, CutRequest, collect, cut_runs, find_track, hold};
 use crate::server::{ApiError, AppState, StatusCode};
 
@@ -37,6 +39,9 @@ const WATCHED_FOR: TimeDelta = TimeDelta::days(7);
 const LOOK_AGAIN_AFTER: TimeDelta = TimeDelta::hours(1);
 /// How long until GitHub or a planning provider that failed is asked again.
 const ASK_AGAIN_AFTER: TimeDelta = TimeDelta::minutes(10);
+/// How long until the pull request of an approved release is looked at again.
+/// A push to the repository has it looked at at once, where webhooks arrive.
+const MERGE_AGAIN_AFTER: TimeDelta = TimeDelta::minutes(5);
 /// The most of a refusal's body that is read.
 const MAX_REFUSAL_BYTES: usize = 64 * 1024;
 
@@ -44,11 +49,13 @@ const MAX_REFUSAL_BYTES: usize = 64 * 1024;
 #[derive(Default)]
 pub(super) struct Schedule {
     /// Held for a round, so that a slow one is not run twice.
-    round:  AsyncMutex<()>,
+    round:    AsyncMutex<()>,
     /// The projects seen with a published release that is not settled.
-    marked: Mutex<HashSet<ProjectId>>,
+    marked:   Mutex<HashSet<ProjectId>>,
     /// The releases that are left alone until a time.
-    later:  Mutex<HashMap<ReleaseId, DateTime<Utc>>>,
+    later:    Mutex<HashMap<ReleaseId, DateTime<Utc>>>,
+    /// Why approved releases were not published.
+    problems: Mutex<Problems>,
 }
 
 impl Schedule {
@@ -69,6 +76,18 @@ impl Schedule {
             .lock()
             .expect("release schedule lock")
             .insert(id.clone(), until);
+    }
+
+    /// Look at `ids` in the next round, whatever was found before.
+    pub(super) fn look_now<'r>(&self, ids: impl IntoIterator<Item = &'r ReleaseId>) {
+        let mut later = self.later.lock().expect("release schedule lock");
+        for id in ids {
+            later.remove(id);
+        }
+    }
+
+    pub(super) fn problems(&self) -> MutexGuard<'_, Problems> {
+        self.problems.lock().expect("release schedule lock")
     }
 
     fn is_put_off(&self, id: &ReleaseId, now: DateTime<Utc>) -> bool {
@@ -222,17 +241,31 @@ async fn cut_now(
         return Ok(());
     }
     // Two releases of one track would be cut from almost the same commit.
-    let busy = board.records.iter().find(|other| {
-        other.track_id == record.track_id
-            && board
+    let busy = board
+        .records
+        .iter()
+        .filter(|other| other.track_id == record.track_id && other.id != record.id)
+        .find_map(|other| {
+            let doing = if board
                 .run_of(other)
                 .is_some_and(|run| run.lifecycle.status.is_active())
-    });
-    if let Some(busy) = busy {
+            {
+                "is being cut"
+            } else if board.is_approved(&other.id) {
+                "waits for its pull request to merge"
+            } else {
+                return None;
+            };
+            Some(format!(
+                "release {} of the same track {doing}",
+                other.version
+            ))
+        });
+    if let Some(detail) = busy {
         return Err(CutRefusal {
-            code:   "release_track_busy".to_string(),
-            detail: format!("release {} of the same track is being cut", busy.version),
-            at:     now,
+            code: "release_track_busy".to_string(),
+            detail,
+            at: now,
         });
     }
     let request = CutRequest {
@@ -278,8 +311,10 @@ async fn refusal_of(response: Response) -> (String, String) {
 
 // -- After a publication ----------------------------------------------------
 
-/// Settle the published releases of the projects that were marked, and of
-/// the `cuts` whose run ended lately.
+/// Publish the releases whose pull request has merged and settle the published
+/// ones, in the projects that were marked and in those of the `cuts` whose run
+/// ended lately. One whose run ended well may wait for a merge for as long as
+/// people like.
 async fn settle_published(state: &Arc<AppState>, cuts: Vec<ReleaseRecord>, now: DateTime<Utc>) {
     let due = &state.releases.due;
     let mut projects = due.take_marked().into_iter().collect::<BTreeSet<_>>();
@@ -298,8 +333,13 @@ async fn settle_published(state: &Arc<AppState>, cuts: Vec<ReleaseRecord>, now: 
                 .as_ref()
                 .and_then(|cut| runs.get(&cut.run_id))
                 .filter(|run| !run.lifecycle.status.is_active())
-                .and_then(|run| run.timestamps.completed_at)
-                .is_some_and(|at| now.signed_duration_since(at) < WATCHED_FOR)
+                .is_some_and(|run| {
+                    matches!(run.lifecycle.status, RunStatus::Succeeded { .. })
+                        || run
+                            .timestamps
+                            .completed_at
+                            .is_some_and(|at| now.signed_duration_since(at) < WATCHED_FOR)
+                })
                 && !due.is_put_off(&record.id, now)
         })
         .collect::<Vec<_>>();
@@ -307,35 +347,48 @@ async fn settle_published(state: &Arc<AppState>, cuts: Vec<ReleaseRecord>, now: 
 
     for id in projects {
         let watched = ended.iter().filter(|record| record.project_id == id);
-        if let Err(err) = settle_project(state, &id, now).await {
-            tracing::warn!(
-                error = %err,
-                project = %id,
-                "The releases of a project were not looked at for a publication"
-            );
-            for record in watched {
-                due.put_off(&record.id, now + ASK_AGAIN_AFTER);
+        let waiting = match settle_project(state, &id, now).await {
+            Ok(waiting) => waiting,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    project = %id,
+                    "The releases of a project were not looked at for a publication"
+                );
+                for record in watched {
+                    due.put_off(&record.id, now + ASK_AGAIN_AFTER);
+                }
+                continue;
             }
-            continue;
-        }
+        };
         for record in watched {
-            // Settled ones are not listed again; one without a tag failed.
+            // Settled ones are not listed again; one without a tag failed, or
+            // waits for its merge.
             if !due.is_put_off(&record.id, now) {
-                due.put_off(&record.id, now + LOOK_AGAIN_AFTER);
+                let after = if waiting.contains(&record.id) {
+                    MERGE_AGAIN_AFTER
+                } else {
+                    LOOK_AGAIN_AFTER
+                };
+                due.put_off(&record.id, now + after);
             }
         }
     }
 }
 
+/// Returns the releases that are approved and wait for their merge.
 async fn settle_project(
     state: &Arc<AppState>,
     id: &ProjectId,
     now: DateTime<Utc>,
-) -> Result<(), ApiError> {
+) -> Result<HashSet<ReleaseId>, ApiError> {
     let Some(project) = state.project_store().get(id).await? else {
-        return Ok(());
+        return Ok(HashSet::new());
     };
     let mut board = Board::read(state, &project, false, now).await?;
+    if publish_landed(state, &board, now).await? {
+        board = Board::read(state, &project, false, now).await?;
+    }
     let due = &state.releases.due;
     for record in board.unsettled() {
         if due.is_put_off(&record.id, now) {
@@ -352,7 +405,56 @@ async fn settle_project(
             due.put_off(&record.id, now + ASK_AGAIN_AFTER);
         }
     }
-    Ok(())
+    Ok(board
+        .records
+        .iter()
+        .filter(|record| board.is_approved(&record.id))
+        .map(|record| record.id.clone())
+        .collect())
+}
+
+/// Publish the approved releases of `board` whose pull request has merged.
+/// Returns whether one was, or may have been.
+async fn publish_landed(
+    state: &Arc<AppState>,
+    board: &Board<'_>,
+    now: DateTime<Utc>,
+) -> Result<bool, ApiError> {
+    let due = &state.releases.due;
+    let mut published = false;
+    for record in board.landed() {
+        if due.is_put_off(&record.id, now) {
+            continue;
+        }
+        let _held = hold(state, &record.id).await;
+        // Someone may have cancelled it or cut it again meanwhile.
+        let stored = state
+            .release_store()
+            .get(&record.project_id, &record.id)
+            .await?;
+        if stored.is_none_or(|stored| {
+            stored.cut != record.cut || stored.cancelled_at != record.cancelled_at
+        }) {
+            continue;
+        }
+        published = true;
+        let Err(problem) = board.publish(&record).await else {
+            continue;
+        };
+        tracing::warn!(
+            project = %record.project_id,
+            release = %record.id,
+            ?problem,
+            "An approved release whose pull request has merged was not published"
+        );
+        match problem {
+            Problem::Failed(_) => due.put_off(&record.id, now + ASK_AGAIN_AFTER),
+            // One with a tag is published all the same, and is settled.
+            Problem::Refused(_) if board.is_published(&record)? => {}
+            Problem::Refused(_) => due.put_off(&record.id, now + LOOK_AGAIN_AFTER),
+        }
+    }
+    Ok(published)
 }
 
 impl Board<'_> {

@@ -92,6 +92,8 @@ describe("releases", () => {
     const cancelled = makeRelease({ version: "1.3.0", status: "cancelled" });
     expect(headlineRelease([planned, running, waiting, published])).toBe(waiting);
     expect(headlineRelease([planned, running, published])).toBe(running);
+    const approved = makeRelease({ status: "approved" });
+    expect(headlineRelease([planned, approved, published])).toBe(approved);
     expect(headlineRelease([planned, published])).toBe(planned);
     expect(headlineRelease([cancelled, published])).toBe(published);
     expect(headlineRelease([cancelled])).toBeUndefined();

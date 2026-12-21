@@ -453,6 +453,7 @@ models/release-cut-refusal.ts
 models/release-plan.ts
 models/release-project-settings.ts
 models/release-publication.ts
+models/release-pull-request.ts
 models/release-reconciliation.ts
 models/release-run-stage.ts
 models/release-run.ts

@@ -13,6 +13,7 @@ export const RELEASE_STATUS_LABELS: Record<ReleaseStatus, string> = {
   planned: "Planned",
   in_progress: "In progress",
   waiting_for_approval: "Waiting for approval",
+  approved: "Approved",
   failed: "Failed",
   published: "Published",
   cancelled: "Cancelled",
@@ -23,6 +24,7 @@ export const RELEASE_STATUS_CLASSES: Record<ReleaseStatus, string> = {
   planned: "text-fg-3",
   in_progress: "text-teal-500",
   waiting_for_approval: "text-amber",
+  approved: "text-teal-500",
   failed: "text-coral",
   published: "text-mint",
   cancelled: "text-fg-muted",
@@ -58,6 +60,11 @@ export function canCutRelease(release: Release): boolean {
   return release.recorded && (release.status === "planned" || release.status === "failed");
 }
 
+/** Whether a release that is not out can be called off: no run is going. */
+export function canCancelRelease(release: Release): boolean {
+  return canCutRelease(release) || release.status === "approved";
+}
+
 /** The runs behind `releases` that are going. */
 export function activeRunIds(releases: readonly Release[]): string[] {
   return releases.flatMap((release) =>
@@ -67,13 +74,15 @@ export function activeRunIds(releases: readonly Release[]): string[] {
 
 /**
  * The release a project's overview shows: the one waiting for a person, else
- * the one being cut, else the next planned one, else the last published one.
+ * the one being cut, else the approved one whose pull request has to merge,
+ * else the next planned one, else the last published one.
  * `releases` is in the server's order.
  */
 export function headlineRelease(releases: readonly Release[]): Release | undefined {
   return (
     releases.find((release) => release.status === "waiting_for_approval")
     ?? releases.find((release) => release.status === "in_progress")
+    ?? releases.find((release) => release.status === "approved")
     ?? releases.find(isReleaseOpen)
     ?? releases.find((release) => release.status === "published")
   );

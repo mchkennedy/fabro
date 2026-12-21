@@ -15,13 +15,14 @@
 
 
 /**
- * Where a release is, worked out from its run and from GitHub on each request and never stored. The first that applies:  - `published`: its tag is on GitHub (`publication` is set). - `cancelled`: it was cancelled (`cancelled_at` is set). - `planned`: it was not cut, or its run was deleted. - `waiting_for_approval`: its run waits for an answer   (`run.question` is set). - `in_progress`: its run is active (`run.stage` is the current stage,   once there is one). - `failed`: its run ended and the tag is not on GitHub   (`run.failure` says why). It can be cut again.
+ * Where a release is, worked out from its run and from GitHub on each request and never stored. The first that applies:  - `published`: its tag is on GitHub (`publication` is set). - `cancelled`: it was cancelled (`cancelled_at` is set). - `planned`: it was not cut, or its run was deleted. - `waiting_for_approval`: its run waits for an answer   (`run.question` is set). - `in_progress`: its run is active (`run.stage` is the current stage,   once there is one). - `approved`: its run opened a pull request with the approved release   and ended well (`pull_request` is set). The tag and the GitHub   Release follow the merge. - `failed`: its run ended and the tag is not on GitHub   (`run.failure` says why). So is an approved release whose pull   request was closed, or merged in a way that left no commit with the   approved files. It can be cut again.
  */
 
 export const ReleaseStatus = {
     PLANNED: 'planned',
     IN_PROGRESS: 'in_progress',
     WAITING_FOR_APPROVAL: 'waiting_for_approval',
+    APPROVED: 'approved',
     FAILED: 'failed',
     PUBLISHED: 'published',
     CANCELLED: 'cancelled'

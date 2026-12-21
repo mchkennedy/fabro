@@ -10,9 +10,11 @@
 //! published release are stored, so a release is worked out once.
 //!
 //! What is planned into a release is in [`planning`], and cutting releases on
-//! their dates in [`schedule`].
+//! their dates in [`schedule`]. A release that is published by the merge of a
+//! pull request is in [`publish`].
 
 pub(in crate::server) mod planning;
+pub(in crate::server) mod publish;
 pub(in crate::server) mod schedule;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -22,6 +24,7 @@ use std::time::{Duration, Instant};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use fabro_github::publishing::{ProposedChange, ReleasePublisher};
 use fabro_github::releases::{
     self as github_releases, CommitPullRequest, GitHubRelease, GitTags, OpenPullRequests,
     ReleaseApiError,
@@ -33,6 +36,7 @@ use fabro_release::{
     ReleasePublication, ReleaseRecord, ReleaseRun, ReleaseRunStage, ReleaseStatus,
     ReleaseStoreError, ReleaseTrack, ReleaseTrackId, ReleaseVersion, StoredChanges, TagOwner,
     UnreleasedChanges, UntrackedTag, classify_tag, derive_status, describe_commit,
+    is_release_commit,
 };
 use fabro_store::KeyedMutex;
 use fabro_types::{Principal, PullRequestLink, Run, RunId};
@@ -117,6 +121,8 @@ struct RepositoryEntry {
     facts:      Option<Timed<Arc<RepositoryFacts>>>,
     heads:      HashMap<String, Timed<Option<String>>>,
     open:       Option<Timed<Arc<OpenPullRequests>>>,
+    /// The pull requests of approved releases.
+    proposed:   HashMap<u64, Timed<ProposedChange>>,
     /// Oldest first.
     ranges:     VecDeque<(RangeKey, Timed<Arc<Changes>>)>,
 }
@@ -146,6 +152,7 @@ impl ReleaseCache {
             entry.facts = None;
             entry.heads.clear();
             entry.open = None;
+            entry.proposed.clear();
         }
     }
 }
@@ -319,6 +326,8 @@ impl GitHubReader {
         let mut changes = range
             .commits
             .into_iter()
+            // They brought the changelog of a release, and are in it.
+            .filter(|commit| !is_release_commit(&commit.message))
             .map(|commit| {
                 let message = describe_commit(&commit.message);
                 RecordedChange {
@@ -543,6 +552,35 @@ impl<'a> CachedReader<'a> {
         Ok(open)
     }
 
+    /// The pull request of an approved release, read at most once a minute.
+    async fn proposed_change(&self, number: u64, refresh: bool) -> anyhow::Result<ProposedChange> {
+        let (generation, cached) = self.cache().with(self.repository(), |entry| {
+            (
+                entry.generation,
+                entry.proposed.get(&number).and_then(Timed::fresh),
+            )
+        });
+        if let (false, Some(pull)) = (refresh, cached) {
+            return Ok(pull);
+        }
+        let github = &self.github;
+        let pull = ReleasePublisher {
+            client:   &github.client,
+            base_url: github.host.base_url(),
+            token:    github.pull_request_token().await?,
+            owner:    &github.owner,
+            repo:     &github.repo,
+        }
+        .pull_request(number)
+        .await?;
+        self.cache().with(self.repository(), |entry| {
+            if entry.generation == generation {
+                entry.proposed.insert(number, Timed::new(pull.clone()));
+            }
+        });
+        Ok(pull)
+    }
+
     /// The changes between two commits, worked out once per pair. A list that
     /// is missing pull requests is worked out again after a minute.
     async fn changes(
@@ -599,14 +637,16 @@ struct TrackTag {
 
 /// Everything a project's releases are derived from, read once per request.
 pub(in crate::server) struct Board<'a> {
-    reader:  CachedReader<'a>,
-    tracks:  Vec<ReleaseTrack>,
-    records: Vec<ReleaseRecord>,
-    facts:   Arc<RepositoryFacts>,
+    reader:   CachedReader<'a>,
+    tracks:   Vec<ReleaseTrack>,
+    records:  Vec<ReleaseRecord>,
+    facts:    Arc<RepositoryFacts>,
     /// Each cut release's run, or the retry it was superseded by, by the id
     /// the cut recorded.
-    runs:    HashMap<RunId, Run>,
-    now:     DateTime<Utc>,
+    runs:     HashMap<RunId, Run>,
+    /// The approved releases that a merge publishes.
+    proposed: HashMap<ReleaseId, publish::Proposed>,
+    now:      DateTime<Utc>,
 }
 
 impl<'a> Board<'a> {
@@ -617,8 +657,8 @@ impl<'a> Board<'a> {
     ) -> Result<Self, ApiError> {
         let board = Self::read(state, project, refresh, Utc::now()).await?;
         // The one place that sees every publication, a tag made by hand
-        // included.
-        if board.has_unsettled() && state.releases.due.mark(&project.id) {
+        // included, and every merge.
+        if (board.has_unsettled() || board.has_landed()) && state.releases.due.mark(&project.id) {
             state.notify_automation_scheduler();
         }
         Ok(board)
@@ -651,12 +691,14 @@ impl<'a> Board<'a> {
         if ended_since {
             facts = reader.facts(true).await?;
         }
+        let proposed = publish::proposed(&reader, &records, &runs, &facts, refresh).await?;
         Ok(Self {
             reader,
             tracks,
             records,
             facts,
             runs,
+            proposed,
             now,
         })
     }
@@ -783,8 +825,20 @@ impl<'a> Board<'a> {
         let status = derive_status(ReleaseFacts {
             cancelled:  record.cancelled_at.is_some(),
             tag_exists: publication.is_some(),
+            approved:   self.is_approved(&record.id),
             run:        run.map(|run| run.lifecycle.status),
         });
+        let pull_request = self
+            .proposed
+            .get(&record.id)
+            .filter(|_| publication.is_none())
+            .map(|proposed| proposed.view(self.branch_of(track)));
+        let mut run = run.map(release_run);
+        if let (ReleaseStatus::Failed, Some(run), Some(pull_request)) =
+            (status, &mut run, &pull_request)
+        {
+            run.failure.clone_from(&pull_request.problem);
+        }
         let cut = record.cut.as_ref();
         let base_tag = match cut.and_then(|cut| cut.base_tag.clone()) {
             Some(base) => Some(base),
@@ -805,7 +859,8 @@ impl<'a> Board<'a> {
             prerelease: track.is_prerelease(),
             target_date: record.target_date,
             status,
-            run: run.map(release_run),
+            run,
+            pull_request,
             base_tag,
             head_sha: publication
                 .as_ref()
@@ -840,6 +895,7 @@ impl<'a> Board<'a> {
             target_date: None,
             status: ReleaseStatus::Published,
             run: None,
+            pull_request: None,
             base_tag: self.base_of(track, &tag.version),
             head_sha: publication
                 .as_ref()
@@ -1008,7 +1064,8 @@ impl<'a> Board<'a> {
         let Some(run) = &mut release.run else {
             return Ok(());
         };
-        if !run.status.is_active() && !failed {
+        // One that did not merge as it was approved says so already.
+        if run.failure.is_some() || (!run.status.is_active() && !failed) {
             return Ok(());
         }
         let projection = self
@@ -1541,6 +1598,7 @@ impl CutPlan {
                 text(self.base_tag.as_deref().unwrap_or_default()),
             ),
             ("head_sha".to_string(), text(&self.head)),
+            ("branch".to_string(), text(&self.branch)),
             ("track".to_string(), text(self.track.id.as_str())),
             (
                 "prerelease".to_string(),

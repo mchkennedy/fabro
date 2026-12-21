@@ -21,6 +21,16 @@ export function ReleaseStatusLabel({
   );
 }
 
+/** What an approved release waits for. */
+export function approvedDetail(release: Release): string {
+  const pull = release.pull_request;
+  if (pull?.problem) return pull.problem;
+  if (!pull) return "Published when its pull request merges";
+  return pull.state === "merged"
+    ? `Pull request #${pull.number} has merged, and the release is being published`
+    : `Published when pull request #${pull.number} merges`;
+}
+
 /** Where a release is, in the few words that fit under its name. */
 export function releaseDetail(release: Release): string | null {
   switch (release.status) {
@@ -28,6 +38,8 @@ export function releaseDetail(release: Release): string | null {
       return release.run?.stage ? `At ${release.run.stage.label}` : "Starting";
     case "waiting_for_approval":
       return "Read the draft notes and answer";
+    case "approved":
+      return approvedDetail(release);
     case "failed":
       return release.run?.failure ?? "The release run ended without publishing";
     default:

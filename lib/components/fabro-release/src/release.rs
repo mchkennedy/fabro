@@ -6,8 +6,8 @@ use fabro_types::{InterviewQuestionRecord, Principal, RunId, RunStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ReleaseChangeList, ReleaseId, ReleasePlan, ReleaseRevision, ReleaseStatus, ReleaseStoreError,
-    ReleaseTrackId, ReleaseValidationError,
+    PullRequestState, ReleaseChangeList, ReleaseId, ReleasePlan, ReleaseRevision, ReleaseStatus,
+    ReleaseStoreError, ReleaseTrackId, ReleaseValidationError,
 };
 
 const MAX_NAME_CHARS: usize = 200;
@@ -142,6 +142,8 @@ pub struct Release {
     pub target_date:  Option<NaiveDate>,
     pub status:       ReleaseStatus,
     pub run:          Option<ReleaseRun>,
+    /// The pull request whose merge publishes it, until it is published.
+    pub pull_request: Option<ReleasePullRequest>,
     pub base_tag:     Option<String>,
     pub head_sha:     Option<String>,
     pub publication:  Option<ReleasePublication>,
@@ -200,6 +202,17 @@ pub struct ReleaseRun {
 pub struct ReleaseRunStage {
     pub id:    String,
     pub label: String,
+}
+
+/// The pull request an approved release waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleasePullRequest {
+    pub number:  u64,
+    pub url:     String,
+    pub state:   PullRequestState,
+    /// What keeps its merge from publishing the release.
+    pub problem: Option<String>,
 }
 
 /// A release as it is on GitHub.

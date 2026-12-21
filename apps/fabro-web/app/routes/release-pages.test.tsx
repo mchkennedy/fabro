@@ -452,6 +452,26 @@ describe("A release", () => {
     expect(buttonsByText(tree)["Approve"]).toBeUndefined();
   });
 
+  test("approved: which pull request publishes it, and what is in its way", async () => {
+    const pull = {
+      number: 9,
+      url: "https://github.com/acme/app/pull/9",
+      state: "open" as const,
+      problem: null,
+    };
+    for (const [pull_request, says] of [
+      [pull, "Published when pull request #9 merges."],
+      [{ ...pull, state: "merged" as const }, "is being published."],
+      [{ ...pull, problem: "Pull request #9 merges into next." }, "merges into next. Open"],
+    ] as const) {
+      const text = await openRelease(makeRelease({ status: "approved", pull_request }));
+      expect(text).toContain("Approved");
+      expect(text).toContain(says);
+      expect(text).toContain("Cancel release");
+      expect(text).not.toContain("Cut");
+    }
+  });
+
   test("failed: why, and cutting it again", async () => {
     const text = await openRelease(
       makeRelease({

@@ -2365,6 +2365,7 @@ dependencies = [
  "fabro-types",
  "futures",
  "jsonwebtoken",
+ "percent-encoding",
  "serde",
  "serde_json",
  "strum 0.28.0",

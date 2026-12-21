@@ -10678,10 +10678,15 @@ components:
           (`run.question` is set).
         - `in_progress`: its run is active (`run.stage` is the current stage,
           once there is one).
+        - `approved`: its run opened a pull request with the approved release
+          and ended well (`pull_request` is set). The tag and the GitHub
+          Release follow the merge.
         - `failed`: its run ended and the tag is not on GitHub
-          (`run.failure` says why). It can be cut again.
+          (`run.failure` says why). So is an approved release whose pull
+          request was closed, or merged in a way that left no commit with the
+          approved files. It can be cut again.
       type: string
-      enum: [planned, in_progress, waiting_for_approval, failed, published, cancelled]
+      enum: [planned, in_progress, waiting_for_approval, approved, failed, published, cancelled]
 
     Release:
       description: |
@@ -10689,7 +10694,7 @@ components:
         is, and what is on GitHub.
       type: object
       additionalProperties: false
-      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, base_tag, head_sha, publication, change_count, changes, schedule, plan, cancelled_at, created_by, created_at, updated_at]
+      required: [id, recorded, revision, project_id, track_id, name, version, tag, prerelease, target_date, status, run, pull_request, base_tag, head_sha, publication, change_count, changes, schedule, plan, cancelled_at, created_by, created_at, updated_at]
       properties:
         id:
           type: string
@@ -10735,6 +10740,13 @@ components:
           description: The run that cuts the release, set when it was cut. When that run was retried, the retry.
           oneOf:
             - $ref: "#/components/schemas/ReleaseRun"
+            - type: "null"
+        pull_request:
+          description: |
+            The pull request whose merge publishes the release, set when the
+            release run opened one and the tag is not on GitHub yet.
+          oneOf:
+            - $ref: "#/components/schemas/ReleasePullRequest"
             - type: "null"
         base_tag:
           type: ["string", "null"]
@@ -11226,6 +11238,30 @@ components:
         label:
           type: string
           example: Changelog and risk brief
+
+    ReleasePullRequest:
+      description: |
+        The pull request with an approved release: the commit that was
+        released, with its changelog entry and its version.
+      type: object
+      additionalProperties: false
+      required: [number, url, state, problem]
+      properties:
+        number:
+          type: integer
+          format: uint64
+          minimum: 1
+          example: 143
+        url:
+          type: string
+          example: https://github.com/acme/web-app/pull/143
+        state:
+          $ref: "#/components/schemas/PullRequestState"
+        problem:
+          type: ["string", "null"]
+          description: |
+            What keeps the merge from publishing the release, or kept it from
+            doing so, and what to do about it. Null while all is well.
 
     ReleasePublication:
       description: A release as it is on GitHub.

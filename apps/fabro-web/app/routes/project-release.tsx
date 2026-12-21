@@ -12,7 +12,11 @@ import { CutDialog } from "../components/releases/cut-dialog";
 import { GateEvidence } from "../components/releases/gate-evidence";
 import { ReleaseError } from "../components/releases/release-error";
 import { ReleaseFormDialog } from "../components/releases/release-form-dialog";
-import { ReleaseStatusLabel, TargetDate } from "../components/releases/release-status";
+import {
+  approvedDetail,
+  ReleaseStatusLabel,
+  TargetDate,
+} from "../components/releases/release-status";
 import { useReleaseWrites } from "../components/releases/use-release-writes";
 import { Muted, Panel, Row } from "../components/settings-panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
@@ -22,6 +26,7 @@ import { useRelease, useRunQuestions, useUnreleased } from "../lib/queries";
 import { useReleaseEvents } from "../lib/release-events";
 import {
   activeRunIds,
+  canCancelRelease,
   canCutRelease,
   commitUrl,
   compareUrl,
@@ -185,7 +190,7 @@ function ReleaseHeader({ project, release }: { project: Project; release: Releas
               Edit
             </button>
           ) : null}
-          {canCutRelease(release) ? (
+          {canCancelRelease(release) ? (
             <button
               type="button"
               onClick={() => setDialog("cancel")}
@@ -234,7 +239,11 @@ function ReleaseHeader({ project, release }: { project: Project; release: Releas
       <ConfirmDialog
         open={dialog === "cancel"}
         title={`Cancel ${release.tag}?`}
-        description="It moves to the history as cancelled. You can restore it later."
+        description={
+          release.status === "approved"
+            ? "It moves to the history as cancelled, and merging its pull request no longer publishes it. You can restore it later."
+            : "It moves to the history as cancelled. You can restore it later."
+        }
         confirmLabel="Cancel release"
         pendingLabel="Cancelling…"
         cancelLabel="Keep it"
@@ -293,6 +302,25 @@ function StatusNotice({ release, answered }: { release: Release; answered: boole
           {answered
             ? "The answer was sent, and the run is going on."
             : "Read the draft and the changes, then answer below. Nothing is published until you approve."}
+        </p>
+      );
+    case "approved":
+      return (
+        <p role="status" className={NOTICE_CLASS}>
+          {approvedDetail(release).replace(/\.$/, "")}.
+          {release.pull_request ? (
+            <>
+              {" "}
+              <a
+                href={release.pull_request.url}
+                target="_blank"
+                rel="noreferrer"
+                className="text-teal-300 hover:text-teal-500"
+              >
+                Open pull request #{release.pull_request.number}
+              </a>
+            </>
+          ) : null}
         </p>
       );
     case "failed":

@@ -23,6 +23,7 @@ pub use access::{ReleaseAction, permits};
 pub use change::{
     CommitMessage, RecordedChange, ReleaseChange, ReleaseChangeAuthor, ReleaseChangeList,
     ReleaseChangePullRequest, ReleaseChangeRun, UnreleasedChanges, describe_commit,
+    is_release_commit,
 };
 pub use error::{ReleaseStoreError, ReleaseValidationError};
 pub use id::{ReleaseId, ReleaseRevision, ReleaseRevisionParseError, ReleaseTrackId};
@@ -36,7 +37,8 @@ pub use planning::{
 };
 pub use release::{
     CutRefusal, Release, ReleaseCut, ReleaseCutRefusal, ReleaseDraft, ReleasePublication,
-    ReleaseRecord, ReleaseReplace, ReleaseRun, ReleaseRunStage, ReleaseSchedule,
+    ReleasePullRequest, ReleaseRecord, ReleaseReplace, ReleaseRun, ReleaseRunStage,
+    ReleaseSchedule,
 };
 use serde::{Deserialize, Deserializer};
 pub use status::{ReleaseFacts, ReleaseStatus, derive_status};

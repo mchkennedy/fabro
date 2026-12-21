@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::super::release_fixture::{
-    FILES, Fixture, code, fixture, fixture_with, list_of, projection, text,
+    FILES, Fixture, code, fixture, fixture_with, list_of, projection, sha, text,
 };
 use super::*;
 use crate::server::releases::schedule;
@@ -510,6 +510,7 @@ async fn a_cut_pins_the_head_and_starts_the_release_workflow() {
             "tag": "v1.4.0",
             "base_tag": "v1.3.0",
             "head_sha": moved,
+            "branch": "main",
             "track": "production",
             "prerelease": "false",
             "planned_items": "",
@@ -1252,6 +1253,328 @@ async fn a_cadence_plans_the_next_release_once_one_is_out() {
     assert_eq!(releases["data"][0]["created_by"]["kind"], "system");
 }
 
+// -- Releases that a merge publishes ------------------------------------------
+
+/// Release `1.0.0`, approved, with its commit in pull request 9.
+struct Approved {
+    fixture: Fixture,
+    id:      String,
+    head:    String,
+    commit:  String,
+}
+
+impl Approved {
+    async fn new() -> Self {
+        let fixture = fixture().await;
+        let head = fixture.github.commit("First (#1)");
+        let planned = fixture.plan(json!({"version": "1.0.0"})).await;
+        let id = text(&planned["id"]).to_string();
+        let cut = fixture.cut(&id, StatusCode::CREATED).await;
+        let commit = fixture.github.side_commit(
+            "Release 1.0.0\n\nThe first.\n\n## New\n\n- All of it.\n\nFabro-Release: v1.0.0",
+            &head,
+        );
+        fixture
+            .end_proposing(text(&cut["run"]["id"]), 9, &commit)
+            .await;
+        Self {
+            fixture,
+            id,
+            head,
+            commit,
+        }
+    }
+
+    async fn release(&self) -> Value {
+        self.fixture.get(&format!("/releases/{}", self.id)).await
+    }
+
+    /// What the merge of the pull request leaves on `main`: a merge commit.
+    fn merge(&self) -> String {
+        let merge = self.fixture.github.commit_with(
+            "Merge pull request #9 from acme/fabro/release/v1.0.0\n\nRelease v1.0.0",
+            &[&self.commit],
+        );
+        self.fixture.github.close(9, Some(&merge));
+        merge
+    }
+
+    /// The same as a squash or a rebase, which write the commit anew.
+    fn squash(&self) -> String {
+        let squashed = self.fixture.github.commit("Release v1.0.0 (#9)");
+        self.fixture.github.close(9, Some(&squashed));
+        squashed
+    }
+
+    /// The push of the merge arrives, and the scheduler has its round.
+    async fn landed(&self) -> Value {
+        self.fixture.pushed().await;
+        round(&self.fixture, morning()).await;
+        self.release().await
+    }
+}
+
+#[tokio::test]
+async fn an_approved_release_is_published_when_its_pull_request_merges() {
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    let waiting = approved.release().await;
+    assert_eq!(waiting["status"], "approved");
+    assert_eq!(
+        waiting["pull_request"],
+        json!({
+            "number": 9,
+            "url": "https://github.com/acme/app/pull/9",
+            "state": "open",
+            "problem": null,
+        })
+    );
+    assert_eq!(waiting["publication"], Value::Null);
+    assert_eq!(waiting["run"]["failure"], Value::Null);
+    round(&approved.fixture, morning()).await;
+    assert!(github.take_written().is_empty(), "nothing before the merge");
+
+    // The branch moved on before the merge, which keeps the approved commit.
+    github.commit("Second (#2)");
+    approved.merge();
+    let published = approved.landed().await;
+    assert_eq!(published["status"], "published");
+    assert_eq!(published["pull_request"], Value::Null);
+    assert_eq!(published["publication"]["commit"], approved.commit.as_str());
+    assert_eq!(
+        published["publication"]["notes"],
+        "The first.\n\n## New\n\n- All of it."
+    );
+    assert_eq!(github.take_written(), [
+        "tag object: Release 1.0.0 (production)".to_string(),
+        format!("tag v1.0.0 at {}", approved.commit),
+        "release v1.0.0".to_string(),
+    ]);
+    // The release's own commit is no change in it, and its merge is none in
+    // the next one.
+    let changes = published["changes"].clone();
+    assert_eq!(list_of(&changes, "commit"), [approved.head.as_str()]);
+    let unreleased = approved.fixture.get("/unreleased").await;
+    assert_eq!(list_of(&unreleased["changes"], "title"), ["Second (#2)"]);
+
+    for _ in 0..2 {
+        approved.landed().await;
+    }
+    assert!(github.take_written().is_empty(), "nothing is done twice");
+}
+
+#[tokio::test]
+async fn a_rewritten_release_commit_is_tagged_only_with_the_approved_files() {
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    let squashed = approved.squash();
+    github.with(|repository| {
+        repository
+            .trees
+            .insert(squashed.clone(), approved.commit.clone());
+    });
+    let published = approved.landed().await;
+    assert_eq!(published["status"], "published");
+    assert_eq!(published["publication"]["commit"], squashed.as_str());
+
+    // After the branch moved on, the squashed commit has other files.
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    github.commit("Second (#2)");
+    let squashed = approved.squash();
+    let failed = approved.landed().await;
+    assert_eq!(failed["status"], "failed");
+    let reason = text(&failed["run"]["failure"]);
+    assert!(reason.contains("was squashed or rebased"), "{reason}");
+    assert!(reason.contains(&squashed), "{reason}");
+    assert_eq!(failed["pull_request"]["state"], "merged");
+    assert_eq!(failed["pull_request"]["problem"], reason);
+    assert!(github.take_written().is_empty());
+    // What it says to do works.
+    let again = approved
+        .fixture
+        .cut(&approved.id, StatusCode::CREATED)
+        .await;
+    assert_eq!(again["status"], "in_progress");
+    assert_eq!(again["head_sha"], squashed.as_str());
+}
+
+#[tokio::test]
+async fn a_pull_request_that_is_closed_publishes_nothing_until_it_merges_after_all() {
+    let approved = Approved::new().await;
+    approved.fixture.github.close(9, None);
+    let failed = approved.landed().await;
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["pull_request"]["state"], "closed");
+    let reason = text(&failed["run"]["failure"]);
+    assert!(reason.contains("closed without merging"), "{reason}");
+    assert!(approved.fixture.github.take_written().is_empty());
+
+    approved.merge();
+    assert_eq!(approved.landed().await["status"], "published");
+}
+
+#[tokio::test]
+async fn a_half_published_release_is_finished_later() {
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    approved.merge();
+    github.with(|repository| repository.refused = vec!["POST /git/refs"]);
+    let waiting = approved.landed().await;
+    assert_eq!(waiting["status"], "approved", "it is tried again");
+    let problem = text(&waiting["pull_request"]["problem"]);
+    assert!(
+        problem.contains("Resource not accessible by integration"),
+        "{problem}"
+    );
+
+    github.with(|repository| repository.refused = vec!["POST /releases"]);
+    let tagged = approved.landed().await;
+    assert_eq!(tagged["status"], "published", "the tag is on GitHub");
+    assert_eq!(tagged["publication"]["url"], Value::Null);
+
+    github.with(|repository| repository.refused.clear());
+    github.take_written();
+    // Not at once, and without a push to say so.
+    round(&approved.fixture, morning()).await;
+    assert!(github.take_written().is_empty());
+    round(&approved.fixture, morning() + TimeDelta::minutes(11)).await;
+    assert_eq!(github.take_written(), ["release v1.0.0"]);
+    let published = approved.release().await;
+    assert!(published["publication"]["url"].is_string());
+}
+
+#[tokio::test]
+async fn what_was_not_approved_is_not_published() {
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    let extra = github.side_commit("One more thing", &approved.commit);
+    github.propose(9, &extra);
+    approved.fixture.pushed().await;
+    let waiting = approved.release().await;
+    assert_eq!(waiting["status"], "approved");
+    let problem = text(&waiting["pull_request"]["problem"]);
+    assert!(
+        problem.contains("no longer ends with the approved commit"),
+        "{problem}"
+    );
+    let merge = github.commit_with("Merge pull request #9", &[&extra]);
+    github.close(9, Some(&merge));
+    assert_eq!(approved.landed().await["status"], "failed");
+
+    // Another branch than the one the release is cut from.
+    let approved = Approved::new().await;
+    approved.merge();
+    let github = &approved.fixture.github;
+    github.with(|repository| {
+        repository.proposed.get_mut(&9).unwrap()["base"]["ref"] = json!("next");
+    });
+    let failed = approved.landed().await;
+    let reason = text(&failed["run"]["failure"]);
+    assert!(
+        reason.contains("merges into next and not into main"),
+        "{reason}"
+    );
+
+    // A commit that is not on top of the one that was cut.
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    approved.merge();
+    github.with(|repository| {
+        repository
+            .commits
+            .get_mut(&approved.commit)
+            .unwrap()
+            .parents = vec![sha(77)];
+    });
+    let failed = approved.landed().await;
+    let reason = text(&failed["run"]["failure"]);
+    assert!(
+        reason.contains("is not a release commit of v1.0.0"),
+        "{reason}"
+    );
+    assert!(github.take_written().is_empty());
+
+    // The tag was made by hand somewhere else.
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    approved.merge();
+    github.tag("v1.0.0", &approved.head);
+    let published = approved.landed().await;
+    assert_eq!(published["status"], "published");
+    assert_eq!(published["publication"]["commit"], approved.head.as_str());
+    assert!(github.take_written().is_empty());
+}
+
+#[tokio::test]
+async fn a_cancelled_release_is_not_published_by_the_merge() {
+    let approved = Approved::new().await;
+    let release = approved.release().await;
+    let path = format!("/projects/app/releases/{}", approved.id);
+    approved
+        .fixture
+        .send(
+            "PUT",
+            &path,
+            Some(json!({"version": "1.0.0", "cancelled": true})),
+            Some(text(&release["revision"])),
+            StatusCode::OK,
+        )
+        .await;
+    approved.merge();
+    let cancelled = approved.landed().await;
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["pull_request"], Value::Null);
+    assert!(approved.fixture.github.take_written().is_empty());
+}
+
+#[tokio::test]
+async fn a_pull_request_that_cannot_be_read_is_said_so() {
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    github.with(|repository| repository.refused = vec!["/pulls/9"]);
+    let waiting = approved.release().await;
+    assert_eq!(waiting["status"], "approved");
+    assert_eq!(waiting["pull_request"]["state"], "unknown");
+    assert!(waiting["pull_request"]["problem"].is_string());
+}
+
+#[tokio::test]
+async fn a_merge_is_found_without_a_webhook_however_late_it_comes() {
+    let approved = Approved::new().await;
+    let github = &approved.fixture.github;
+    let later = morning() + TimeDelta::days(30);
+    round(&approved.fixture, later).await;
+    approved.merge();
+    // The next look forgets nothing by itself: a minute has to pass, or here
+    // the cache.
+    approved.fixture.state.releases.forget("acme/app");
+    round(&approved.fixture, later + TimeDelta::minutes(1)).await;
+    assert!(github.take_written().is_empty());
+    round(&approved.fixture, later + TimeDelta::minutes(6)).await;
+    assert_eq!(approved.release().await["status"], "published");
+}
+
+#[tokio::test]
+async fn the_next_release_is_not_cut_while_one_waits_for_its_merge() {
+    let approved = Approved::new().await;
+    let fixture = &approved.fixture;
+    let now = morning();
+    let next = fixture
+        .plan(json!({"version": "1.1.0", "target_date": day(now)}))
+        .await;
+    round(fixture, now).await;
+    let next = fixture
+        .get(&format!("/releases/{}", text(&next["id"])))
+        .await;
+    let refusal = &next["schedule"]["refusal"];
+    assert_eq!(refusal["code"], "release_track_busy");
+    assert_eq!(
+        refusal["detail"],
+        "release 1.0.0 of the same track waits for its pull request to merge"
+    );
+}
+
 // -- Demo -------------------------------------------------------------------
 
 #[tokio::test]
@@ -1273,6 +1596,7 @@ async fn the_demo_has_a_release_in_every_status() {
         "in_progress",
         "planned",
         "failed",
+        "approved",
         "published",
         "published",
         "published",
