@@ -193,7 +193,7 @@ Bind a channel to a [project](/core-concepts/projects) in the project's settings
 
 Fabro answers in a thread under the mention. Starting workflows needs the project's **Start workflows** switch on and the workflow in the project's allowed list. A run started from Slack posts its questions, approvals and lifecycle updates in that thread, and is labeled `fabro.trigger=slack`.
 
-The project's **Notifications** switches post `run.started`, `run.completed` and `run.failed` for the project's runs to its channel, in addition to any `[run.notifications]` routes. Questions from a project's runs go to the run's thread, else the project's channel, else the server's `default_channel`.
+The project's **Notifications** switches post `run.started`, `run.completed` and `run.failed` for the project's runs to its channel, in addition to any `[run.notifications]` routes. The release switches, all off at first, post once when a [release](/core-concepts/releases#in-slack) waits for approval, is published, is deployed, fails or is rolled back. Questions from a project's runs go to the run's thread, else the project's channel, else the server's `default_channel`.
 
 ## Run lifecycle notifications
 

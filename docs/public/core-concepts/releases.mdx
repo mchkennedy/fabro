@@ -1,6 +1,6 @@
 ---
 title: "Releases"
-description: "See what is unreleased, plan what goes out and when, cut a release and approve it from the project's page"
+description: "See what is unreleased, plan what goes out and when, cut and approve a release, and see where it is deployed"
 ---
 
 A **release** is a version of a [project](/core-concepts/projects) that is
@@ -17,7 +17,8 @@ Open a project and choose the **Releases** tab.
   [Set up a project → Releases](/getting-started/project-init#releases) for what
   it does and how to change it.
 - The server's [GitHub App](/integrations/github) needs access to the
-  repository.
+  repository. To show where releases run, it also needs to read deployments. See
+  [Update an existing App](/integrations/github#update-an-existing-app-for-deployments).
 
 ## What the Releases tab shows
 
@@ -144,6 +145,93 @@ Cancelling an approved release keeps a later merge from publishing it. While a
 release waits for its merge, Fabro does not cut the next one of the same track on
 its date.
 
+## Where a release is deployed
+
+Fabro does not deploy. Your CI or your host does, on the tag or on the GitHub
+Release, and tells GitHub with a
+[deployment](https://docs.github.com/en/actions/deployment/about-deployments/about-continuous-deployment).
+A GitHub Actions job with an `environment` makes one by itself. Fabro reads these
+and ties each to the release whose tag, or whose commit, was deployed.
+
+Set the track's **deploy target** to the name of the GitHub environment it deploys
+to, such as `production`. Then:
+
+- The release that runs there is **Deployed**.
+- When another release takes its place, it is **Published** again. Fabro keeps
+  when it ran there, and what ran before and after it.
+- A release whose deployment failed or is still going stays **Published**.
+
+A track without a deploy target has no deployed releases: they stay **Published**.
+Deployments to other environments, such as `staging`, are kept with the release and
+don't change its status.
+
+With GitHub webhooks a deployment shows up within seconds. Without them, Fabro
+sees it when someone opens the releases, and looks about every five minutes for
+projects that post releases to Slack.
+
+If the GitHub App may not read deployments, releases work as before and Fabro says
+what is missing instead of where they run.
+
+## Promote a release
+
+A track can take its releases from another one. When the production track promotes
+from `beta`, a production release is made from a published beta, not from the newest
+commit. Promoting `v1.4.0-beta.2`:
+
+1. cuts `v1.4.0` at the same commit. A release that was planned as `1.4.0` is the one that is cut;
+2. runs the `release` workflow in full. The checks run again, and the notes cover everything since the last production release;
+3. asks for approval again.
+
+Nothing of the beta's run or approval is reused.
+
+On such a track:
+
+- **Cut release** is refused, because it would skip the beta. The API can cut from the branch anyway with `from_branch`, for a fix that can't wait.
+- A release with a [date](#cut-on-a-date) takes the newest published beta of its version. Without one it is not cut, and its page says so.
+- After a failed run, cutting again uses the same beta.
+
+If the project keeps its changelog or version in the repository, the new release's
+commit goes on top of the beta's. Merge its pull request with a merge commit. If it
+conflicts with the default branch, merge it by hand and resolve the conflict in the
+merge commit. Commits added to the pull request were not approved, so Fabro would not
+publish it.
+
+The release pages have no button for this yet. Use
+`POST /api/v1/projects/{id}/releases/{release}/promote`.
+
+## Roll a release back
+
+Rolling back starts the project's `rollback` workflow. It says what changed since
+the earlier release, warns about migrations and asks. After the approval it does one
+of two things:
+
+- It runs the project's **rollback command**, which deploys the earlier release again.
+- Without one, it opens a pull request that takes the changes out. Nothing is deployed until you merge it and release again.
+
+See [Say how your project rolls back](/getting-started/project-init#say-how-your-project-rolls-back)
+to set the command. A project that was set up before the workflow existed can add it
+with `fabro repo init --pack sdlc --force`, which overwrites the other workflows too.
+
+Start it with `POST /api/v1/projects/{id}/releases/{release}/rollback`, or with
+`fabro run rollback`, which the project's releases don't record. The release pages have
+no button for it yet.
+
+Fabro goes back to what ran on the deploy target before, or else to the previous
+release of the track. `to` names another earlier one. A track has one rollback
+at a time.
+
+A rollback makes no version and no tag. The earlier release is deployed again, so once
+GitHub reports that deployment, it is **Deployed** and the other one is **Published**.
+The release that was rolled back keeps a record of it.
+
+## In Slack
+
+A project with a [Slack channel](/integrations/slack#projects) can post there when a
+release waits for approval, is published, is deployed, fails, or is rolled back. Each
+is a switch under **Notifications** in the project's Slack settings, and all are off
+at first. Each message is posted once. What happened before you turned a switch on is
+not posted.
+
 ## Statuses
 
 | Status | Meaning |
@@ -154,6 +242,7 @@ its date.
 | Approved | Its pull request has to merge, or has merged and is being published. The page shows which, and anything in the way. |
 | Failed | The run ended without creating the tag, or its pull request was closed or merged without the approved files. The page shows why. |
 | Published | The tag is on GitHub. |
+| Deployed | It is published, and it is what runs on its track's [deploy target](#where-a-release-is-deployed). |
 | Cancelled | Cancelled in Fabro. Restore it to cut it. |
 
 ## When a release fails
@@ -173,6 +262,7 @@ When a cut is refused, the message says what to do:
 | There is already a release with this version | Use that release, or choose another version. |
 | The project has no `release` workflow | Add it with `fabro repo init --pack sdlc`, or choose another workflow in the project's settings. |
 | The release already has a run | Follow that run, or cancel it first. |
+| The track promotes from another one | [Promote](#promote-a-release) a release of that track. |
 | The server is not connected to GitHub | Connect it under **Settings → Integrations**. |
 
 If the tag was created but the GitHub Release was not, the release counts as
@@ -204,9 +294,10 @@ panel for a line such as a beta:
 
 With more than one track, the panel edits the one you choose, and has two more
 settings. **Default track** is the one the Releases tab opens with. **Tried first
-on** names the track that a release goes to before this one. It is a note for your
-team: Fabro does not enforce it, and can't promote a release from one track to
-another yet.
+on** names the track this one [promotes](#promote-a-release) from.
+
+A track's deploy target is not in the panel yet. Set `deploy_target` with
+`PUT /api/v1/projects/{id}/release-tracks/{track}`.
 
 The default track can't be deleted. Neither can one that has a planned release or
 a run in progress, or one that another track names under **Tried first on**.

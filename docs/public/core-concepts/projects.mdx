@@ -105,6 +105,9 @@ the nightly build is slow". See [MCP → Project tools](/agents/mcp#project-tool
 | `POST /api/v1/projects/{id}/releases` | Plan a release. |
 | `GET`, `PUT`, `DELETE /api/v1/projects/{id}/releases/{release}` | Read a release with its changes, replace it (with `If-Match`) or delete its record. |
 | `POST /api/v1/projects/{id}/releases/{release}/cut` | Cut a release: start its `release` workflow on the head of the default branch. |
+| `POST /api/v1/projects/{id}/releases/{release}/promote` | Cut a release on another track at the commit of this one. |
+| `POST /api/v1/projects/{id}/releases/{release}/rollback` | Start the `rollback` workflow for a release. |
+| `GET /api/v1/projects/{id}/releases/{release}/deployments` | Every deployment of a release. |
 | `GET /api/v1/projects/{id}/unreleased` | The changes that are in no release yet. |
 | `GET`, `POST /api/v1/projects/{id}/release-tracks` | How the project tags, versions and dates its releases, and a new track such as `beta`. |
 | `GET`, `PUT`, `DELETE /api/v1/projects/{id}/release-tracks/{track}` | Read a track, or replace or delete it (with `If-Match`). |

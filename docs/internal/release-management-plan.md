@@ -1278,6 +1278,138 @@ Known limits:
 - **Attaching a run offers the 50 newest runs of the project**, or takes an id.
 - **The runs table on a project's overview is wider than a phone**, as before.
 
+### Phase 3 (server)
+
+Fabro shows where a release runs, promotes a release from one track to another,
+rolls one back with a workflow, and tells Slack. The web pages are not part of
+this; the web app only knows the new status and the Slack switches. The contract
+is in `fabro-api.yaml` under the `Releases` tag.
+
+| Endpoint, under `/api/v1/projects/{id}` | What it does |
+|---|---|
+| `POST /releases/{release}/promote` | Cut a release on the promoting track at the commit of this one. |
+| `POST /releases/{release}/rollback` | Start the `rollback` workflow for this release. |
+| `GET /releases/{release}/deployments` | Every deployment of it that GitHub knows. |
+| `POST /releases/{release}/cut` | Now with `from_branch`, and refused without it on a promoting track. |
+| `GET /releases`, `GET /releases/{release}` | Now with the status `deployed`, and `deployments`, `promoted_from`, `promoted_to`, `can_promote_to`, `candidate` and `rollbacks`. |
+| `GET /unreleased` | Now with `candidate`, the newest release that can be promoted. |
+| `PUT /release-tracks/{track}` | Now also `deploy_target`. |
+
+Where it is: `fabro-release/src/deployment.rs` places deployments and is pure;
+`fabro-github/src/deployments.rs` reads them; the server has
+`releases/deployments.rs`, `promotion.rs`, `rollback.rs` and `notify.rs`. The
+migration is `2026122104_release_deployment.sql`.
+
+**Deployments:**
+
+- **A deployment belongs to the release whose tag it names, else to one on its
+  commit.** When several releases are on the commit, as after a promotion, it is
+  the one whose track deploys to that target.
+- **`deployed` is the release that runs on its track's deploy target now.** A
+  track without a target has none: its releases stay `published`. So does a
+  release that was replaced; its deployment then has `ended_at` and
+  `replaced_by`. A deployment that is going or failed changes nothing. Those on
+  other targets are listed and give no status.
+- **One GraphQL request reads all of a repository**: the newest 100 deployments,
+  and the newest 100 of each deploy target, with their statuses. It is kept for a
+  minute like the rest, and a `deployment_status` webhook drops it. Without
+  webhooks the cache's minute is the fallback for a reader, and the release round
+  looks every five minutes for the projects that have something to tell Slack.
+  There is no second timer.
+- **They have a token of their own**, asked with `deployments: read`. A refusal
+  costs the releases nothing but this: `deployments.unavailable` has
+  `missing_permission`, and the GitHub settings panel names the permission and
+  the event. When GitHub fails, it is `github_error` with what was known before.
+
+**Promotion:**
+
+- **A cut from the branch on a promoting track is refused** (`promotion_required`)
+  unless it says `from_branch: true`. A fix that cannot wait for a beta needs a
+  way, and it should not be the one taken by mistake.
+- **The promoted version is the base version**: `1.4.0-beta.2` becomes `1.4.0`, or
+  the next free prerelease on a track with a suffix. A release planned with that
+  version is cut; else one is added, and removed again if the cut is refused.
+- **The two refer to each other by tag.** The cut stores `promoted_from`;
+  `promoted_to` is read back from the cuts. A tag is what a release made outside
+  Fabro has too.
+- **Everything runs again**: the checks, an entry since the last release of the
+  promoting track, a new approval.
+- **After a failed run, "cut" takes the same candidate.**
+- **On its date** such a release is cut from the newest published candidate with
+  its base version. Without one the cut is refused (`candidate_not_found`), shown
+  and tried again each hour, as other refusals are. It never takes the branch.
+- **With the release pull request mode** the new commit goes on top of the
+  candidate, which may itself be a release commit with the beta's entry. The entry
+  of the promoted release goes above it. Neither commit counts as a change. The
+  pull request needs a merge commit, as before.
+
+**Rollback:**
+
+- **Rolling back is deploying an earlier release again, and there is one path for
+  it**, the workflow. It is D10's "promoting an earlier candidate" without the
+  cut: no version, no tag and no release are made. The status follows what
+  GitHub then reports, so a rollback that Fabro did not start looks the same.
+- **It goes back to what ran on the target before**, when that is known and an
+  earlier release of the track, else to the release before. `to` names another.
+- **`rollback_command`** in the workflow's `workflow.toml` is the one place for the
+  project's command. It gets the release in `$TAG`, `$VERSION` and `$COMMIT`, and
+  not Fabro's GitHub token. Empty, as at init, means a revert pull request.
+- **No model takes part.** The summary and the warning about migrations come from
+  Git, so they are there at once. Migrations are found by their path.
+- **The revert is made before anyone is asked**, so one that conflicts costs no
+  approval. It takes out the difference between the two tags and keeps later work.
+- **`release_rollbacks`** has a row for each: the run, both releases, the target,
+  who and when. Whether it worked is read from the run (`rolled_back` after a
+  command, `revert_proposed` after a pull request). It survives the deletion of
+  the run and of the release, for D9.
+- **A track has one rollback at a time** (`rollback_active`).
+
+**Slack:** five events in the project's `notify` setting, off by default:
+`release.waiting`, `.published`, `.deployed`, `.failed` and `.rolled_back`.
+
+- **The round sends them, not the place where something happens**, so a release
+  made by hand and one that changed while the server was down are told too.
+- **Once.** `release_notifications` is written before the message is sent, and
+  taken back when Slack refuses it. A crash between the two loses the message; it
+  is never sent twice.
+- **Only news**: nothing from before the event was turned on, nothing older than
+  seven days. A run that a person cancelled is not told as failed. One that was
+  held is.
+- The question of the gate, with its buttons, is still posted as for any run.
+
+Demo mode has all of it on `api-server`: both tracks with deploy targets, a
+production release that replaced another and has a rollback under way, one that was
+rolled back, betas that can be and that were promoted, and one with deployments
+that cannot be read.
+
+Tests: placing deployments, as pure functions; the server's half against a fake
+GitHub and a fake Slack, with the webhook and the poll, a missing permission, each
+refusal, and a restart between two rounds; each stage of the `rollback` workflow
+against a throwaway repository, with and without a command; and the workflow in
+the engine up to the revert pull request. Nothing has run against the real GitHub
+or Slack.
+
+Known limits:
+
+- **Not checked with the real GitHub**: how a deployment names a tag in GraphQL, and
+  the order of statuses that share a second. If the first differs, the commit
+  still ties the deployment to its release.
+- **A deployment that names neither a tag nor a release's commit** belongs to no
+  release, such as one of a merge commit that came after the tag.
+- **Older deployments than the newest 100 of a target** are not read
+  (`truncated`).
+- **A revert also takes out the undone release's changelog entry and version**
+  when the repository keeps them.
+- **A revert that touches `.github/workflows/` is refused**: Fabro's token may not
+  write there.
+- **`fabro run rollback` from the command line leaves no record**, as
+  `fabro run release` leaves none.
+- **Two promoted entries can conflict** in the changelog when the branch has moved.
+  The release pull request then has to be merged by hand, with a merge commit.
+- **A project that already has the pack** gets the workflow with
+  `fabro repo init --pack sdlc --force` or by hand. Without it a rollback is
+  refused with `workflow_not_found`.
+
 ## Departures
 
 Where the implementation differs from the decisions above, and why.
@@ -1378,3 +1510,16 @@ Where the implementation differs from the decisions above, and why.
 - **`promotes_from` is offered as "Tried first on"**, with the note that Fabro does
   not enforce it and can't promote yet.
 - **Something polls.** Phase 1 had no polling; the two cases above need it.
+
+### Phase 3 (server)
+
+- **Deployments are read with GraphQL.** The REST list has no statuses, so it
+  would cost a request for each deployment.
+- **The polling fallback does not read every project's deployments each round.**
+  Nobody waits for them unless a page is open, which reads them itself, or Slack
+  has to be told.
+- **`deployed` does not replace `published` for good.** D2 lists them as one
+  after the other. A release that was replaced is out but runs nowhere, and
+  `published` with its `deployments` says so without a status of its own.
+- **`promotes_from` keeps its name in the settings panel** ("Tried first on")
+  until the web task, although it now decides what a cut takes.
