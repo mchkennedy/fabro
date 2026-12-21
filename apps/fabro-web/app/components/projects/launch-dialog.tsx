@@ -14,7 +14,12 @@ import { ApiError, apiData, projectsApi } from "../../lib/api-client";
 import { mutateRunListCaches } from "../../lib/board-cache";
 import { groupOpenItems, releaseLabel } from "../../lib/planning";
 import { launchTitle } from "../../lib/projects";
-import { usePlannedItems, useProjectWorkflows, useReleases } from "../../lib/queries";
+import {
+  usePlannedItems,
+  useProjectWorkflows,
+  useReleases,
+  useReleaseTracks,
+} from "../../lib/queries";
 import { mutateReleaseCaches, RELEASES_PAGE_SIZE } from "../../lib/releases";
 import { SLUG_PATTERN, suggestSlug } from "../../lib/slug";
 import { Label } from "../settings-panel";
@@ -92,6 +97,7 @@ export function LaunchDialog({
   const catalog = useProjectWorkflows(given ? undefined : project.id);
   const planned = usePlannedItems(project.id);
   const releases = useReleases(project.id, { limit: RELEASES_PAGE_SIZE, offset: 0 });
+  const tracks = useReleaseTracks(project.id);
   const [slug, setSlug] = useState<string | null>(null);
   const [itemKey, setItemKey] = useState(from?.key ?? "");
   // What was typed, by input. It stays when another workflow is chosen.
@@ -115,6 +121,12 @@ export function LaunchDialog({
   const item = [...items, ...(from ? [from] : [])].find((candidate) => candidate.key === itemKey);
   // The item may be out already, or the list not read yet.
   const unlisted = from && !items.some((candidate) => candidate.key === from.key) ? from : null;
+  // A run for an item in a release on an integration branch works on that
+  // branch; the server takes it from the release's track.
+  const itemRelease = releases.data?.data.find((release) => release.id === item?.release_id);
+  const integration =
+    tracks.data?.data.find((track) => track.id === itemRelease?.track_id)?.branch ?? null;
+  const target = integration ?? (branch.trim() || project.default_branch);
   const isFilled = (input: ProjectWorkflowInput) =>
     !values[input.name]?.trim() && inputFromItem(item, input.name) !== null;
 
@@ -145,7 +157,7 @@ export function LaunchDialog({
           inputs: Object.fromEntries(
             inputs.filter((input) => !isFilled(input)).map(({ name }) => [name, values[name]]),
           ),
-          branch: branch.trim() || null,
+          branch: integration ? null : branch.trim() || null,
           trigger: "web",
           ...(item ? { planned_item: { provider: item.provider, key: item.key } } : {}),
         }),
@@ -335,28 +347,37 @@ export function LaunchDialog({
                   </div>
                 );
               })}
-              <div>
-                <label htmlFor="launch-branch" className="text-sm text-fg-2">
-                  <Label optional>Branch</Label>
-                </label>
-                <input
-                  id="launch-branch"
-                  type="text"
-                  value={branch}
-                  placeholder={project.default_branch}
-                  onChange={(event) => setBranch(event.target.value)}
-                  className={`${INPUT_CLASS} mt-1.5 font-mono`}
-                />
-                <p className="mt-1 text-xs/5 text-fg-3">
-                  The branch the run works on. The workflow itself always comes from{" "}
-                  <span className="font-mono">{project.default_branch}</span>.
-                </p>
-              </div>
+              {integration && itemRelease ? (
+                <div>
+                  <p className="text-sm text-fg-2">Branch</p>
+                  <p className="mt-1 text-xs/5 text-fg-3">
+                    Works on <span className="font-mono text-fg-2">{integration}</span>, the
+                    integration branch {releaseLabel(itemRelease)} is cut from. The workflow
+                    itself comes from{" "}
+                    <span className="font-mono">{project.default_branch}</span>.
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor="launch-branch" className="text-sm text-fg-2">
+                    <Label optional>Branch</Label>
+                  </label>
+                  <input
+                    id="launch-branch"
+                    type="text"
+                    value={branch}
+                    placeholder={project.default_branch}
+                    onChange={(event) => setBranch(event.target.value)}
+                    className={`${INPUT_CLASS} mt-1.5 font-mono`}
+                  />
+                  <p className="mt-1 text-xs/5 text-fg-3">
+                    The branch the run works on. The workflow itself always comes from{" "}
+                    <span className="font-mono">{project.default_branch}</span>.
+                  </p>
+                </div>
+              )}
               {workflow?.pull_request?.enabled ? (
-                <PullRequestNotice
-                  settings={workflow.pull_request}
-                  base={branch.trim() || project.default_branch}
-                />
+                <PullRequestNotice settings={workflow.pull_request} base={target} />
               ) : null}
               {error && <ErrorMessage message={error} />}
             </div>

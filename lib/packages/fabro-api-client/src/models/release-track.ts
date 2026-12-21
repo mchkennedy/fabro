@@ -42,7 +42,7 @@ export interface ReleaseTrack {
     'suffix': string | null;
     'version_scheme': ReleaseVersionScheme;
     /**
-     * The branch releases are cut from; null for the project\'s default branch.
+     * The integration branch releases are cut from, or null for the project\'s default branch. Runs started for a release of the track target this branch, and each published release lands on the default branch through a pull request of its own.
      */
     'branch': string | null;
     /**

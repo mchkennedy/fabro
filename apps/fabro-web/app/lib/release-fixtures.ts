@@ -46,6 +46,8 @@ export function makeRelease(overrides: Partial<Release> = {}): Release {
     change_count: null,
     changes: null,
     schedule: null,
+    landing: null,
+    divergence: null,
     plan: null,
     cancelled_at: null,
     created_by: TEST_PRINCIPAL,
@@ -125,6 +127,7 @@ export function makeUnreleased(overrides: Partial<UnreleasedChanges> = {}): Unre
     suggested_version: "1.6.0",
     candidate: null,
     changes: { data: TEST_CHANGES, truncated: false },
+    divergence: null,
     ...overrides,
   };
 }

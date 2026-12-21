@@ -256,7 +256,7 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`.
+         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch makes the track cut from that integration branch, which Fabro creates from the default branch when GitHub does not have it. It needs the `releases.integration_branches` flag (`integration_branches_off` without it); a name that is no valid branch, or one under `fabro/`, is refused with `invalid_branch`.
          * @summary Create release track
          * @param {string} id Unique project identifier.
          * @param {CreateReleaseTrackRequest} createReleaseTrackRequest
@@ -946,7 +946,7 @@ export const ReleasesApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
+         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. `branch` stays as it is when it is left out, and `null` goes back to the default branch. Naming an integration branch the track does not have needs the `releases.integration_branches` flag (`integration_branches_off`); Fabro creates the branch from the default branch when GitHub does not have it. Changing or removing the branch is refused with `release_track_in_use` while a release of the track is being cut, and with `integration_branch_not_level` while the branch has commits the default branch does not.
          * @summary Replace release track
          * @param {string} id Unique project identifier.
          * @param {string} track Release track identifier, unique in the project.
@@ -1349,7 +1349,7 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`.
+         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch makes the track cut from that integration branch, which Fabro creates from the default branch when GitHub does not have it. It needs the `releases.integration_branches` flag (`integration_branches_off` without it); a name that is no valid branch, or one under `fabro/`, is refused with `invalid_branch`.
          * @summary Create release track
          * @param {string} id Unique project identifier.
          * @param {CreateReleaseTrackRequest} createReleaseTrackRequest
@@ -1559,7 +1559,7 @@ export const ReleasesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
+         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. `branch` stays as it is when it is left out, and `null` goes back to the default branch. Naming an integration branch the track does not have needs the `releases.integration_branches` flag (`integration_branches_off`); Fabro creates the branch from the default branch when GitHub does not have it. Changing or removing the branch is refused with `release_track_in_use` while a release of the track is being cut, and with `integration_branch_not_level` while the branch has commits the default branch does not.
          * @summary Replace release track
          * @param {string} id Unique project identifier.
          * @param {string} track Release track identifier, unique in the project.
@@ -1718,7 +1718,7 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.createRelease(id, createReleaseRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`.
+         * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch makes the track cut from that integration branch, which Fabro creates from the default branch when GitHub does not have it. It needs the `releases.integration_branches` flag (`integration_branches_off` without it); a name that is no valid branch, or one under `fabro/`, is refused with `invalid_branch`.
          * @summary Create release track
          * @param {string} id Unique project identifier.
          * @param {CreateReleaseTrackRequest} createReleaseTrackRequest
@@ -1886,7 +1886,7 @@ export const ReleasesApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.replaceRelease(id, release, ifMatch, replaceReleaseRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
+         * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. `branch` stays as it is when it is left out, and `null` goes back to the default branch. Naming an integration branch the track does not have needs the `releases.integration_branches` flag (`integration_branches_off`); Fabro creates the branch from the default branch when GitHub does not have it. Changing or removing the branch is refused with `release_track_in_use` while a release of the track is being cut, and with `integration_branch_not_level` while the branch has commits the default branch does not.
          * @summary Replace release track
          * @param {string} id Unique project identifier.
          * @param {string} track Release track identifier, unique in the project.
@@ -2026,7 +2026,7 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
-     * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`.
+     * Adds a track. A tag of the repository that already follows its convention is one of its releases from then on: a `beta` track takes `v1.4.0-beta.2` out of the untracked tags. `is_default: true` makes it the default track in place of the one that is.  A `branch` other than the project\'s default branch makes the track cut from that integration branch, which Fabro creates from the default branch when GitHub does not have it. It needs the `releases.integration_branches` flag (`integration_branches_off` without it); a name that is no valid branch, or one under `fabro/`, is refused with `invalid_branch`.
      * @summary Create release track
      * @param {string} id Unique project identifier.
      * @param {CreateReleaseTrackRequest} createReleaseTrackRequest
@@ -2208,7 +2208,7 @@ export class ReleasesApi extends BaseAPI {
     }
 
     /**
-     * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. A `branch` other than the project\'s default branch is refused with `integration_branch_unavailable`: releases are cut from the default branch for now.
+     * Replaces how a track names, versions and cuts its releases, when `If-Match` matches its revision. The track\'s suffix cannot change. `cadence`, `cut`, `promotes_from` and `is_default` stay as they are when they are left out. The default track changes by making another one the default. `branch` stays as it is when it is left out, and `null` goes back to the default branch. Naming an integration branch the track does not have needs the `releases.integration_branches` flag (`integration_branches_off`); Fabro creates the branch from the default branch when GitHub does not have it. Changing or removing the branch is refused with `release_track_in_use` while a release of the track is being cut, and with `integration_branch_not_level` while the branch has commits the default branch does not.
      * @summary Replace release track
      * @param {string} id Unique project identifier.
      * @param {string} track Release track identifier, unique in the project.

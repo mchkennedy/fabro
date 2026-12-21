@@ -10,6 +10,7 @@ import type {
 } from "@qltysh/fabro-api-client";
 
 import { apiData, releasesApi } from "../../lib/api-client";
+import { useMaySetIntegrationBranch } from "../../lib/flags";
 import { useProjectWorkflows, useReleaseTracks } from "../../lib/queries";
 import { queryKeys } from "../../lib/query-keys";
 import { describeReleaseError, mutateReleaseCaches } from "../../lib/releases";
@@ -188,6 +189,8 @@ function TrackForm({
   const [promotesFrom, setPromotesFrom] = useState(track.promotes_from ?? "");
   const [deployTarget, setDeployTarget] = useState(track.deploy_target ?? "");
   const [isDefault, setIsDefault] = useState(track.is_default);
+  const [branch, setBranch] = useState(track.branch ?? "");
+  const maySetBranch = useMaySetIntegrationBranch();
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const dirty =
@@ -199,7 +202,8 @@ function TrackForm({
     || cadence.trim() !== (track.cadence ?? "")
     || promotesFrom !== (track.promotes_from ?? "")
     || deployTarget.trim() !== (track.deploy_target ?? "")
-    || isDefault !== track.is_default;
+    || isDefault !== track.is_default
+    || branchValue(branch, project) !== (track.branch ?? null);
   const valid = name.trim() !== "";
   const others = tracks.filter((other) => other.id !== track.id);
 
@@ -215,7 +219,7 @@ function TrackForm({
         name: name.trim(),
         tag_prefix: prefix.trim(),
         version_scheme: scheme,
-        branch: track.branch,
+        branch: branchValue(branch, project),
         workflow,
         cut,
         cadence: cadence.trim() || null,
@@ -301,6 +305,15 @@ function TrackForm({
           ))}
         </select>
       </Row>
+      {maySetBranch ? (
+        <Row title="Integration branch" help={INTEGRATION_BRANCH_HELP}>
+          <BranchInput project={project} value={branch} onChange={setBranch} />
+        </Row>
+      ) : track.branch ? (
+        <Row title="Integration branch" help={INTEGRATION_BRANCH_HELP}>
+          <span className="font-mono text-xs">{track.branch}</span>
+        </Row>
+      ) : null}
       <Row title="Workflow" help="The workflow that checks, documents and publishes a release.">
         <select
           aria-label="Release workflow"
@@ -403,6 +416,63 @@ function TrackForm({
         onCancel={() => setDeleting(false)}
       />
     </form>
+  );
+}
+
+const INTEGRATION_BRANCH_HELP =
+  "A standing branch this track's releases are cut from, such as next, instead of the default branch. Empty to cut from the default branch.";
+
+/** The branch as it is sent: `null` for the project's default branch. */
+function branchValue(value: string, project: Project): string | null {
+  const branch = value.trim();
+  return branch === "" || branch === project.default_branch ? null : branch;
+}
+
+/** A track's integration branch, and what it costs. */
+function BranchInput({
+  project,
+  value,
+  onChange,
+}: {
+  project: Project;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const main = project.default_branch;
+  return (
+    <>
+      <input
+        type="text"
+        aria-label="Integration branch"
+        value={value}
+        placeholder={main}
+        spellCheck={false}
+        autoCapitalize="none"
+        onChange={(event) => onChange(event.target.value)}
+        className={`${INPUT_CLASS} font-mono`}
+      />
+      <p className="mt-1 text-xs/5 text-fg-3">
+        Fabro creates it from <span className="font-mono">{main}</span> when it is saved, if
+        GitHub does not have it. It costs three things:
+      </p>
+      <ul className="mt-1 list-disc space-y-1 pl-4 text-xs/5 text-fg-3">
+        <li>
+          Every release has to land: after it is published, Fabro opens a pull request from the
+          released commit to <span className="font-mono">{main}</span>, and someone merges it,
+          with a merge commit.
+        </li>
+        <li>
+          The two branches drift apart. Work merged into{" "}
+          <span className="font-mono">{main}</span> directly is not released, and makes the next
+          landing conflict.
+        </li>
+        <li>
+          Pull requests have to target the integration branch. Runs for planned items do; one
+          merged into <span className="font-mono">{main}</span> is listed on the release as
+          merged into the wrong branch.
+        </li>
+      </ul>
+    </>
   );
 }
 

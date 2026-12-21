@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { BranchDivergence } from './branch-divergence';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { Principal } from './principal';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -22,6 +25,9 @@ import type { ReleaseChangeList } from './release-change-list';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReleaseDeployments } from './release-deployments';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { ReleaseLanding } from './release-landing';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReleasePlan } from './release-plan';
@@ -105,6 +111,8 @@ export interface Release {
      * Where it is deployed or was, with the deployment that says so for each target.
      */
     'deployments': ReleaseDeployments;
+    'landing': ReleaseLanding | null;
+    'divergence': BranchDivergence | null;
     /**
      * The runs that rolled this release back, or tried to, newest first.
      */

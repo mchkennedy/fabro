@@ -31,7 +31,7 @@ export interface ReplaceReleaseTrackRequest {
     'tag_prefix': string;
     'version_scheme': ReleaseVersionScheme;
     /**
-     * Null, or the project\'s default branch.
+     * An integration branch, or null (or the project\'s default branch) for the default branch. Unchanged when left out. Another branch needs the `releases.integration_branches` flag, and is refused with `integration_branches_off` without it; Fabro creates the branch from the default branch if it does not exist. Changing or removing it is refused with `integration_branch_not_level` while the branch has commits the default branch does not.
      */
     'branch'?: string | null;
     'workflow': string;

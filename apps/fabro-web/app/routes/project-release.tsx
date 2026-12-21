@@ -18,6 +18,7 @@ import { ChangesList, changesSummary } from "../components/releases/changes-list
 import { CutDialog } from "../components/releases/cut-dialog";
 import { DeploymentsPanel } from "../components/releases/deployments-panel";
 import { GateEvidence } from "../components/releases/gate-evidence";
+import { LandingPanel } from "../components/releases/landing-panel";
 import { ReleaseFigures } from "../components/releases/metrics";
 import { PlanPanel } from "../components/releases/plan-panel";
 import { PromoteDialog } from "../components/releases/promote-dialog";
@@ -136,6 +137,7 @@ function ReleasePage({ project, release }: { project: Project; release: Release 
     <div className="space-y-6">
       <ReleaseHeader project={project} release={release} tracks={tracks} />
       <StatusNotice project={project} release={release} tracks={tracks} answered={answered} />
+      <LandingPanel project={project} release={release} />
       <RollbacksPanel project={project} release={release} answered={answered} />
       {asking && rollback && gate ? (
         <GateEvidence runId={asking.id} question={gate} rollback />

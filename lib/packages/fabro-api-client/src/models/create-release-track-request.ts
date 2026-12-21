@@ -36,7 +36,7 @@ export interface CreateReleaseTrackRequest {
     'tag_prefix'?: string;
     'version_scheme'?: ReleaseVersionScheme;
     /**
-     * Null, or the project\'s default branch.
+     * An integration branch, or null for the project\'s default branch. Another branch needs the `releases.integration_branches` flag, as in a replace.
      */
     'branch'?: string | null;
     'workflow'?: string;

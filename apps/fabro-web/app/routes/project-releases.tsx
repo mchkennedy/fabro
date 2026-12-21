@@ -14,6 +14,7 @@ import { ProjectHeader, ProjectPage } from "../components/projects/project-page"
 import { BranchChanges, CandidateSummary } from "../components/releases/candidate-panel";
 import { ChangesList, changesSummary } from "../components/releases/changes-list";
 import { CutDialog } from "../components/releases/cut-dialog";
+import { DivergenceNote, landingNote } from "../components/releases/landing-panel";
 import {
   DeploymentsUnavailableNote,
   RunningNow,
@@ -384,6 +385,7 @@ function UnreleasedPanel({
           <ChangesList project={project} changes={data.changes} />
         </>
       )}
+      {data ? <DivergenceNote project={project} divergence={data.divergence} /> : null}
       <div className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs text-fg-muted">
         <span>
           {data?.head_commit ? (
@@ -581,6 +583,7 @@ function HistoryRow({ project, release }: { project: Project; release: Release }
         ? `Rollback to ${rollback.to.tag} waits for approval`
         : `Being rolled back to ${rollback.to.tag}`
       : null,
+    landingNote(release),
     release.recorded ? null : "Made outside Fabro",
     release.publication && !release.publication.url ? "Tag only, no GitHub Release" : null,
     release.change_count === null

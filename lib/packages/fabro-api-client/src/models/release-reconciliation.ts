@@ -16,6 +16,9 @@
 // May contain unused imports in some cases
 // @ts-ignore
 import type { ReconciledItem } from './reconciled-item';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { WrongBranchItem } from './wrong-branch-item';
 
 /**
  * What was planned beside what the release contains. A commit belongs to an item when it came in with a pull request of one of the item\'s runs.
@@ -33,4 +36,8 @@ export interface ReleaseReconciliation {
      * The commits of `changes` that belong to no planned item, newest first.
      */
     'unplanned': Array<string>;
+    /**
+     * Missing items whose pull request merged into another branch than the one the release was cut from. They are in `missing` too. Only looked for in a project with a track on an integration branch.
+     */
+    'wrong_branch': Array<WrongBranchItem>;
 }

@@ -99,6 +99,7 @@ models/batch-run-lifecycle-result.ts
 models/batch-run-lifecycle-summary.ts
 models/blocked-reason.ts
 models/board-column.ts
+models/branch-divergence.ts
 models/check-run-status.ts
 models/check-run.ts
 models/checkpoint-record.ts
@@ -248,6 +249,7 @@ models/interview-option.ts
 models/interview-provider-settings.ts
 models/interview-question-record.ts
 models/lead-time-measure.ts
+models/level-method.ts
 models/link-run-pull-request-request.ts
 models/llm-error-data.ts
 models/llm-output-kind.ts
@@ -462,6 +464,9 @@ models/release-change.ts
 models/release-cut-refusal.ts
 models/release-deployment.ts
 models/release-deployments.ts
+models/release-landing-state.ts
+models/release-landing.ts
+models/release-level.ts
 models/release-metrics-point.ts
 models/release-metrics.ts
 models/release-plan.ts
@@ -743,3 +748,4 @@ models/workflow-schedule-summary.ts
 models/workflow-settings.ts
 models/workflow-version.ts
 models/write-blob-response.ts
+models/wrong-branch-item.ts

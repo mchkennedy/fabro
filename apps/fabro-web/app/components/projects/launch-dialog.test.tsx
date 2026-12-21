@@ -7,10 +7,11 @@ import type {
   PlannedItem,
   ProjectWorkflow,
   Release,
+  ReleaseTrack,
 } from "@qltysh/fabro-api-client";
 
 import { makeCatalog, makeProject } from "../../lib/project-fixtures";
-import { ALL_CAPABILITIES, makeItem, makeRelease } from "../../lib/release-fixtures";
+import { ALL_CAPABILITIES, makeItem, makeRelease, makeTrack } from "../../lib/release-fixtures";
 import { suggestSlug } from "../../lib/slug";
 import { setupReactTestEnv, textContent } from "../../lib/test-utils";
 
@@ -30,6 +31,7 @@ const onClose = mock(() => {});
 
 let planned: PlannedItem[] = [];
 let releases: Release[] = [];
+let tracks: ReleaseTrack[] = [];
 
 const actualApiClient = await import("../../lib/api-client");
 mock.module("../../lib/api-client", () => ({
@@ -44,6 +46,7 @@ mock.module("../../lib/queries", () => ({
     data: { provider: "fabro", capabilities: ALL_CAPABILITIES, data: planned, delivery_error: null },
   }),
   useReleases: () => ({ data: { data: releases } }),
+  useReleaseTracks: () => ({ data: { data: tracks } }),
 }));
 mock.module("../toast", () => ({ useToast: () => ({ push: toastMock }) }));
 // Headless UI needs a DOM; render the panel's contents in place.
@@ -275,6 +278,7 @@ describe("LaunchDialog with planned items", () => {
     createRunMock.mockClear();
     createResult = Promise.resolve({ data: { id: "run-9" } });
     releases = [makeRelease({ name: "Reliable webhooks" })];
+    tracks = [makeTrack()];
     planned = [search, retries, makeItem({ key: "out", title: "Already out", state: "released" })];
   });
 
@@ -320,6 +324,22 @@ describe("LaunchDialog with planned items", () => {
       workflow: "deliver",
       planned_item: { provider: "fabro", key: "retries" },
     });
+  });
+
+  test("an item in a release on an integration branch shows that its run works there", async () => {
+    tracks = [makeTrack({ branch: "next" })];
+    render(undefined, retries);
+    const text = textContent(renderer.root);
+    expect(text).toContain("Works on next, the integration branch v1.5.0 Reliable webhooks is cut from.");
+    const fields = () => renderer.root.findAll((node) => node.type === "input" && node.props.id === "launch-branch");
+    expect(fields()).toHaveLength(0);
+    // An unscheduled item goes where the person says.
+    act(() => input("launch-item").props.onChange({ target: { value: "search" } }));
+    expect(fields()).toHaveLength(1);
+    act(() => input("launch-item").props.onChange({ target: { value: "retries" } }));
+    await submit();
+    // The server takes the branch from the release's track.
+    expect(createRunMock.mock.calls[0][1]).toMatchObject({ branch: null });
   });
 
   test("an item without a slug still needs one", () => {

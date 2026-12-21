@@ -690,6 +690,7 @@ describe("Planned and actual", () => {
           },
         ],
         unplanned: [TEST_CHANGES[1].commit],
+        wrong_branch: [],
       },
     });
 
@@ -747,11 +748,127 @@ describe("Planned and actual", () => {
 
   test("nothing planned needs no groups", async () => {
     const plan = makePlan({
-      reconciliation: { included: [], missing: [], unplanned: TEST_CHANGES.map(({ commit }) => commit) },
+      reconciliation: {
+        included: [],
+        missing: [],
+        unplanned: TEST_CHANGES.map(({ commit }) => commit),
+        wrong_branch: [],
+      },
     });
     const text = await openRelease({ ...cut, plan });
     expect(text).toContain("every change in it is unplanned");
     expect(text).not.toContain("Planned and missing");
+  });
+});
+
+describe("Integration branches", () => {
+  const divergence = {
+    branch: "next",
+    default_branch: "main",
+    exists: true,
+    ahead_by: 3,
+    behind_by: 1,
+  };
+  const published = makeRelease({
+    version: "1.4.0",
+    status: "published",
+    head_sha: TEST_CHANGES[0].commit,
+    changes: { data: TEST_CHANGES, truncated: false },
+    landing: {
+      branch: "next",
+      into: "main",
+      state: "open",
+      pull_request: {
+        number: 61,
+        url: "https://github.com/acme/web-app/pull/61",
+        state: "open",
+        problem: null,
+      },
+      level: null,
+      problem: null,
+    },
+    divergence,
+  });
+
+  test("the Releases tab names the branch, how far it has moved, and what has not landed", async () => {
+    tracks = [makeTrack({ branch: "next" })];
+    unreleased = makeUnreleased({ branch: "next", divergence });
+    serve(published);
+    const text = await open("/projects/web-app/releases");
+    expect(text).toContain("Cut from the integration branch next, 3 commits ahead of main and 1 behind.");
+    expect(text).toContain("makes the next landing conflict");
+    expect(text).toContain("Not landed on main");
+  });
+
+  test("a release that waits for its landing says what to merge", async () => {
+    const text = await openRelease(published);
+    expect(text).toContain("Landing");
+    expect(text).toContain("Not on main yet. Merge pull request #61 with a merge commit to land it.");
+    expect(linksTo("https://github.com/acme/web-app/pull/61")).toBe(1);
+    expect(text).toContain("3 commits ahead of main");
+  });
+
+  test("a landing that could not bring the branch level says what to do by hand", async () => {
+    const text = await openRelease({
+      ...published,
+      landing: {
+        ...published.landing!,
+        state: "merged",
+        pull_request: { ...published.landing!.pull_request!, state: "merged" },
+        level: { method: "merge_back", problem: "main and next conflict. Merge main into next by hand." },
+      },
+    });
+    expect(text).toContain("On main. Fabro is bringing next level with it.");
+    expect(text).toContain("Merge main into next by hand.");
+    expect(text).toContain("Not brought level by merging the default branch back into it yet");
+  });
+
+  test("a landed release, and a release on the default branch, show no warning", async () => {
+    const landed = await openRelease({
+      ...published,
+      landing: {
+        ...published.landing!,
+        state: "landed",
+        pull_request: { ...published.landing!.pull_request!, state: "merged" },
+        level: { method: "fast_forward", problem: null },
+      },
+      divergence: { ...divergence, ahead_by: 0, behind_by: 0 },
+    });
+    expect(landed).toContain("On main, and next is level with it.");
+    expect(landed).toContain("Fast-forwarded");
+    act(() => tree.unmount());
+    const plain = await openRelease(makeRelease({ version: "1.4.0", status: "published" }));
+    expect(plain).not.toContain("Landing");
+    expect(plain).not.toContain("Integration branch");
+  });
+
+  test("an item merged into the wrong branch has a group of its own", async () => {
+    const plan = makePlan({
+      reconciliation: {
+        included: [],
+        missing: [
+          {
+            item: makeItem({ key: "pdf", title: "PDF export", state: "merged", release_id: published.id }),
+            commits: [],
+            earlier_release: null,
+            carry_over: null,
+          },
+        ],
+        unplanned: [],
+        wrong_branch: [
+          {
+            key: "pdf",
+            pull_request: { number: 59, url: "https://github.com/acme/web-app/pull/59" },
+            merged_into: "main",
+            expected: "next",
+          },
+        ],
+      },
+    });
+    const text = await openRelease({ ...published, plan });
+    expect(text).toContain("Merged into the wrong branch (1)");
+    expect(text).toContain("Their pull requests merged into main, not next");
+    expect(text).toContain("PDF export#59 merged into main");
   });
 });
 

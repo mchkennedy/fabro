@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { BranchDivergence } from './branch-divergence';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ReleaseChangeList } from './release-change-list';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -47,4 +50,5 @@ export interface UnreleasedChanges {
     'suggested_version': string;
     'candidate': ReleaseReference | null;
     'changes': ReleaseChangeList;
+    'divergence': BranchDivergence | null;
 }

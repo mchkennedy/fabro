@@ -1,5 +1,11 @@
 import { useState } from "react";
-import type { Project, ReconciledItem, Release, ReleasePlan } from "@qltysh/fabro-api-client";
+import type {
+  Project,
+  ReconciledItem,
+  Release,
+  ReleasePlan,
+  WrongBranchItem,
+} from "@qltysh/fabro-api-client";
 
 import { plural } from "../../lib/plural";
 import { providerName, releaseLabel } from "../../lib/planning";
@@ -77,7 +83,7 @@ function Reconciliation({
   release: Release;
   plan: ReleasePlan;
 }) {
-  const { included, missing, unplanned } = plan.reconciliation!;
+  const { included, missing, unplanned, wrong_branch: wrongBranch } = plan.reconciliation!;
   const published = isReleasePublished(release);
   // What went out is history: its items are changed where they are now.
   const capabilities = published ? null : plan.capabilities;
@@ -135,6 +141,9 @@ function Reconciliation({
               <CarryOver project={project} release={release} plan={plan} entry={entry} />
             </PlannedItemRow>
           ))}
+          {wrongBranch.length > 0 ? (
+            <WrongBranch items={wrongBranch} missing={missing} />
+          ) : null}
           <Heading
             title={`Unplanned (${unplanned.length})`}
             detail={
@@ -154,6 +163,57 @@ function Reconciliation({
         <AddItem project={project} release={release} capabilities={plan.capabilities} />
       ) : null}
     </Panel>
+  );
+}
+
+/**
+ * Items whose pull request merged into another branch than the integration
+ * branch the release is cut from: done, and not in the release.
+ */
+function WrongBranch({
+  items,
+  missing,
+}: {
+  items: WrongBranchItem[];
+  missing: ReconciledItem[];
+}) {
+  const { merged_into: into, expected } = items[0];
+  return (
+    <>
+      <Heading
+        title={`Merged into the wrong branch (${items.length})`}
+        detail={`Their pull requests merged into ${into}, not ${expected}, which this release is cut from. Merge the changes into ${expected} too, or they reach a release only when ${into} is merged into ${expected}.`}
+      />
+      <ul className="divide-y divide-line">
+        {items.map((entry) => {
+          const title = missing.find((other) => other.item.key === entry.key)?.item.title;
+          return (
+            <li
+              key={`${entry.key}:${entry.pull_request.number}`}
+              className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-sm"
+            >
+              <span className="min-w-0 flex-[1_1_12rem] truncate text-fg-2">
+                {title ?? entry.key}
+              </span>
+              <span className="text-xs text-fg-3">
+                <a
+                  href={entry.pull_request.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-mint hover:text-fg"
+                >
+                  #{entry.pull_request.number}
+                </a>{" "}
+                merged into <span className="font-mono">{entry.merged_into}</span>
+                {entry.merged_into === into ? null : (
+                  <>, expected <span className="font-mono">{entry.expected}</span></>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
