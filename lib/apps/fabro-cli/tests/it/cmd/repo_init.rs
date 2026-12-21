@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_methods,
-    reason = "integration tests stage fixtures with sync std::fs; test infrastructure, not Tokio-hot path"
+    reason = "integration tests stage fixtures with sync std::fs and run python3 with sync std::process; test infrastructure, not Tokio-hot path"
 )]
 
 use fabro_test::{fabro_snapshot, test_context};
@@ -424,6 +424,89 @@ fn init_keeps_the_changelog_in_the_repository_when_asked() {
 
     For more information, try '--help'.
     ");
+}
+
+/// Runs a command in a terminal and answers its prompts: `text=keys` pairs,
+/// then `--` and the command. A prompt reads a key at a time, with the terminal
+/// in raw mode only while it reads, and draws after each. A key sent at another
+/// moment may be lost, so each waits for the drawing and for raw mode.
+const ANSWER: &str = r"
+import os, pty, re, select, sys, termios
+split = sys.argv.index('--')
+steps = [step.split('=', 1) for step in sys.argv[1:split]]
+command = sys.argv[split + 1:]
+child, terminal = pty.fork()
+if child == 0:
+    os.execv(command[0], command)
+seen = ''
+keys = []
+drawn = False
+while True:
+    if select.select([terminal], [], [], 0.005)[0]:
+        try:
+            data = os.read(terminal, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        drawn = True
+        seen += data.decode('utf-8', 'replace')
+        if not keys and steps and steps[0][0] in seen:
+            seen = seen.split(steps[0][0], 1)[1]
+            keys = re.findall('\x1b\\[.|.', steps.pop(0)[1])
+    elif keys and drawn and not termios.tcgetattr(terminal)[3] & termios.ICANON:
+        os.write(terminal, keys.pop(0).encode())
+        drawn = False
+print(seen)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) or len(steps) + len(keys))
+";
+
+#[test]
+fn init_asks_where_the_changelog_is_kept() {
+    let down = "\u{1b}[B";
+    for (keys, path, expected) in [
+        ("\r".to_string(), None, ""),
+        (
+            format!("{down}\r"),
+            Some("\u{7f}\u{7f}\u{7f}.txt\r"),
+            "CHANGELOG.txt",
+        ),
+        (
+            format!("{down}{down}\r"),
+            Some("\r"),
+            "docs/changelog/{version}.md",
+        ),
+    ] {
+        let context = test_context!();
+        context.git_init();
+        let mut steps = vec![
+            "Use these commands=\r".to_string(),
+            format!("Keep the changelog in the repository={keys}"),
+        ];
+        steps.extend(path.map(|keys| format!("Path of the changelog={keys}")));
+        let output = std::process::Command::new("python3")
+            .args(["-c", ANSWER])
+            .args(steps)
+            .args(["--", env!("CARGO_BIN_EXE_fabro")])
+            .args(["repo", "init", "--pack", "sdlc", "--stack", "rust"])
+            .args(["--gates", "none", "--no-upgrade-check"])
+            .current_dir(&context.temp_dir)
+            .env("HOME", &context.home_dir)
+            .env("TERM", "xterm")
+            .output()
+            .expect("python3 runs");
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let config = read(&context, ".fabro/workflows/release/workflow.toml");
+        assert!(
+            config.contains(&format!("changelog_path = \"{expected}\"\n")),
+            "{config}"
+        );
+    }
 }
 
 #[test]
