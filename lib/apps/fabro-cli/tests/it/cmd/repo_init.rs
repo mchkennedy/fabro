@@ -31,6 +31,7 @@ fn help() {
           --no-upgrade-check      Disable automatic upgrade check [env: FABRO_NO_UPGRADE_CHECK=true]
           --pull-requests <MODE>  How each workflow leaves the pull request it opens: auto-merge (the default), ready or draft
           --quiet                 Suppress non-essential output [env: FABRO_QUIET=]
+          --changelog <PATH>      Also keep the changelog in the repository: the file the sdlc pack's release workflow writes each entry to, such as `CHANGELOG.md`, or `docs/changelog/{date}.md` for a file per release. `{date}` and `{version}` are filled in. Asked interactively when omitted in a terminal; otherwise entries go to the GitHub Releases alone
           --verbose               Enable verbose output [env: FABRO_VERBOSE=]
       -y, --yes                   Accept detected settings without asking
           --dry-run               Show what would be written without writing it
@@ -382,6 +383,47 @@ fn init_dry_run_writes_nothing() {
             ))
     );
     assert!(!context.temp_dir.join("demo").exists());
+}
+
+#[test]
+fn init_keeps_the_changelog_in_the_repository_when_asked() {
+    for (args, expected) in [
+        (
+            &["--changelog", "docs/news/{version}.mdx"][..],
+            r#"changelog_path = "docs/news/{version}.mdx""#,
+        ),
+        (&["--pack", "sdlc"][..], r#"changelog_path = """#),
+    ] {
+        let context = test_context!();
+        context.git_init();
+        context
+            .command()
+            .args(["repo", "init", "--stack", "rust"])
+            .args(args)
+            .assert()
+            .success();
+        let config = read(&context, ".fabro/workflows/release/workflow.toml");
+        assert!(config.contains(expected), "{config}");
+        context
+            .command()
+            .args(["validate", "release"])
+            .assert()
+            .success();
+    }
+
+    let context = test_context!();
+    context.git_init();
+    let mut cmd = context.command();
+    cmd.args(["repo", "init", "--changelog", "../news.md"]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+    ----- stderr -----
+    error: invalid value '../news.md' for '--changelog <PATH>': invalid changelog path `../news.md`: give the path of a file in the repository, such as CHANGELOG.md
+
+    For more information, try '--help'.
+    ");
 }
 
 #[test]

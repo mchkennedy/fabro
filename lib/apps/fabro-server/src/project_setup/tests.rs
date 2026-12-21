@@ -43,6 +43,7 @@ fn request(head_sha: Option<String>) -> SetupRequest {
         stack: None,
         gates: Gates::default(),
         pull_requests: fabro_scaffold::PullRequests::default(),
+        changelog_path: String::new(),
         command_overrides: Vec::new(),
         overwrite: false,
     }
@@ -231,6 +232,40 @@ fn branch_names_git_would_refuse_are_not_accepted() {
         ".", "a/./b", "foo.", "a.lock/b", "a/b.LOCK", ".hidden", "a//b", "-x", "a..b",
     ] {
         assert!(!is_safe_branch(branch), "{branch}");
+    }
+}
+
+#[tokio::test]
+async fn the_changelog_is_kept_where_the_request_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = empty_upstream(dir.path());
+    let head = push_commit(&upstream, &[("Cargo.toml", CARGO_TOML)], &[]);
+    let setup = test_project_setup(dir.path());
+    let host = FakeRepoHost::new(upstream);
+    for (path, expected) in [
+        ("", Some("changelog_path = \"\"")),
+        (
+            "docs/{version}.md",
+            Some("changelog_path = \"docs/{version}.md\""),
+        ),
+        ("../CHANGELOG.md", None),
+    ] {
+        let mut request = request(Some(head.clone()));
+        request.changelog_path = path.to_string();
+        let preview = preview(&setup, &host, &request).await;
+        let Some(expected) = expected else {
+            let err = preview.unwrap_err();
+            assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(err.code, "invalid_changelog_path");
+            continue;
+        };
+        let preview = preview.unwrap();
+        let config = preview
+            .files
+            .iter()
+            .find(|file| file.path == ".fabro/workflows/release/workflow.toml")
+            .unwrap();
+        assert!(config.contents.contains(expected), "{}", config.contents);
     }
 }
 
@@ -516,6 +551,7 @@ async fn nothing_to_write_is_refused() {
         project_name:  String::new(),
         gates:         Gates::default(),
         pull_requests: fabro_scaffold::PullRequests::default(),
+        changelog:     None,
         profile:       fabro_scaffold::Profile::default(),
     })
     .unwrap();

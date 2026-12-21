@@ -19,7 +19,7 @@ Write for the people who use this project, not for the people who build it.
 - End an item with its pull request number, such as (#123), when it has one.
 - Do not claim anything the changes do not show. Do not mention planned work that is missing.
 
-Fill in this template. Keep its headings and their order, and drop a section that has nothing in it:
+Fill in this template. Keep its headings and their order, and drop a section that has nothing in it. Where it asks for the version, that is {{ inputs.version }}, and the date is `release.date` in the manifest. Where it starts with front matter, between two lines of `---`, so does the entry:
 
 {% include "../changelog-template.md" %}
 

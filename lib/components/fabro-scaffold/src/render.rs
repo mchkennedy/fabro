@@ -181,6 +181,73 @@ impl PullRequests {
     }
 }
 
+/// Where the `sdlc` pack's release workflow keeps the changelog, beside the
+/// GitHub Release: a file every release is added to, or, when the path holds
+/// `{date}` or `{version}`, a file for each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangelogPath(String);
+
+impl ChangelogPath {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The workflow's `changelog_mode`.
+    #[must_use]
+    pub fn mode(&self) -> &'static str {
+        if self.0.contains('{') {
+            "file_per_release"
+        } else {
+            "prepend"
+        }
+    }
+}
+
+impl std::fmt::Display for ChangelogPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for ChangelogPath {
+    type Err = ScaffoldError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let path = value.trim();
+        let invalid = |reason: &str| ScaffoldError::ChangelogPath {
+            value:  value.to_string(),
+            reason: reason.to_string(),
+        };
+        if path.is_empty()
+            || path
+                .split('/')
+                .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
+        {
+            return Err(invalid(
+                "give the path of a file in the repository, such as CHANGELOG.md",
+            ));
+        }
+        // It is written into a TOML string and read back by a script.
+        if path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err(invalid(
+                "quotes, backslashes and control characters are not supported",
+            ));
+        }
+        if path
+            .replace("{date}", "")
+            .replace("{version}", "")
+            .contains(['{', '}'])
+        {
+            return Err(invalid("the only placeholders are {date} and {version}"));
+        }
+        Ok(Self(path.to_string()))
+    }
+}
+
 /// What to render.
 #[derive(Debug, Clone)]
 pub struct ScaffoldRequest {
@@ -188,6 +255,8 @@ pub struct ScaffoldRequest {
     pub project_name:  String,
     pub gates:         Gates,
     pub pull_requests: PullRequests,
+    /// `None` keeps the changelog in the GitHub Releases alone.
+    pub changelog:     Option<ChangelogPath>,
     pub profile:       Profile,
 }
 
@@ -223,6 +292,10 @@ pub fn render(request: &ScaffoldRequest) -> Result<Vec<RenderedFile>, ScaffoldEr
         gates => request.gates,
         pr_draft => request.pull_requests.draft(),
         pr_auto_merge => request.pull_requests.auto_merge(),
+        changelog => context! {
+            path => request.changelog.as_ref().map_or("", ChangelogPath::as_str),
+            mode => request.changelog.as_ref().map_or("prepend", ChangelogPath::mode),
+        },
         generic => profile.is_generic(),
         setup_script => setup_script(profile)?,
         verify_script => verify_script(profile)?,
@@ -444,6 +517,7 @@ mod tests {
             project_name: "demo".to_string(),
             gates,
             pull_requests: PullRequests::default(),
+            changelog: None,
             profile: Profile {
                 ecosystems: stack.ecosystem().into_iter().collect(),
                 ..Profile::default()
@@ -502,6 +576,73 @@ mod tests {
             PullRequests::AutoMerge
         );
         assert_eq!(PullRequests::AutoMerge.to_string(), "auto_merge");
+    }
+
+    #[test]
+    fn the_release_workflow_keeps_the_changelog_where_the_request_says() {
+        for (changelog, path, mode, permission, title) in [
+            (None, "", "prepend", "# pull_requests", None),
+            (
+                Some("CHANGELOG.md"),
+                "CHANGELOG.md",
+                "prepend",
+                "pull_requests",
+                Some("## <version> - <date>"),
+            ),
+            (
+                Some(" docs/changelog/{date}.mdx "),
+                "docs/changelog/{date}.mdx",
+                "file_per_release",
+                "pull_requests",
+                None,
+            ),
+        ] {
+            let files = render(&ScaffoldRequest {
+                changelog: changelog.map(|path| path.parse().unwrap()),
+                ..request(Pack::Sdlc, Gates::default(), Stack::Rust)
+            })
+            .unwrap();
+            let config = file(&files, ".fabro/workflows/release/workflow.toml");
+            let config: toml::Table = config.parse().unwrap();
+            let inputs = &config["run"]["inputs"];
+            assert_eq!(inputs["changelog_path"].as_str(), Some(path));
+            assert_eq!(inputs["changelog_mode"].as_str(), Some(mode));
+            assert_eq!(inputs["bump_command"].as_str(), Some(""));
+            let permissions = &config["run"]["integrations"]["github"]["permissions"];
+            assert_eq!(
+                permissions.get("pull_requests").is_some(),
+                permission == "pull_requests"
+            );
+            let template = file(&files, ".fabro/workflows/release/changelog-template.md");
+            assert_eq!(
+                template.lines().next().filter(|line| line.starts_with('#')),
+                title
+            );
+            assert!(template.contains(if title.is_some() {
+                "\n### New"
+            } else {
+                "\n## New"
+            }));
+        }
+    }
+
+    #[test]
+    fn a_changelog_path_stays_in_the_repository() {
+        for path in [
+            "",
+            "/etc/changelog",
+            "../CHANGELOG.md",
+            "docs//x.md",
+            "docs/",
+            ".git/config",
+            "a\"b.md",
+            "a\\b.md",
+            "a\nb.md",
+            "{name}.md",
+            "{date.md",
+        ] {
+            assert!(ChangelogPath::from_str(path).is_err(), "{path:?}");
+        }
     }
 
     #[test]
@@ -679,6 +820,7 @@ mod tests {
             gates: Gates::default(),
             pull_requests: PullRequests::default(),
             profile,
+            changelog: None,
         })
         .unwrap();
         let checks = file(&files, ".fabro/workflows/_shared/checks.fabro");
@@ -723,6 +865,7 @@ mod tests {
             gates: Gates::default(),
             pull_requests: PullRequests::default(),
             profile,
+            changelog: None,
         })
         .unwrap();
         for file in &files {

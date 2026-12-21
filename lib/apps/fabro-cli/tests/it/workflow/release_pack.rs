@@ -152,11 +152,19 @@ impl Project {
             "track",
             "prerelease",
             "planned_items",
+            "branch",
+            "changelog_path",
+            "changelog_mode",
+            "bump_command",
         ] {
-            let value = inputs
-                .iter()
-                .find(|(input, _)| *input == name)
-                .map_or("", |(_, value)| *value);
+            let value = inputs.iter().find(|(input, _)| *input == name).map_or(
+                if name == "changelog_mode" {
+                    "prepend"
+                } else {
+                    ""
+                },
+                |(_, value)| *value,
+            );
             script = script.replace(
                 &format!("{{{{ inputs.{name} }}}}"),
                 &Value::from(value).to_string(),
@@ -213,9 +221,17 @@ fn the_candidate_is_the_commit_the_run_started_from() {
     project.git("work", &["switch", "--quiet", "-c", "fabro/run/RUN1"]);
     let checkpoint = project.commit("work", "fabro(RUN1): start\n\nFabro-Run: RUN1", &[]);
 
-    let ran = project.candidate(&[("version", "1.10.0")]);
+    let updates = project.candidate(&[("version", "1.10.0")]).updates();
+    assert_eq!(updates["release_commits"], "false");
+    let mut release = updates["release"].clone();
+    let date = release["date"].take();
+    assert!(
+        date.as_str()
+            .is_some_and(|date| date.parse::<chrono::NaiveDate>().is_ok()),
+        "{date}"
+    );
     assert_eq!(
-        ran.updates()["release"],
+        release,
         json!({
             "version": "1.10.0",
             "tag": "v1.10.0",
@@ -224,6 +240,7 @@ fn the_candidate_is_the_commit_the_run_started_from() {
             "track": "production",
             "prerelease": false,
             "repository": "acme/app",
+            "date": null,
         })
     );
     assert_eq!(
@@ -343,6 +360,26 @@ fn a_bad_candidate_is_refused() {
         (
             vec![("version", "1.1.0"), ("prerelease", "yes")],
             "must be true, false or empty",
+        ),
+        (
+            vec![("version", "1.1.0"), ("changelog_path", "../notes.md")],
+            "must be the path of a file in the repository",
+        ),
+        (
+            vec![("version", "1.1.0"), ("changelog_path", "docs/{name}.md")],
+            "no other placeholder",
+        ),
+        (
+            vec![("version", "1.1.0"), ("changelog_mode", "append")],
+            "must be prepend or file_per_release",
+        ),
+        (
+            vec![
+                ("version", "1.1.0"),
+                ("changelog_path", "CHANGELOG.md"),
+                ("changelog_mode", "file_per_release"),
+            ],
+            "needs {date} or {version}",
         ),
     ] {
         project.candidate(&inputs).assert_refused(reason);
@@ -673,4 +710,467 @@ fn publishing_without_a_token_says_what_to_do() {
             .run(stage, &[VERSION], stdin, None)
             .assert_refused("Connect GitHub to the Fabro server");
     }
+}
+
+/// A release through its pull request: the inputs of the project, and what the
+/// stages leave to the next ones.
+struct Proposing<'a> {
+    project: &'a Project,
+    github:  &'a FakeGitHub,
+    inputs:  Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> Proposing<'a> {
+    fn new(project: &'a Project, github: &'a FakeGitHub, inputs: &[(&'a str, &'a str)]) -> Self {
+        github.state().upstream = project.dir("upstream");
+        Self {
+            project,
+            github,
+            inputs: inputs.to_vec(),
+        }
+    }
+
+    fn stage(&self, id: &str, stdin: &str) -> Ran {
+        self.project.run(id, &self.inputs, stdin, Some(self.github))
+    }
+
+    /// The candidate, and what an earlier run left of its approval.
+    fn cut(&self) -> (Value, Value) {
+        let updates = self.project.candidate(&self.inputs).updates();
+        assert_eq!(updates["release_commits"], "true");
+        let earlier = self.stage("earlier", &updates["release"].to_string());
+        (updates["release"].clone(), earlier.updates())
+    }
+
+    /// Everything up to the open pull request, and its commit.
+    fn propose(&self, entry: &str) -> String {
+        let (release, earlier) = self.cut();
+        assert_eq!(earlier["release_approval"], "none");
+        self.stage("prepare", &release.to_string()).assert_ok("");
+        let updates = self.stage("propose", entry).updates();
+        assert_eq!(updates["release_approval"], "waiting");
+        let commit = updates["release_pull_request"]["commit"]
+            .as_str()
+            .expect("a commit")
+            .to_string();
+        assert_eq!(self.project.git("upstream", &["rev-parse", BRANCH]), commit);
+        assert_eq!(
+            self.project
+                .git("upstream", &["rev-parse", &format!("{commit}^@")]),
+            release["head"].as_str().expect("a head"),
+            "the release commit is one commit on the candidate"
+        );
+        assert!(self.github.state().refs.is_empty(), "no tag before a merge");
+        commit
+    }
+
+    /// Record the newest pull request as merged at what `main` is at.
+    fn merged(&self) -> String {
+        let landed = self.project.git("upstream", &["rev-parse", "main"]);
+        let mut state = self.github.state();
+        let approved = self.project.git("upstream", &["rev-parse", BRANCH]);
+        let pull = state.pulls.last_mut().expect("a pull request");
+        pull["head"]["sha"] = json!(approved);
+        pull["state"] = json!("closed");
+        pull["merged_at"] = json!("2026-08-01T00:00:00Z");
+        pull["merge_commit_sha"] = json!(landed);
+        landed
+    }
+
+    /// Run again after a merge, and return what became the tag.
+    fn publish_again(&self) -> String {
+        let (_, earlier) = self.cut();
+        assert_eq!(earlier["release_approval"], "merged");
+        self.stage("tag", &earlier["release"].to_string())
+            .assert_ok("is at");
+        self.stage(
+            "publish",
+            earlier["changelog_entry"].as_str().expect("an entry"),
+        )
+        .assert_ok("ublished");
+        self.github.tagged("v1.0.0").expect("a tag")
+    }
+
+    fn show(&self, commit: &str, path: &str) -> String {
+        self.project
+            .git("upstream", &["show", &format!("{commit}:{path}")])
+    }
+}
+
+const BRANCH: &str = "fabro/release/v1.0.0";
+const KEPT: [(&str, &str); 2] = [VERSION, ("changelog_path", "CHANGELOG.md")];
+
+fn today(release: &Value) -> &str {
+    release["date"].as_str().expect("a date")
+}
+
+#[test]
+fn the_release_commit_has_the_changelog_and_the_bump_and_nothing_else() {
+    let project = Project::new();
+    project.commit("upstream", "One", &["a.txt"]);
+    let old = "# Changelog\n\nAll the news.\n\n## 0.9.0 - 2026-01-01\n\nOld.\n";
+    std::fs::write(project.dir("upstream/CHANGELOG.md"), old).expect("the changelog writes");
+    std::fs::write(project.dir("upstream/VERSION"), "0.9.0\n").expect("the version writes");
+    let head = project.commit("upstream", "Two", &[]);
+    project.check_out(1);
+    let github = FakeGitHub::start();
+    let release = Proposing::new(&project, &github, &[
+        VERSION,
+        ("changelog_path", "CHANGELOG.md"),
+        (
+            "bump_command",
+            "test -z \"$GITHUB_TOKEN\" && printf '%s\\n' \"$VERSION\" > VERSION && echo \"bumped $TAG\"",
+        ),
+    ]);
+    // What the checks left behind is not part of the release.
+    std::fs::write(project.dir("work/build.log"), "built").expect("the log writes");
+
+    let commit = release.propose(ENTRY);
+    assert_eq!(
+        project.git("upstream", &["diff", "--name-only", &head, &commit]),
+        "CHANGELOG.md\nVERSION"
+    );
+    assert_eq!(release.show(&commit, "VERSION"), "1.0.0");
+    let cut = project.candidate(&release.inputs).updates()["release"].clone();
+    let expected = format!(
+        "# Changelog\n\nAll the news.\n\n## 1.0.0 - {}\n\n{ENTRY}\n\n## 0.9.0 - 2026-01-01\n\nOld.",
+        today(&cut)
+    );
+    assert_eq!(release.show(&commit, "CHANGELOG.md"), expected);
+    assert_eq!(
+        project.git("upstream", &["show", "-s", "--format=%B", &commit]),
+        format!("Release 1.0.0\n\n{ENTRY}\n\nFabro-Release: v1.0.0")
+    );
+    assert_eq!(project.git("upstream", &["rev-parse", "main"]), head);
+    assert_eq!(
+        project.git("work", &["worktree", "list"]).lines().count(),
+        1
+    );
+    {
+        let state = github.state();
+        assert_eq!(state.pulls.len(), 1);
+        assert_eq!(state.pulls[0]["title"], "Release v1.0.0");
+        assert_eq!(state.pulls[0]["base"]["ref"], "main");
+        let body = state.pulls[0]["body"].as_str().expect("a body");
+        assert!(body.starts_with(ENTRY) && body.contains(&commit), "{body}");
+        assert!(state.releases.is_empty());
+    }
+
+    // The same entry again finds everything in place.
+    github.state().requests.clear();
+    let again = release.stage("propose", ENTRY).updates();
+    assert_eq!(again["release_pull_request"]["commit"], *commit);
+    assert!(
+        github
+            .state()
+            .requests
+            .iter()
+            .all(|request| request.starts_with("GET ")),
+        "{:?}",
+        github.state().requests
+    );
+    // Another one replaces the commit, in the same pull request.
+    let other = release.stage("propose", "Another text.").updates();
+    assert_ne!(other["release_pull_request"]["commit"], *commit);
+    assert_eq!(other["release_pull_request"]["number"], 1);
+    assert!(
+        github.state().pulls[0]["body"]
+            .as_str()
+            .is_some_and(|body| body.starts_with("Another text."))
+    );
+    // Running the whole workflow again asks nobody.
+    let (_, earlier) = release.cut();
+    assert_eq!(earlier["release_approval"], "waiting");
+    assert_eq!(
+        earlier["release_pull_request"],
+        other["release_pull_request"]
+    );
+}
+
+#[test]
+fn an_entry_goes_on_top_of_the_changelog_or_replaces_its_own() {
+    let notes = "## 1.0.0 (Lighthouse)\n\nNew lights.";
+    for (old, entry, expected) in [
+        (
+            None,
+            notes,
+            "# Changelog\n\n## 1.0.0 (Lighthouse)\n\nNew lights.",
+        ),
+        (
+            Some("## [0.9.0]\n\nOld.\n"),
+            notes,
+            "## 1.0.0 (Lighthouse)\n\nNew lights.\n\n## [0.9.0]\n\nOld.",
+        ),
+        // `1.0.0-beta.1` and `11.0.0` are other versions.
+        (
+            Some("# News\n\n## 1.0.0\n\nDraft.\n\n### 1.0 things\n\n## 1.0.0-beta.1\n\nBeta.\n"),
+            notes,
+            "# News\n\n## 1.0.0 (Lighthouse)\n\nNew lights.\n\n## 1.0.0-beta.1\n\nBeta.",
+        ),
+        (
+            Some("# News\n\n## 11.0.0\n\nOld.\n"),
+            "---\ntitle: x\n---\n\n## 1.0.0 (Lighthouse)\n\nNew lights.",
+            "# News\n\n## 1.0.0 (Lighthouse)\n\nNew lights.\n\n## 11.0.0\n\nOld.",
+        ),
+        (
+            Some("# News\r\n\r\n## 0.9.0\r\n\r\nOld.\r\n"),
+            notes,
+            "# News\r\n\r\n## 1.0.0 (Lighthouse)\r\n\r\nNew lights.\r\n\r\n## 0.9.0\r\n\r\nOld.",
+        ),
+    ] {
+        let project = Project::new();
+        project.commit("upstream", "One", &["a.txt"]);
+        if let Some(old) = old {
+            std::fs::write(project.dir("upstream/CHANGELOG.md"), old)
+                .expect("the changelog writes");
+            project.commit("upstream", "Two", &[]);
+        }
+        project.check_out(1);
+        let github = FakeGitHub::start();
+        let release = Proposing::new(&project, &github, &KEPT);
+        let commit = release.propose(entry);
+        assert_eq!(release.show(&commit, "CHANGELOG.md"), expected);
+    }
+}
+
+#[test]
+fn every_release_can_have_its_own_file() {
+    let project = Project::new();
+    project.commit("upstream", "One", &["docs/2020-01-01.md"]);
+    project.check_out(1);
+    let github = FakeGitHub::start();
+    let release = Proposing::new(&project, &github, &[
+        VERSION,
+        ("changelog_path", "docs/{date} é/{version}.mdx"),
+        ("changelog_mode", "file_per_release"),
+        ("branch", "stable"),
+    ]);
+    let entry = format!("---\ntitle: \"Lighthouse\"\n---\n\n{ENTRY}");
+    let commit = release.propose(&entry);
+    let cut = project.candidate(&release.inputs).updates()["release"].clone();
+    let path = format!("docs/{} é/1.0.0.mdx", today(&cut));
+    assert_eq!(release.show(&commit, &path), entry);
+    assert_eq!(github.state().pulls[0]["base"]["ref"], "stable");
+    // The front matter is for the file alone.
+    let message = project.git("upstream", &["show", "-s", "--format=%B", &commit]);
+    assert!(!message.contains("title:"), "{message}");
+
+    // A file that another release wrote is not replaced.
+    project.commit("upstream", "0.9.0", &["notes/taken.md"]);
+    let clash = Proposing::new(&project, &github, &[
+        ("version", "2.0.0"),
+        ("changelog_path", "notes/taken.md"),
+        ("changelog_mode", "file_per_release"),
+    ]);
+    let head = project.git("upstream", &["rev-parse", "main"]);
+    project.git("work", &["fetch", "--quiet", "origin", &head]);
+    let mut cut = cut;
+    cut["version"] = json!("2.0.0");
+    cut["head"] = json!(head);
+    clash
+        .stage("prepare", &cut.to_string())
+        .assert_refused("is not about 2.0.0");
+}
+
+#[test]
+fn a_bump_that_goes_wrong_stops_the_release_before_anyone_is_asked() {
+    let project = Project::new();
+    project.commit("upstream", "One", &["a.txt"]);
+    project.check_out(1);
+    let github = FakeGitHub::start();
+    for (bump, reason) in [
+        ("echo no such tool; exit 3", "failed with exit code 3"),
+        (
+            "git commit --quiet --allow-empty -m bump",
+            "must only change files",
+        ),
+    ] {
+        let release = Proposing::new(&project, &github, &[VERSION, ("bump_command", bump)]);
+        let (cut, _) = release.cut();
+        release
+            .stage("prepare", &cut.to_string())
+            .assert_refused(reason);
+        assert_eq!(
+            project.git("work", &["worktree", "list"]).lines().count(),
+            1
+        );
+    }
+    assert_eq!(project.git("upstream", &["branch"]), "* main");
+}
+
+#[test]
+fn a_bump_that_changes_nothing_needs_no_pull_request() {
+    let project = Project::new();
+    project.commit("upstream", "One", &["a.txt"]);
+    project.check_out(1);
+    let github = FakeGitHub::start();
+    let release = Proposing::new(&project, &github, &[VERSION, ("bump_command", "true")]);
+    let (cut, _) = release.cut();
+    release
+        .stage("prepare", &cut.to_string())
+        .assert_ok("nothing");
+    assert_eq!(
+        release.stage("propose", ENTRY).updates(),
+        json!({"release_approval": "none"})
+    );
+    assert_eq!(project.git("upstream", &["branch"]), "* main");
+}
+
+/// A proposed release `1.0.0` that `land` merges, and what running the
+/// workflow again tags.
+fn landed(move_first: bool, land: impl Fn(&Project), check: impl Fn(&Proposing<'_>, &str, &str)) {
+    let project = Project::new();
+    project.commit("upstream", "One", &["a.txt"]);
+    project.check_out(1);
+    let github = FakeGitHub::start();
+    let release = Proposing::new(&project, &github, &KEPT);
+    let approved = release.propose(ENTRY);
+    if move_first {
+        project.commit("upstream", "Meanwhile", &["b.txt"]);
+    }
+    land(&project);
+    let merged = release.merged();
+    check(&release, &approved, &merged);
+}
+
+fn merge_commit(project: &Project) {
+    project.git("upstream", &[
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "-m",
+        "Merge pull request #1 from acme/fabro/release/v1.0.0\n\nRelease v1.0.0",
+        BRANCH,
+    ]);
+}
+
+fn squash(project: &Project) {
+    project.git("upstream", &["merge", "--quiet", "--squash", BRANCH]);
+    project.commit("upstream", "Release v1.0.0 (#1)", &[]);
+}
+
+#[test]
+fn the_tag_goes_on_the_approved_commit_after_a_merge() {
+    for move_first in [false, true] {
+        landed(move_first, merge_commit, |release, approved, merged| {
+            assert_ne!(approved, merged);
+            assert_eq!(release.publish_again(), approved);
+            let published = release.github.state().releases.clone();
+            assert_eq!(published.len(), 1);
+            assert_eq!(published[0]["body"], ENTRY);
+            // As often as you like, from wherever the branch is.
+            release.project.commit("upstream", "Next", &["c.txt"]);
+            release
+                .project
+                .git("work", &["fetch", "--quiet", "origin", "main"]);
+            release
+                .project
+                .git("work", &["checkout", "--quiet", "FETCH_HEAD"]);
+            release
+                .project
+                .git("upstream", &["tag", "v1.0.0", approved]);
+            release.github.state().requests.clear();
+            assert_eq!(release.publish_again(), approved);
+            assert_eq!(release.github.state().releases, published);
+            assert!(
+                release
+                    .github
+                    .state()
+                    .requests
+                    .iter()
+                    .all(|request| request.starts_with("GET "))
+            );
+            // Tagged elsewhere by hand, the tag stays where it is.
+            release
+                .project
+                .git("upstream", &["tag", "--force", "v1.0.0", "main"]);
+            release.project.git("upstream", &["branch", "x", "main~1"]);
+            let earlier = release.project.git("upstream", &["rev-parse", "main~1"]);
+            let mut inputs = release.inputs.clone();
+            inputs.push(("head_sha", &earlier));
+            let cut = release.project.candidate(&inputs).updates();
+            release
+                .stage("earlier", &cut["release"].to_string())
+                .assert_refused("is not the commit of this release");
+        });
+    }
+}
+
+#[test]
+fn the_tag_goes_on_the_approved_commit_after_a_fast_forward() {
+    landed(
+        false,
+        |project| {
+            project.git("upstream", &["merge", "--quiet", "--ff-only", BRANCH]);
+        },
+        |release, approved, merged| {
+            assert_eq!(approved, merged);
+            assert_eq!(release.publish_again(), approved);
+        },
+    );
+}
+
+#[test]
+fn a_rewritten_commit_is_tagged_only_with_the_approved_files() {
+    let rebase = |project: &Project| {
+        project.git("upstream", &["cherry-pick", BRANCH]);
+        // GitHub always writes the commit anew.
+        project.git("upstream", &[
+            "commit",
+            "--quiet",
+            "--amend",
+            "--date=2020-01-01T00:00:00Z",
+            "--no-edit",
+        ]);
+    };
+    for land in [&squash as &dyn Fn(&Project), &rebase] {
+        landed(false, land, |release, approved, merged| {
+            assert_ne!(approved, merged);
+            assert_eq!(release.publish_again(), merged);
+        });
+        landed(true, land, |release, _, merged| {
+            let cut = release.project.candidate(&release.inputs).updates();
+            let ran = release.stage("earlier", &cut["release"].to_string());
+            ran.assert_refused("Run the release again from the head of the branch");
+            assert!(ran.output.contains(merged));
+            assert!(release.github.state().refs.is_empty());
+            // From there it is a new release, and asked about again.
+            let mut inputs = release.inputs.clone();
+            inputs.push(("head_sha", merged));
+            let again = Proposing::new(release.project, release.github, &inputs);
+            assert_eq!(again.cut().1["release_approval"], "none");
+        });
+    }
+}
+
+#[test]
+fn a_release_whose_pull_request_was_closed_starts_over() {
+    let project = Project::new();
+    project.commit("upstream", "One", &["a.txt"]);
+    project.check_out(1);
+    let github = FakeGitHub::start();
+    let release = Proposing::new(&project, &github, &KEPT);
+    release.propose(ENTRY);
+    github.state().pulls[0]["state"] = json!("closed");
+    let commit = release.propose("Better words.");
+    let state = github.state();
+    assert_eq!(state.pulls.len(), 2);
+    assert_eq!(state.pulls[1]["head"]["sha"], *commit);
+}
+
+#[test]
+fn the_merge_of_the_last_release_is_not_a_change() {
+    landed(false, merge_commit, |release, approved, _| {
+        let project = release.project;
+        project.git("upstream", &["tag", "v1.0.0", approved]);
+        project.commit("upstream", "Add search (#2)", &["search.txt"]);
+        project.git("work", &["fetch", "--quiet", "origin", "main"]);
+        project.git("work", &["checkout", "--quiet", "FETCH_HEAD"]);
+        let version = ("version", "1.1.0");
+        let cut = project.candidate(&[version]).updates()["release"].clone();
+        assert_eq!(cut["base"], "v1.0.0");
+        project
+            .run("inventory", &[version], &cut.to_string(), None)
+            .assert_ok(": 1 changes");
+    });
 }

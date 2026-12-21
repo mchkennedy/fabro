@@ -6,7 +6,16 @@
 // The candidate is the pinned commit and nothing else. No stage commits to a
 // branch of yours or moves one; if the commit is not good enough, merge a fix
 // and run the workflow again. The stages after the gate read what they need
-// from the run's context, not from files, so the gate can wait for days.
+// from the run's context and from Git, not from the workspace's files, so the
+// gate can wait for days.
+//
+// With changelog_path or bump_command set in workflow.toml there is something
+// to commit. The approved release is then one commit on top of the candidate,
+// with the changelog and the bump and nothing else, on the branch
+// fabro/release/<tag>. The run opens a pull request for it and ends. The tag
+// follows the merge: the Fabro server creates it for a release that was cut
+// from the project's Releases page, and running this workflow again with the
+// same version creates it for any other.
 //
 // prompts/changelog.md says how the entry is written, and
 // changelog-template.md gives it its shape. The scripts need git and python3
@@ -19,13 +28,16 @@ digraph Release {
 
     candidate [label="Pin the candidate", shape=parallelogram, language="python", output_schema="routing", max_retries=0, on_failure="exit",
         script="
-import json, re, subprocess, sys
+import datetime, json, re, subprocess, sys
 
 version = {{ inputs.version }}
 tag = {{ inputs.tag }} or 'v' + version
 base = {{ inputs.base_tag }}
 wanted = {{ inputs.head_sha }}
 prerelease = {{ inputs.prerelease }}
+changelog = {{ inputs.changelog_path }}
+mode = {{ inputs.changelog_mode }}
+bump = {{ inputs.bump_command }}
 
 def fail(message):
     print(message)
@@ -59,6 +71,16 @@ if prerelease not in ('', 'true', 'false'):
     fail('prerelease must be true, false or empty')
 if not re.fullmatch('[0-9a-fA-F]*', wanted):
     fail('head_sha must be a commit SHA')
+if mode not in ('prepend', 'file_per_release'):
+    fail('changelog_mode must be prepend or file_per_release')
+if changelog:
+    parts = changelog.split('/')
+    if any(part in ('', '.', '..') or part.lower() == '.git' for part in parts) or not changelog.isprintable() or chr(92) in changelog:
+        fail('changelog_path must be the path of a file in the repository, such as CHANGELOG.md')
+    if re.search('[{}]', changelog.replace('{date}', '').replace('{version}', '')):
+        fail('changelog_path can hold {date} and {version} and no other placeholder')
+    if mode == 'file_per_release' and '{' not in changelog:
+        fail('changelog_path needs {date} or {version} in it when every release gets its own file')
 
 origin = git('config', '--get', 'remote.origin.url', check=False)
 repository = re.fullmatch('(?:https://github[.]com/|git@github[.]com:|ssh://git@github[.]com/)([^/]+/[^/]+?)(?:[.]git)?/?', origin)
@@ -86,8 +108,13 @@ if wanted:
 if not head:
     fail('The repository has no commit to release.')
 
+# With a release commit the tag is not on the candidate. A later stage tells
+# whether it is this release's own.
+commits = bool(changelog or bump.strip())
 taken = commit('refs/tags/' + tag)
-if taken and taken != head:
+if taken == head:
+    taken = ''
+if taken and not commits:
     fail('Tag ' + tag + ' already exists at ' + taken + ', and this release is ' + head + '. A published tag is never moved: choose another version.')
 
 if base:
@@ -113,14 +140,16 @@ else:
 git('restore', '--source', head, '--staged', '--worktree', '--', ':/')
 
 print('Releasing ' + head + ' as ' + tag + ', since ' + (base or 'the first commit'))
-print(json.dumps(dict(context_updates=dict(release=dict(
+print(json.dumps(dict(context_updates=dict(release_commits='true' if commits else 'false', release=dict(
     version=version,
     tag=tag,
     base=base,
     head=head,
+    date=datetime.datetime.now(datetime.timezone.utc).date().isoformat(),
     track={{ inputs.track }} or suffix or 'production',
     prerelease=prerelease == 'true' or (prerelease == '' and suffix != ''),
     repository=repository[1],
+    **(dict(tagged=taken) if taken else dict()),
 )))))
 "]
 
@@ -190,12 +219,17 @@ def belongs(item, pull_request, message, files):
 
 # One change is one commit on the first-parent line: a merged or squashed
 # pull request, or a commit made directly.
-log = git('log', '--first-parent', '-m', '--no-renames', '--name-only', '--format=%x1e%H%x1f%an%x1f%B%x1f', base + '..' + head if base else head)
+released = git('rev-parse', base + '^{commit}').strip() if base else ''
+log = git('log', '--first-parent', '-m', '--no-renames', '--name-only', '--format=%x1e%H%x1f%P%x1f%an%x1f%B%x1f', base + '..' + head if base else head)
 at_head = set(git('ls-tree', '-r', '--name-only', head, '--', 'docs/specs').splitlines())
 changes, included = [], set()
 for record in log.split(chr(30))[1:]:
-    sha, author, message, files = record.split(chr(31), 3)
+    sha, parents, author, message, files = record.split(chr(31), 4)
     lines = [line.strip() for line in message.splitlines() if line.strip()] or ['(no message)']
+    # The commit of an earlier release and the merge of its pull request
+    # brought nothing but the changelog.
+    if released in parents.split()[1:] or lines[-1].startswith('Fabro-Release: ') or re.match('Merge pull request #[0-9]+ from [^/ ]+/fabro/release/', lines[0]):
+        continue
     files = [line for line in files.splitlines() if line]
     merge = re.match('Merge pull request #([0-9]+) ', lines[0])
     squash = re.search('[(]#([0-9]+)[)]$', lines[0])
@@ -276,10 +310,164 @@ if changed.stdout.strip():
 print('The checks passed on ' + head + ' as it is.')
 "]
 
+    // Only when there is something to commit. A release of this version that
+    // was approved before is not asked about again: when its pull request has
+    // merged this run publishes it, and while it is open there is nothing to do.
+    // It comes after the checks because they are a goal gate: no run ends well
+    // without them.
+    earlier [label="Approved before?", shape=parallelogram, language="python", stdin_source="context.release", output_schema="routing", max_retries=0, on_failure="exit",
+        script="
+import json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+
+release = json.load(sys.stdin)
+tag, branch = release['tag'], 'fabro/release/' + release['tag']
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+def git(*args, check=True, **options):
+    done = subprocess.run(['git', *args], capture_output=True, encoding='utf-8', errors='replace', **options)
+    if check and done.returncode:
+        fail('git ' + args[0] + ' failed: ' + done.stderr.strip())
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+token = os.environ.get('GITHUB_TOKEN') or fail('GITHUB_TOKEN is not set. Connect GitHub to the Fabro server, and keep contents = write in workflow.toml.')
+api = (os.environ.get('GITHUB_API_URL') or 'https://api.github.com').rstrip('/') + '/repos/' + release['repository']
+
+def call(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    headers = dict([('Authorization', 'Bearer ' + token), ('Accept', 'application/vnd.github+json'), ('User-Agent', 'fabro-release')])
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(api + path, data=data, headers=headers, method=method), timeout=60) as answer:
+                return answer.status, json.loads(answer.read())
+        except urllib.error.HTTPError as error:
+            status, text = error.code, error.read().decode('utf-8', 'replace')
+        except OSError as error:
+            status, text = 0, str(error)
+        if 0 < status < 500:
+            break
+        time.sleep(2 * attempt)
+    return status, text
+
+def refuse(action, status, text):
+    hint = ' Set pull_requests = write under [run.integrations.github.permissions] in workflow.toml.' if status == 403 else ''
+    fail('GitHub did not ' + action + ' (' + str(status) + '): ' + str(text) + hint)
+
+def end(approval, commit='', **updates):
+    if release.get('tagged', commit) != commit:
+        fail('Tag ' + tag + ' already exists at ' + release['tagged'] + ', which is not the commit of this release. A published tag is never moved: choose another version.')
+    print(json.dumps(dict(context_updates=dict(updates, release_approval=approval))))
+    sys.exit(0)
+
+owner = release['repository'].partition('/')[0]
+status, pulls = call('GET', '/pulls?state=all&sort=created&direction=desc&per_page=20&head=' + urllib.parse.quote(owner + ':' + branch))
+if status != 200:
+    refuse('list the pull requests of ' + branch, status, pulls)
+pulls = [pull for pull in pulls if pull['head']['ref'] == branch and (pull['head'].get('repo') or dict(full_name=release['repository']))['full_name'].lower() == release['repository'].lower()]
+pull = pulls[0] if pulls else None
+if not pull or (pull['state'] == 'closed' and not pull.get('merged_at')):
+    print('No earlier approval of ' + tag + ' stands.')
+    end('none')
+
+name = 'Pull request #' + str(pull['number']) + ' (' + pull['html_url'] + ')'
+approved = pull['head']['sha']
+git('fetch', '--quiet', '--force', '--no-tags', 'origin', approved)
+message = git('show', '--no-patch', '--format=%B', approved)
+lines = message.splitlines()
+if not lines or lines[-1] != 'Fabro-Release: ' + tag:
+    print(name + ' does not hold a release commit of ' + tag + ', so it is left alone.')
+    end('none')
+same = git('rev-parse', approved + '^@').split() == [release['head']]
+
+if pull['state'] != 'closed':
+    if same:
+        print(name + ' has the approved release of ' + release['head'] + '. Merge it to publish ' + tag + ', or close it and run again to start over.')
+        end('waiting', release_pull_request=dict(number=pull['number'], url=pull['html_url'], commit=approved))
+    print(name + ' is a release of another commit. Approving this one replaces it.')
+    end('none')
+
+# The tag goes on the approved commit when the merge kept it, and on what the
+# merge made of it only when that is the same files.
+landed = pull['merge_commit_sha']
+git('fetch', '--quiet', '--force', '--no-tags', 'origin', landed)
+if subprocess.run(['git', 'merge-base', '--is-ancestor', approved, landed]).returncode == 0:
+    commit = approved
+elif git('rev-parse', approved + '^{tree}') == git('rev-parse', landed + '^{tree}'):
+    commit = landed
+elif same:
+    fail(name + ' was squashed or rebased after other commits had merged, so the branch has no commit with exactly the files that were approved. Nothing was published. Run the release again from the head of the branch, or tag ' + landed + ' by hand if it is good as it is.')
+else:
+    print(name + ' was merged and has no commit with exactly the files that were approved. This run releases ' + release['head'] + ' instead.')
+    end('none')
+print(name + ' was approved and has merged. Publishing ' + commit + ' as ' + tag)
+end('merged', commit, release=dict(release, head=commit), changelog_entry=chr(10).join(lines[1:-1]).strip())
+"]
+
+    // The files of the release commit, before anyone is asked, so that a bump
+    // that fails wastes no approval. The project's bump command runs in a clean
+    // copy of the candidate, with the version in $VERSION and the tag in $TAG.
+    // The result is a commit that only a ref of this workspace names.
+    prepare [label="Prepare the release commit", shape=parallelogram, language="python", stdin_source="context.release", timeout="15m", max_retries=0, on_failure="exit",
+        script="
+import json, os, re, shutil, subprocess, sys, tempfile
+
+release = json.load(sys.stdin)
+version, head = release['version'], release['head']
+bump = {{ inputs.bump_command }}
+path = {{ inputs.changelog_path }}.replace('{date}', release['date']).replace('{version}', version)
+mode = {{ inputs.changelog_mode }}
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+def git(*args, check=True, **options):
+    done = subprocess.run(['git', *args], capture_output=True, encoding='utf-8', errors='replace', **options)
+    if check and done.returncode:
+        fail('git ' + args[0] + ' failed: ' + done.stderr.strip())
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+tree = git('rev-parse', head + '^{tree}')
+if bump.strip():
+    folder = os.path.join(tempfile.mkdtemp(prefix='fabro-release-'), 'candidate')
+    git('worktree', 'add', '--quiet', '--detach', folder, head)
+    try:
+        env = dict(os.environ, VERSION=version, TAG=release['tag'])
+        env.pop('GITHUB_TOKEN', None)
+        done = subprocess.run(['sh', '-c', bump], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+        print(done.stdout.rstrip())
+        if done.returncode:
+            fail('bump_command failed with exit code ' + str(done.returncode) + ', so there is no release commit.')
+        if git('rev-parse', 'HEAD', cwd=folder) != head:
+            fail('bump_command made a commit. It must only change files; for npm that is: npm version --no-git-tag-version')
+        git('add', '--all', cwd=folder)
+        tree = git('write-tree', cwd=folder)
+    finally:
+        subprocess.run(['git', 'worktree', 'remove', '--force', '--force', folder], capture_output=True)
+        shutil.rmtree(os.path.dirname(folder), ignore_errors=True)
+    print('The bump changes:')
+    print(git('diff', '--stat', head, tree) or 'nothing')
+
+if path:
+    found = git('ls-tree', tree, '--', path)
+    if found and not found.startswith(('100644 ', '100755 ')):
+        fail('changelog_path ' + path + ' is not a file.')
+    if found and mode == 'file_per_release':
+        text = git('show', tree + ':' + path)
+        if not re.search('(?<![0-9.])' + re.escape(version) + '(?![0-9A-Za-z-]|[.][0-9])', text):
+            fail(path + ' exists and is not about ' + version + '. Put {version} in changelog_path so that no release replaces the file of another.')
+    print('The changelog entry goes into ' + path)
+
+commit = git('commit-tree', tree, '-p', head, '-F', '-', input=json.dumps(release))
+git('update-ref', 'refs/fabro/release', commit)
+"]
+
     // The gate shows this stage's reply, so nothing may come between the two.
     changelog [label="Changelog and risk brief", max_visits=6, prompt="@prompts/changelog.md"]
 
-    gate [shape=hexagon, label="Publish this release? Approve it to create the tag and the GitHub Release with the entry above, hold it, or type what to change in the entry."]
+    gate [shape=hexagon, label="Publish this release? Approve it to create the tag and the GitHub Release with the entry above, hold it, or type what to change in the entry. When the changelog or the version is kept in the repository, approving opens a pull request with them, and the release follows its merge."]
 
     entry_ok [label="Entry ready?", shape=parallelogram, language="python", stdin_source="context.response.changelog", output_schema="routing", max_retries=0,
         script="
@@ -298,6 +486,156 @@ print(json.dumps(dict(context_updates=dict(changelog_entry=entry.strip()))))
 "]
     held [label="Held", shape=parallelogram, max_retries=0, on_failure="exit",
         script="echo 'the release was held by the reviewer; nothing was published' >&2; exit 1"]
+
+    // Only when there is something to commit. The release commit is made in Git
+    // alone, and pushed to a branch that belongs to this workflow. A second try
+    // finds what the first one left and changes only what is different.
+    propose [label="Open the release pull request", shape=parallelogram, language="python", stdin_source="context.changelog_entry", output_schema="routing", max_retries=0, on_failure="exit",
+        script="
+import json, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+
+entry = sys.stdin.read().strip()
+path = {{ inputs.changelog_path }}
+mode = {{ inputs.changelog_mode }}
+base = {{ inputs.branch }}
+newline = chr(10)
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+def git(*args, check=True, **options):
+    done = subprocess.run(['git', *args], capture_output=True, encoding='utf-8', errors='replace', **options)
+    if check and done.returncode:
+        fail('git ' + args[0] + ' failed: ' + done.stderr.strip())
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+prepared = git('rev-parse', '--quiet', '--verify', 'refs/fabro/release', check=False) or fail('The prepared release commit is gone from this workspace. Run the release again.')
+release = json.loads(git('show', '--no-patch', '--format=%B', prepared))
+version, tag, head = release['version'], release['tag'], release['head']
+branch = 'fabro/release/' + tag
+path = path.replace('{date}', release['date']).replace('{version}', version)
+
+token = os.environ.get('GITHUB_TOKEN') or fail('GITHUB_TOKEN is not set. Connect GitHub to the Fabro server, and keep contents = write in workflow.toml.')
+api = (os.environ.get('GITHUB_API_URL') or 'https://api.github.com').rstrip('/') + '/repos/' + release['repository']
+
+def call(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    headers = dict([('Authorization', 'Bearer ' + token), ('Accept', 'application/vnd.github+json'), ('User-Agent', 'fabro-release')])
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(api + path, data=data, headers=headers, method=method), timeout=60) as answer:
+                return answer.status, json.loads(answer.read())
+        except urllib.error.HTTPError as error:
+            status, text = error.code, error.read().decode('utf-8', 'replace')
+        except OSError as error:
+            status, text = 0, str(error)
+        if 0 < status < 500:
+            break
+        time.sleep(2 * attempt)
+    return status, text
+
+def refuse(action, status, text):
+    hint = ' Set pull_requests = write under [run.integrations.github.permissions] in workflow.toml.' if status == 403 else ''
+    fail('GitHub did not ' + action + ' (' + str(status) + '): ' + str(text) + hint)
+
+# Front matter belongs to a file of its own, and not to the GitHub Release or
+# the middle of a changelog.
+front = re.match('---[ ]*' + newline + '.*?' + newline + '---[ ]*(?:' + newline + '|$)', entry, re.DOTALL)
+notes = entry[front.end():].strip() if front else entry
+
+# The changelog with the entry on top of the earlier releases, or in the place
+# of what it already says about this version.
+def prepended(old):
+    about = re.compile('(#+) .*(?<![0-9.])' + re.escape(version) + '(?![0-9A-Za-z-]|[.][0-9])')
+    block = notes if about.match(notes) else '## ' + version + ' - ' + release['date'] + newline + newline + notes
+    if not old.strip():
+        return '# Changelog' + newline + newline + block + newline
+    lines = old.rstrip().split(newline)
+    released = [(index, len(found[1])) for index, found in ((index, re.match('(#+) .*[0-9]+[.][0-9]+', line)) for index, line in enumerate(lines)) if found]
+    start = end = len(lines)
+    mine = [(index, len(about.match(line)[1])) for index, line in enumerate(lines) if about.match(line)]
+    if mine:
+        start = mine[0][0]
+        end = next((index for index, level in released if index > start and level <= mine[0][1]), len(lines))
+    else:
+        for level in (2, 1, 3):
+            first = next((index for index, found in released if found == level), None)
+            if first is not None:
+                start = end = first
+                break
+    parts = [newline.join(lines[:start]).rstrip(), block, newline.join(lines[end:]).strip(newline)]
+    return (newline + newline).join(part for part in parts if part) + newline
+
+tree = git('rev-parse', prepared + '^{tree}')
+if path:
+    found = git('ls-tree', tree, '--', path)
+    if mode == 'prepend':
+        old = subprocess.run(['git', 'cat-file', 'blob', tree + ':' + path], capture_output=True).stdout.decode('utf-8', 'surrogateescape') if found else ''
+        windows = chr(13) + newline
+        text = prepended(old.replace(windows, newline))
+        text = text.replace(newline, windows) if windows in old else text
+    else:
+        text = entry + newline
+    written = subprocess.run(['git', 'hash-object', '-w', '--stdin'], input=text.encode('utf-8', 'surrogateescape'), capture_output=True)
+    if written.returncode:
+        fail('git hash-object failed: ' + written.stderr.decode('utf-8', 'replace'))
+    with tempfile.TemporaryDirectory() as folder:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(folder, 'index'))
+        git('read-tree', tree, env=env)
+        git('update-index', '--add', '--cacheinfo', (found.split()[0] if found else '100644') + ',' + written.stdout.decode().strip() + ',' + path, env=env)
+        tree = git('write-tree', env=env)
+
+if tree == git('rev-parse', head + '^{tree}'):
+    print('The candidate already has this entry and this version, so there is nothing to commit.')
+    print(json.dumps(dict(context_updates=dict(release_approval='none'))))
+    sys.exit(0)
+
+message = 'Release ' + version + newline + newline + notes + newline + newline + 'Fabro-Release: ' + tag + newline
+ref = 'refs/heads/' + branch
+old = git('ls-remote', 'origin', ref).partition(chr(9))[0]
+commit = ''
+if old:
+    git('fetch', '--quiet', '--force', '--no-tags', 'origin', old)
+    same = git('rev-parse', old + '^@', old + '^{tree}').split() == [head, tree] and git('show', '--no-patch', '--format=%B', old) == message.strip()
+    commit = old if same else ''
+if not commit:
+    commit = git('commit-tree', tree, '-p', head, '-F', '-', input=message)
+    git('push', '--quiet', '--force-with-lease=' + ref + ':' + old, 'origin', commit + ':' + ref)
+print('The release commit is ' + commit + ', on top of ' + head)
+print(git('diff', '--stat', head, commit))
+
+if not base:
+    status, found = call('GET', '')
+    if status != 200:
+        refuse('read the repository', status, found)
+    base = found['default_branch']
+shown = notes if len(notes) < 60000 else notes[:60000] + newline + newline + '(The rest is in the commit message.)'
+body = newline.join([shown, '', '---', '',
+    'Fabro opened this pull request for the approved release `' + tag + '`. Its one commit is `' + commit + '`: commit `' + head + '`, which passed the checks, with this changelog entry and the version.', '',
+    'Fabro creates the tag and the GitHub Release after the merge. **Use a merge commit.** A squash or a rebase works only while `' + base + '` is still at `' + head + '`. Do not add commits here, since they were not approved. Close this pull request to drop the release.'])
+wanted = dict(title='Release ' + tag, body=body, base=base)
+def existing():
+    owner = release['repository'].partition('/')[0]
+    status, pulls = call('GET', '/pulls?state=open&per_page=20&head=' + urllib.parse.quote(owner + ':' + branch))
+    if status != 200:
+        refuse('list the pull requests of ' + branch, status, pulls)
+    return next((pull for pull in pulls if pull['head']['ref'] == branch), None)
+
+pull = existing()
+if pull is None:
+    status, pull = call('POST', '/pulls', dict(wanted, head=branch, maintainer_can_modify=False))
+    if status != 201:
+        # An answer that was lost may still have opened it.
+        pull = existing() or refuse('open the pull request of ' + tag, status, pull)
+if any((pull['base']['ref'] if name == 'base' else pull.get(name)) != value for name, value in wanted.items()):
+    status, pull = call('PATCH', '/pulls/' + str(pull['number']), wanted)
+    if status != 200:
+        refuse('update the pull request of ' + tag, status, pull)
+print('Merge ' + pull['html_url'] + ' to publish ' + tag)
+print(json.dumps(dict(context_updates=dict(release_approval='waiting', release_pull_request=dict(number=pull['number'], url=pull['html_url'], commit=commit)))))
+"]
+    proposed [label="Waits for its pull request to merge", shape=diamond]
 
     // Both publishing stages look at GitHub first and do only what is missing,
     // so a release that was half published is finished by running it again.
@@ -433,11 +771,22 @@ print('Updated ' + made['html_url'] + ' with the approved entry')
 
     done [label="Published", shape=diamond]
 
-    start -> candidate -> inventory -> setup -> checks -> unchanged -> changelog -> gate
+    start -> candidate -> inventory -> setup -> checks -> unchanged
+    unchanged -> earlier [condition="outcome=succeeded && context.release_commits=true"]
+    unchanged -> changelog
+    earlier -> tag      [condition="outcome=succeeded && context.release_approval=merged"]
+    earlier -> proposed [condition="outcome=succeeded && context.release_approval=waiting"]
+    earlier -> prepare
+    prepare -> changelog
+    changelog -> gate
     gate -> entry_ok  [label="[A] Approve and publish"]
     gate -> held      [label="[H] Hold"]
     gate -> changelog [freeform=true, fidelity="summary:high"]
-    entry_ok -> tag [condition="outcome=succeeded"]
+    entry_ok -> propose [condition="outcome=succeeded && context.release_commits=true"]
+    entry_ok -> tag [condition="outcome=succeeded && context.release_commits!=true"]
     entry_ok -> changelog [fidelity="summary:high"]
+    propose -> proposed [condition="outcome=succeeded && context.release_approval=waiting"]
+    propose -> tag
+    proposed -> exit
     tag -> publish -> done -> exit
 }

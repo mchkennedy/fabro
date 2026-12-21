@@ -10,11 +10,11 @@
 
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use fabro_test::{EnvVars, TwinScenario, TwinScenarios, test_context, twin_openai};
+use fabro_test::{EnvVars, TestContext, TwinScenario, TwinScenarios, test_context, twin_openai};
 
 use super::petri::{
     RunningServer, answer, crash, questions, run_detached_in, wait_for_questions, wait_for_status,
@@ -52,40 +52,13 @@ fn reply(entry: &str) -> String {
     )
 }
 
-/// The reviewer sends the entry back once, then the server and its worker die
-/// while the gate waits. The restarted server asks again, and the approval
-/// publishes the second entry at the commit the run started from.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_release_survives_a_crash_at_its_gate_and_publishes_the_revised_entry() {
-    let context = test_context!();
-    let github = FakeGitHub::start();
-    let twin = twin_openai().await;
-    let namespace = format!("{}::{}", module_path!(), line!());
-    TwinScenarios::new(namespace.clone())
-        .scenario(
-            TwinScenario::responses(MODEL)
-                .input_contains("Write the changelog entry and the risk brief for release 1.0.0")
-                .text(reply("The first draft.")),
-        )
-        .scenario(
-            TwinScenario::responses(MODEL)
-                .input_contains(FEEDBACK)
-                .text(reply("The lighthouse release.")),
-        )
-        .load(twin)
-        .await;
-    let mut server = RunningServer::start_with(
-        &format!(
-            "\n[llm.providers.openai]\nbase_url = \"{}\"\n",
-            twin.base_url
-        ),
-        &[(EnvVars::OPENAI_API_KEY, &namespace)],
-    )
-    .await;
-
+/// A repository with the generated release workflow, initialized with `args`,
+/// whose sandbox reaches the fake GitHub.
+fn generated_project(context: &TestContext, github: &FakeGitHub, args: &[&str]) -> PathBuf {
     context
         .command()
         .args(["init", "project", "--pack", "sdlc", "--stack", "generic"])
+        .args(args)
         .assert()
         .success();
     let project = context.temp_dir.join("project");
@@ -119,6 +92,42 @@ async fn a_release_survives_a_crash_at_its_gate_and_publishes_the_revised_entry(
         "origin",
         "https://github.com/acme/app",
     ]);
+    project
+}
+
+/// The reviewer sends the entry back once, then the server and its worker die
+/// while the gate waits. The restarted server asks again, and the approval
+/// publishes the second entry at the commit the run started from.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_survives_a_crash_at_its_gate_and_publishes_the_revised_entry() {
+    let context = test_context!();
+    let github = FakeGitHub::start();
+    let twin = twin_openai().await;
+    let namespace = format!("{}::{}", module_path!(), line!());
+    TwinScenarios::new(namespace.clone())
+        .scenario(
+            TwinScenario::responses(MODEL)
+                .input_contains("Write the changelog entry and the risk brief for release 1.0.0")
+                .text(reply("The first draft.")),
+        )
+        .scenario(
+            TwinScenario::responses(MODEL)
+                .input_contains(FEEDBACK)
+                .text(reply("The lighthouse release.")),
+        )
+        .load(twin)
+        .await;
+    let mut server = RunningServer::start_with(
+        &format!(
+            "\n[llm.providers.openai]\nbase_url = \"{}\"\n",
+            twin.base_url
+        ),
+        &[(EnvVars::OPENAI_API_KEY, &namespace)],
+    )
+    .await;
+
+    let project = generated_project(&context, &github, &[]);
+    let release = project.join(".fabro/workflows/release");
     let head = git(&project, &["rev-parse", "HEAD"]);
     let refs = git(&project, &["for-each-ref"]);
 
@@ -199,5 +208,92 @@ async fn a_release_survives_a_crash_at_its_gate_and_publishes_the_revised_entry(
         "the release changed the repository's branches or tags"
     );
     assert!(questions(&server, &run_id).await.is_empty());
+    server.shutdown();
+}
+
+/// With the changelog kept in the repository, the approval opens a pull
+/// request and ends the run. Running the workflow again after the merge
+/// publishes what was approved, and asks nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_with_a_changelog_is_published_after_its_pull_request_merges() {
+    let context = test_context!();
+    let github = FakeGitHub::start();
+    let twin = twin_openai().await;
+    let namespace = format!("{}::{}", module_path!(), line!());
+    TwinScenarios::new(namespace.clone())
+        .scenario(
+            TwinScenario::responses(MODEL)
+                .input_contains("Write the changelog entry and the risk brief for release 1.0.0")
+                .text(reply("## 1.0.0\n\nThe lighthouse release.")),
+        )
+        .load(twin)
+        .await;
+    let server = RunningServer::start_with(
+        &format!(
+            "\n[llm.providers.openai]\nbase_url = \"{}\"\n",
+            twin.base_url
+        ),
+        &[(EnvVars::OPENAI_API_KEY, &namespace)],
+    )
+    .await;
+    let project = generated_project(&context, &github, &["--changelog", "CHANGELOG.md"]);
+    github.state().upstream.clone_from(&project);
+    let release = project.join(".fabro/workflows/release");
+    let head = git(&project, &["rev-parse", "HEAD"]);
+    let run = || {
+        run_detached_in(&context, &server, &release, "local", &[
+            "-I",
+            "version=1.0.0",
+            "-I",
+            "bump_command=echo $VERSION > VERSION",
+            "--provider",
+            "openai",
+            "--model",
+            MODEL,
+        ])
+    };
+
+    let run_id = run();
+    let status = wait_for_status(&server, &run_id, &["blocked", "failed"]).await;
+    assert_eq!(status, "blocked", "{}", server.stderr_text());
+    let pending = wait_for_questions(&server, &run_id, 1).await;
+    answer(
+        &server,
+        &run_id,
+        pending[0]["id"].as_str().expect("an id"),
+        serde_json::json!({ "kind": "selected", "option_key": "A" }),
+    )
+    .await;
+    wait_for_success(&server, &run_id).await;
+
+    let approved = git(&project, &["rev-parse", "fabro/release/v1.0.0"]);
+    assert_eq!(git(&project, &["rev-parse", &format!("{approved}^")]), head);
+    assert_eq!(
+        git(&project, &["diff", "--name-only", &head, &approved]),
+        "CHANGELOG.md\nVERSION"
+    );
+    assert_eq!(git(&project, &["rev-parse", "main"]), head);
+    {
+        let state = github.state();
+        assert_eq!(state.pulls.len(), 1);
+        assert!(state.refs.is_empty() && state.releases.is_empty());
+    }
+
+    git(&project, &["merge", "--no-ff", "-m", "Merge", &approved]);
+    {
+        let mut state = github.state();
+        state.pulls[0]["state"] = "closed".into();
+        state.pulls[0]["merged_at"] = "2026-08-01T00:00:00Z".into();
+        state.pulls[0]["head"]["sha"] = approved.clone().into();
+        state.pulls[0]["merge_commit_sha"] = git(&project, &["rev-parse", "main"]).into();
+    }
+    let again = run();
+    // It would be blocked if it asked.
+    let status = wait_for_status(&server, &again, &["blocked", "failed", "succeeded"]).await;
+    assert_eq!(status, "succeeded", "{}", server.stderr_text());
+    assert_eq!(github.tagged("v1.0.0").as_deref(), Some(approved.as_str()));
+    let releases = github.state().releases.clone();
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0]["body"], "## 1.0.0\n\nThe lighthouse release.");
     server.shutdown();
 }

@@ -247,6 +247,7 @@ mod tests {
             project_name: "demo".to_string(),
             gates: Gates::default(),
             pull_requests: crate::PullRequests::default(),
+            changelog: None,
             profile,
         })
         .unwrap();

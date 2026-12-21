@@ -1,17 +1,19 @@
-One or two sentences on what this release means for the people who use it.
+<% set heading = "###" if changelog.path and changelog.mode == "prepend" else "##" %><% if changelog.path and changelog.mode == "prepend" %>## <version> - <date>
 
-## New
+<% endif %>One or two sentences on what this release means for the people who use it.
+
+<@ heading @> New
 
 - What someone can do now that they could not do before.
 
-## Improved
+<@ heading @> Improved
 
 - What works better than it did, and for whom.
 
-## Fixed
+<@ heading @> Fixed
 
 - What went wrong before, and when it happened.
 
-## Upgrade notes
+<@ heading @> Upgrade notes
 
 - What has to be done to move to this version.

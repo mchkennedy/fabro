@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fabro_config::{CliLayer, CliLoggingLayer, CliOutputLayer, CliUpdatesLayer};
 use fabro_scaffold::preset::Stack;
-use fabro_scaffold::{Gates, Pack};
+use fabro_scaffold::{ChangelogPath, Gates, Pack};
 use fabro_server::serve::DEFAULT_TCP_PORT;
 use fabro_static::EnvVars;
 use fabro_types::settings::cli::{OutputFormat, OutputVerbosity};
@@ -1917,6 +1917,14 @@ pub(crate) struct RepoInitArgs {
     /// (the default), ready or draft
     #[arg(long, value_name = "MODE")]
     pub(crate) pull_requests: Option<fabro_scaffold::PullRequests>,
+
+    /// Also keep the changelog in the repository: the file the sdlc pack's
+    /// release workflow writes each entry to, such as `CHANGELOG.md`, or
+    /// `docs/changelog/{date}.md` for a file per release. `{date}` and
+    /// `{version}` are filled in. Asked interactively when omitted in a
+    /// terminal; otherwise entries go to the GitHub Releases alone
+    #[arg(long, value_name = "PATH")]
+    pub(crate) changelog: Option<ChangelogPath>,
 
     /// Accept detected settings without asking
     #[arg(long, short = 'y')]

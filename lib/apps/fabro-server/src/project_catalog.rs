@@ -423,6 +423,7 @@ issue_number = ""
             project_name:  "demo".to_string(),
             gates:         fabro_scaffold::Gates::default(),
             pull_requests: fabro_scaffold::PullRequests::default(),
+            changelog:     None,
             profile:       fabro_scaffold::Profile::default(),
         })
         .unwrap();

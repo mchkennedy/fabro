@@ -1,9 +1,16 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the fake reads branches with sync std::process git; test infrastructure, not Tokio-hot path"
+)]
+
 //! An in-memory stand-in for the part of the GitHub API the release
-//! workflow's publishing stages call: tags, tag objects and releases of
-//! `acme/app`. It keeps state between requests, so a second run meets what
-//! the first one left.
+//! workflow's publishing stages call: tags, tag objects, releases and pull
+//! requests of `acme/app`. It keeps state between requests, so a second run
+//! meets what the first one left.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use httpmock::{HttpMockRequest, HttpMockResponse, MockServer};
@@ -19,6 +26,10 @@ pub(crate) struct State {
     /// Annotated tag objects by SHA, as they were posted.
     pub(crate) objects:         BTreeMap<String, Value>,
     pub(crate) releases:        Vec<Value>,
+    /// Pull requests by position: the first is number 1.
+    pub(crate) pulls:           Vec<Value>,
+    /// The repository the pull requests' branches are in.
+    pub(crate) upstream:        PathBuf,
     /// `METHOD /path` of every request, in order, below the repository.
     pub(crate) requests:        Vec<String>,
     /// How many of the next requests answer 502.
@@ -28,7 +39,18 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn answer(&mut self, method: &str, path: &str, body: &Value) -> (u16, Value) {
+    /// The commit a branch of the repository is at.
+    fn branch(&self, name: &str) -> String {
+        let output = Command::new("git")
+            .args(["rev-parse", "--verify", &format!("refs/heads/{name}")])
+            .current_dir(&self.upstream)
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "{name} was not pushed");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn answer(&mut self, method: &str, path: &str, query: &str, body: &Value) -> (u16, Value) {
         self.requests.push(format!("{method} {path}"));
         if self.failures > 0 {
             self.failures -= 1;
@@ -65,7 +87,66 @@ impl State {
             merge(release, body);
             return (200, release.clone());
         }
+        if let ("PATCH", Some(number)) = (method, path.strip_prefix("/pulls/")) {
+            let number: usize = number.parse().expect("a number");
+            let pull = &mut self.pulls[number - 1];
+            for (name, value) in body.as_object().expect("an object body") {
+                if name == "base" {
+                    pull["base"]["ref"] = value.clone();
+                } else {
+                    pull[name] = value.clone();
+                }
+            }
+            return (200, pull.clone());
+        }
         match (method, path) {
+            ("GET", "") => (200, json!({ "default_branch": "main" })),
+            ("GET", "/pulls") => {
+                let query = query.replace("%3A", ":").replace("%2F", "/");
+                let value = |name: &str| {
+                    query
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                        .expect("the query names it")
+                };
+                let head = value("head")
+                    .strip_prefix("acme:")
+                    .expect("the owner is named");
+                let mut found = Vec::new();
+                for pull in self.pulls.iter().rev() {
+                    if pull["head"]["ref"] == head
+                        && (value("state") == "all" || pull["state"] == value("state"))
+                    {
+                        let mut pull = pull.clone();
+                        if pull["state"] == "open" {
+                            pull["head"]["sha"] = json!(self.branch(head));
+                        }
+                        found.push(pull);
+                    }
+                }
+                (200, Value::Array(found))
+            }
+            ("POST", "/pulls") => {
+                let number = self.pulls.len() + 1;
+                let head = body["head"].as_str().expect("a head");
+                let pull = json!({
+                    "number": number,
+                    "html_url": format!("https://github.com/acme/app/pull/{number}"),
+                    "state": "open",
+                    "merged_at": null,
+                    "merge_commit_sha": null,
+                    "title": body["title"],
+                    "body": body["body"],
+                    "head": {
+                        "ref": head,
+                        "sha": self.branch(head),
+                        "repo": { "full_name": "acme/app" },
+                    },
+                    "base": { "ref": body["base"] },
+                });
+                self.pulls.push(pull.clone());
+                (201, pull)
+            }
             ("POST", "/git/tags") => {
                 let sha = format!("{:040x}", self.objects.len() + 0xabc);
                 let object = json!({
@@ -136,7 +217,12 @@ impl FakeGitHub {
                 let (status, body) = shared
                     .lock()
                     .expect("the fake's state is not poisoned")
-                    .answer(request.method_str(), path, &body);
+                    .answer(
+                        request.method_str(),
+                        path,
+                        uri.query().unwrap_or_default(),
+                        &body,
+                    );
                 HttpMockResponse::builder()
                     .status(status)
                     .body(body.to_string())

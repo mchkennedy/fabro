@@ -25,7 +25,7 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore};
 use tokio::{fs, time};
 
 pub(crate) use self::analysis::start_analysis;
-pub(crate) use self::pipeline::{SetupRequest, apply, preview};
+pub(crate) use self::pipeline::{SetupRequest, apply, parse_changelog, preview};
 use crate::error::ApiError;
 use crate::git_checkout::{GitCheckoutSelector, GitIsolation, GitRepoCache, WorktreePrepareInput};
 use crate::repo_host::{RepoHost, RepoHostError};
