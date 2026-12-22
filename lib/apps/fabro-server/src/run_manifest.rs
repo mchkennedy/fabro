@@ -700,6 +700,10 @@ fn environment_capability_warnings(resolved_run: &RunNamespace) -> Vec<String> {
             if environment.cwd.is_some() {
                 warnings.push("boat provider ignores cwd".to_string());
             }
+            // Petri's linked backend sets only Fabro's own run labels.
+            if !environment.labels.is_empty() {
+                warnings.push("boat provider ignores labels".to_string());
+            }
         }
         None => {
             if environment.cwd.is_some() {
@@ -2102,6 +2106,20 @@ enabled = {clone_enabled}
 
         assert_eq!(environment_capability_warnings(&resolved), vec![
             "daytona provider ignores cwd".to_string()
+        ]);
+    }
+
+    #[test]
+    fn boat_environment_labels_are_reported_as_ignored() {
+        let mut resolved = RunNamespace::default();
+        resolved.environment.provider = SandboxProviderKind::BOAT;
+        resolved
+            .environment
+            .labels
+            .insert("team".to_string(), "platform".to_string());
+
+        assert_eq!(environment_capability_warnings(&resolved), vec![
+            "boat provider ignores labels".to_string()
         ]);
     }
 

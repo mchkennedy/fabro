@@ -37,7 +37,7 @@ Three rules the image must meet:
 
 - **The command is on the non-login `PATH`.** Fabro runs every sandbox command in a non-login Bash, so anything `nvm` or a login profile would add is missing. A global `npm install` from a system Node.js puts `claude-agent-acp` in `/usr/bin`, which works; an `nvm`-managed Node.js does not unless you set `ENV PATH=...` in the Dockerfile.
 - **The image has `/bin/bash`.** See [Docker environments](/execution/environments#docker).
-- **The Docker daemon can find the image.** The Docker provider does not build `image.dockerfile` (it warns and ignores it), so build the image yourself. A local tag is enough when Fabro uses the same daemon; otherwise push it to a registry that daemon pulls from. On Daytona, give the same Dockerfile as the environment's inline `image.dockerfile` instead.
+- **The Docker daemon can find the image.** The Docker provider does not build `image.dockerfile` (it warns and ignores it), so build the image yourself. A local tag is enough when Fabro uses the same daemon; otherwise push it to a registry that daemon pulls from. On Daytona, give the same Dockerfile as the environment's inline `image.dockerfile` instead. Boat runs no images: install the adapter in the repository's `.fabro/sandbox/bootstrap.sh` instead (see [Boat](/integrations/boat#acp-agents)).
 
 <Note>
 The older packages `@zed-industries/claude-code-acp` (command `claude-code-acp`) and `@zed-industries/claude-agent-acp` are deprecated in favor of this one. If your settings still name `claude-code-acp`, either install that package or change the command.
@@ -105,7 +105,7 @@ For Fabro's run tools (`fabro_tools = true`) the sandbox must also reach the ser
 sandbox_url = "http://host.docker.internal:32276"   # not 127.0.0.1, and no /api/v1
 ```
 
-Restart the server after changing it. See [Network reachability](/agents/acp#network-reachability) for Linux Docker hosts and Daytona.
+Restart the server after changing it. See [Network reachability](/agents/acp#network-reachability) for Linux Docker hosts and Daytona. A Boat machine, like a Daytona sandbox, reaches the server only at an address the internet can reach.
 
 ## 5. Check it from inside a sandbox
 

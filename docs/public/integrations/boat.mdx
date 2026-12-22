@@ -1,0 +1,173 @@
+---
+title: "Boat"
+description: "Run Fabro workflows on Boat cloud machines, with named sizes, a bootstrap script and per-run cost"
+---
+
+[Boat](https://boat.dev) runs each sandbox as a cloud machine: a full Ubuntu VM with Node, Rust and the common coding-agent command lines already installed. Fabro creates a machine for each run, reaches it over SSH for commands, files and terminals, and deletes it when the run is deleted. Boat bills machine time, so Fabro also shows what each run's machines cost.
+
+## What the Boat integration enables
+
+| Feature | How it's used |
+|---|---|
+| **Sandboxed execution** | Agent tool calls (shell commands, file edits, grep, glob) run on a cloud VM instead of the host |
+| **Named sizes** | `small`, `default`, `large` and `xlarge`, chosen per environment with their hourly price shown |
+| **Bootstrap script** | The repository's `.fabro/sandbox/bootstrap.sh` prepares each new machine, once per version of the script |
+| **Snapshots** | Start machines from a snapshot saved in Boat, for fast starts with tools already installed |
+| **Terminal and desktop** | The run's **Sandbox** tab opens a terminal, and a desktop over VNC |
+| **Preview URLs** | Signed URLs for services listening in the sandbox |
+| **Network controls** | Block egress or allow a CIDR list, on Boat plans that include network controls |
+| **Usage and cost** | Each sandbox's billed time, peaks and cost on the run's **Usage** tab, and the account's 31-day spend in Settings |
+| **ACP agents** | Agent stages, Ask Fabro and model detection run on Boat machines |
+
+## Prerequisites
+
+- A Boat API key, saved in the Fabro server vault as `BOAT_API_KEY`
+- GitHub access configured via the default `token` strategy or a [GitHub App](/integrations/github), for private repositories and checkpoint pushes
+
+Save the key from **Settings → Sandboxes** in the web app, or from the CLI:
+
+```bash
+fabro secret set BOAT_API_KEY boat_...
+```
+
+Fabro checks the key with Boat when it is saved, and refuses a key Boat rejects. It reads the key from the vault only, never from process env or `server.env`. Two non-secret settings are read from the server's environment and passed to workers:
+
+| Variable | Description |
+|---|---|
+| `BOAT_API_URL` | Boat's API base URL. Defaults to `https://boat.dev/api/v1` |
+| `BOAT_ORG` | The organization whose wallet pays for machines, by id or name. Defaults to the key's active wallet |
+
+The `boat` provider is enabled by default. Until the key is saved, runs on a Boat environment are refused at admission with a message saying to add it. The install wizard does not offer Boat; add it from Settings.
+
+<Note>
+Machines are created with Boat's `noEnv` option, so none of the Boat account's own secrets or logins reach them. Only the variables the environment sets are passed in.
+</Note>
+
+## Configuration
+
+Create a Boat environment under **Settings → Environments**, or in TOML:
+
+```toml title="settings.toml"
+[environments.boat]
+provider = "boat"
+
+[environments.boat.resources]
+size = "large"
+
+[environments.boat.lifecycle]
+auto_stop = "30m"
+```
+
+Run a workflow on it:
+
+```bash
+fabro run workflow.fabro --environment boat
+```
+
+### Sizes
+
+| Size | vCPU | Memory | Rate |
+|---|---|---|---|
+| `small` | 2 | 4 GB | ½ × |
+| `default` | 4 | 8 GB | 1 × |
+| `large` | 8 | 16 GB | 2 × |
+| `xlarge` | 16 | 32 GB | 50⁄9 × |
+
+The rate multiplies Boat's machine-hour price. The environment form shows each size with its hourly price and greys out any your plan cannot start, with Boat's reason. With no `size`, Fabro picks the smallest size that covers `resources.cpu` and `resources.memory`, or `default` when neither is set; a `resources.disk` larger than the size's disk is refused.
+
+### Image
+
+A Boat machine runs Boat's Ubuntu image, or a snapshot you saved in Boat. It does not run Docker images: `image.docker` and `image.dockerfile` are refused.
+
+```toml title="settings.toml"
+[environments.boat.image]
+snapshot = "my-team-base"
+```
+
+### Network access control
+
+`network.mode = "block"` and `"cidr_allow_list"` need a Boat plan with network controls. Preflight fails a run that asks for them on a plan without them.
+
+```toml title="settings.toml"
+[environments.boat.network]
+mode = "cidr_allow_list"
+allow = ["208.80.154.232/32"]
+```
+
+Environment `labels` are not passed to Boat; preflight warns when they are set. Fabro labels every machine with `petri.run=<run-id>`.
+
+## The bootstrap script
+
+Every Boat machine starts as the same Ubuntu image, so the repository says what else it needs in `.fabro/sandbox/bootstrap.sh`. `fabro repo init` writes one, filled in from the toolchains it detects; run it again in an initialized repository to add the script alone.
+
+When a run acquires a machine, after the repository is checked out, Fabro runs the script with `bash` in the workspace, with the environment's variables. It records the script's SHA-256 in a stamp under `~/.cache/fabro/bootstrap/` after a successful run, and skips the script on a machine that already has the stamp:
+
+- a resumed run on the same machine skips it;
+- a fork's new machine runs it;
+- a machine started from a snapshot saved after bootstrapping skips it, which is the quickest way to fast starts;
+- an edited script has a new hash and runs again, so make the script safe to run twice.
+
+No script at the path means nothing to do. The run page shows a **Bootstrap** phase before the first stage, with its output, and the run log carries its lines labelled `bootstrap`. A script that exits non-zero or runs past its timeout fails the run with `sandbox_init_failed` and the script's last lines of output.
+
+```toml title="settings.toml"
+[environments.boat.image.bootstrap]
+enabled = true                      # default on Boat
+path = ".fabro/sandbox/bootstrap.sh" # relative to the workspace
+timeout = "20m"                      # default
+```
+
+The script needs a checkout to be read from, so a run with no GitHub target or with `[run.clone] enabled = false` runs no script, and preflight says so.
+
+`.fabro/sandbox/bootstrap.sh` prepares the machine: system packages, toolchains, ACP adapters. The workflow's setup step still installs the project's dependencies, so the same workflows run unchanged on Docker and Daytona.
+
+## Machine lifecycle
+
+Boat's auto-stop is a deadline from the machine's start, not an idle timer. Fabro sets it from `lifecycle.auto_stop`, or Boat's default of one hour, and keeps pushing it back while the run holds the machine. A worker that dies stops pushing, so a lost machine stops itself at the deadline instead of billing until someone notices.
+
+When the run ends, its machine is stopped unless the environment preserves it; you can start it again from the run's **Sandbox** tab, and the server stops it after 20 minutes unused. Deleting the run deletes its machines through the run's lease ledger.
+
+## Terminal, desktop and SSH
+
+The run's **Sandbox** tab shows the machine's size, CPU and memory, a chart of its CPU and memory over the last hour while it runs, a terminal, and a desktop tab that opens Boat's VNC viewer.
+
+`fabro sandbox ssh` does not work on Boat: the machine is reached with a key Fabro derives, not with credentials it hands out. Use the terminal on the **Sandbox** tab instead.
+
+## ACP agents
+
+Boat machines come with the `claude`, `codex`, `opencode` and `pi` command lines and Node, but not the ACP adapters published as npm packages. Install the ones your project uses in the bootstrap script:
+
+```bash title=".fabro/sandbox/bootstrap.sh"
+npm install -g <adapter-package>
+```
+
+Where there is no checkout (model detection, a run with no GitHub target), use `npx -y <package>` as the agent's command, or `opencode acp`, which needs no download. **Detect models** starts a `small` machine from the environment's snapshot with a five-minute auto-stop and deletes it afterwards.
+
+A Boat machine has no route to the Fabro server's host, so an ACP agent on Boat gets [Fabro's run tools](/agents/acp) only when `server.api.sandbox_url` is an address the internet can reach. Preflight warns when it is not set.
+
+## Usage and cost
+
+Every two minutes while a run is live, and once more after each machine stops, the server reads each of the run's machines from Boat and keeps a copy, since Boat forgets a deleted machine after 30 days. The run's **Usage** tab shows a **Sandbox** section: each machine's size, billed time (machine time at the size's rate), peak CPU and memory, out-of-memory kills and cost, with a **Run total** that adds the model cost. Costs are Boat's list price.
+
+**Settings → Sandboxes** shows a **Boat account** panel: whether the account may start machines and why not, the plan, running machines, plan hours left, the wallet, start limits, and what Fabro's runs spent in the last 31 days by Boat's own count, deleted machines included.
+
+Preflight reads the account before each Boat run. It fails a run whose size the account cannot start, and warns when the account cannot start a machine now or when the next start would charge the wallet.
+
+The same figures are in the API: `GET /api/v1/runs/{id}/usage` (`sandboxes`, `sandbox_cost`), `GET /api/v1/runs/{id}/sandbox/metrics`, `GET /api/v1/sandbox-providers/boat/sizes` and `GET /api/v1/sandbox-providers/boat/account`.
+
+## Troubleshooting
+
+### "add BOAT_API_KEY"
+
+The vault has no Boat key. Save it in **Settings → Sandboxes** or with `fabro secret set BOAT_API_KEY ...`.
+
+### "boat credential validation failed"
+
+Boat refused the key or could not be reached when it was saved. Check the key in Boat, and `BOAT_API_URL` if you set it.
+
+### The run fails with `sandbox_init_failed` after the bootstrap
+
+The bootstrap script failed or timed out. The **Bootstrap** phase on the run page shows its last lines. Fix the script, or raise `image.bootstrap.timeout`.
+
+### Preflight says the size cannot start
+
+Boat's plan does not include that size, or the account has reached a limit. The environment form greys out sizes the account cannot start, with Boat's reason.

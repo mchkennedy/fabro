@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. Phase 4 (step 13) done against `fake_boat`. Phase 5 (steps 14 to 16) done against `fake_boat`; no live usage figures were read. The plan text below
+live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. Phase 4 (step 13) done against `fake_boat`. Phase 5 (steps 14 to 16) done against `fake_boat`; no live usage figures were read. Phase 6 (step 17, docs and changelog) done. Every step is done; what needs a live Boat account is listed under Deviations. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1329,3 +1329,22 @@ live):
 - **Step 16, the account card** is a separate "Boat account" panel under
   Providers on Settings → Sandboxes, shown when Boat is enabled, rather
   than rows inside the provider's row.
+
+### Phase 6
+
+- **Step 17, the docs.** New `integrations/boat.mdx`, linked in `docs.json`
+  after Daytona; a Boat column in the provider table and a `## Boat`
+  section in `execution/environments.mdx`; Boat in
+  `administration/{sandboxing,security,server-configuration}.mdx` and
+  `agents/acp-sandbox-image.mdx`; and the changelog entry
+  `changelog/2026-12-22.mdx`, written by hand rather than with the
+  changelog skill, which reads `main`'s history. `CLAUDE.md` is a symlink to
+  `AGENTS.md`, so the edit is in `AGENTS.md`: the adapter sentence, the
+  crate list and the `petri.run` and no-GitHub-target lines.
+- **Step 17, labels.** Writing the provider table showed that environment
+  `labels` never reach a Boat machine: Petri's linked backend sets only the
+  run's own labels. Preflight now warns "boat provider ignores labels", as
+  it does for Docker, and the docs say so.
+- **Step 17, no adapter package names.** The ACP section of the Boat page
+  writes `npm install -g <adapter-package>`, like the scaffold, rather
+  than naming a package that was not checked.
