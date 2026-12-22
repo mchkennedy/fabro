@@ -19,6 +19,7 @@ use chrono::{DateTime, Utc};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
+use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::AgentBackend;
 use crate::settings::run::{AcpAgentCatalogEntry, AcpStdioConfig};
@@ -67,11 +68,60 @@ pub struct AcpAgentFields {
     pub description:      Option<String>,
     /// Program and arguments that start the agent over stdio.
     pub command:          Vec<String>,
-    /// Environment variables for the agent process.
+    /// Environment variables for the agent process. Shared by every run;
+    /// never a known account credential (`fabro_static`).
     pub env:              BTreeMap<String, String>,
     pub model:            Option<String>,
     pub reasoning_effort: Option<String>,
     pub read_only_mode:   Option<String>,
+    /// The names of the environment variables that carry the account
+    /// credential: slots each user fills with their own value. Absent from
+    /// the revision's bytes when empty, so an agent from before slots
+    /// existed keeps its revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_env:   Vec<String>,
+    /// Whether the agent signs in to an account per user, or needs none.
+    #[serde(default, skip_serializing_if = "AcpCredentialMode::is_per_user")]
+    pub credentials:      AcpCredentialMode,
+}
+
+/// How an ACP agent is given an account. The wire type behind the OpenAPI
+/// `AcpCredentialMode` schema.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum AcpCredentialMode {
+    /// Each user stores their own values for the agent's `credential_env`
+    /// slots; a run uses the acting user's.
+    #[default]
+    PerUser,
+    /// The agent needs no account (a local model behind ACP).
+    None,
+}
+
+impl AcpCredentialMode {
+    #[must_use]
+    pub fn is_per_user(&self) -> bool {
+        matches!(self, Self::PerUser)
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
 }
 
 /// Fields supplied when creating a new definition. Carries an `id` but no
@@ -93,6 +143,11 @@ pub struct AcpAgentDraft {
     pub read_only_mode:   Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env:              BTreeMap<String, String>,
+    /// The names of the variables that carry the account credential.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_env:   Vec<String>,
+    #[serde(default, skip_serializing_if = "AcpCredentialMode::is_per_user")]
+    pub credentials:      AcpCredentialMode,
 }
 
 impl From<AcpAgentDraft> for (AcpAgentId, AcpAgentFields) {
@@ -105,6 +160,8 @@ impl From<AcpAgentDraft> for (AcpAgentId, AcpAgentFields) {
             model:            value.model,
             reasoning_effort: value.reasoning_effort,
             read_only_mode:   value.read_only_mode,
+            credential_env:   value.credential_env,
+            credentials:      value.credentials,
         })
     }
 }
@@ -134,6 +191,11 @@ pub struct AcpAgentReplace {
     /// are removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preserve_env_keys: Vec<String>,
+    /// The names of the variables that carry the account credential.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_env:    Vec<String>,
+    #[serde(default, skip_serializing_if = "AcpCredentialMode::is_per_user")]
+    pub credentials:       AcpCredentialMode,
 }
 
 impl AcpAgentReplace {
@@ -157,6 +219,8 @@ impl AcpAgentReplace {
             model: self.model,
             reasoning_effort: self.reasoning_effort,
             read_only_mode: self.read_only_mode,
+            credential_env: self.credential_env,
+            credentials: self.credentials,
         }
     }
 }
@@ -177,6 +241,9 @@ pub struct AcpAgentView {
     pub reasoning_effort: Option<String>,
     pub read_only_mode:   Option<String>,
     pub env_keys:         Vec<String>,
+    /// The credential slots each user fills, by variable name.
+    pub credential_env:   Vec<String>,
+    pub credentials:      AcpCredentialMode,
     pub detected:         Option<AcpAgentOptions>,
 }
 
@@ -193,6 +260,8 @@ impl From<&AcpAgentDefinition> for AcpAgentView {
             read_only_mode:   value.fields.read_only_mode.clone(),
             // A `BTreeMap`'s keys are already sorted.
             env_keys:         value.fields.env.keys().cloned().collect(),
+            credential_env:   value.fields.credential_env.clone(),
+            credentials:      value.fields.credentials,
             detected:         value.detected.clone(),
         }
     }
@@ -255,11 +324,29 @@ pub struct RunAgentDefaultSetting {
 /// Validation errors for ACP agent domain fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpAgentValidationError {
-    InvalidAcpAgentId { value: String },
+    InvalidAcpAgentId {
+        value: String,
+    },
     EmptyName,
     EmptyCommand,
-    InvalidEnvName { name: String },
-    BlankValue { field: &'static str },
+    InvalidEnvName {
+        name: String,
+    },
+    BlankValue {
+        field: &'static str,
+    },
+    /// A known account credential is set in the agent's shared `env`.
+    CredentialInEnv {
+        name: String,
+    },
+    /// A credential slot is also set in the agent's shared `env`.
+    SlotInEnv {
+        name: String,
+    },
+    /// A credential slot is named twice.
+    DuplicateSlot {
+        name: String,
+    },
 }
 
 impl fmt::Display for AcpAgentValidationError {
@@ -282,6 +369,18 @@ impl fmt::Display for AcpAgentValidationError {
             }
             Self::BlankValue { field } => {
                 write!(f, "acp agent {field} must not be blank when set")
+            }
+            Self::CredentialInEnv { name } => write!(
+                f,
+                "acp agent env must not set {name}: it is an account credential, which each user \
+                 stores for themselves. Name it in credential_env instead"
+            ),
+            Self::SlotInEnv { name } => write!(
+                f,
+                "acp agent credential slot {name} must not also be set in env"
+            ),
+            Self::DuplicateSlot { name } => {
+                write!(f, "acp agent credential slot {name} is named twice")
             }
         }
     }
@@ -412,6 +511,62 @@ impl fmt::Display for AcpAgentRevisionParseError {
 
 impl std::error::Error for AcpAgentRevisionParseError {}
 
+fn is_env_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(|ch: char| ch == '=' || ch.is_whitespace())
+}
+
+/// Validate how a definition's fields carry credentials, on every write (the
+/// API and `settings.toml` reconciliation): a slot is named once and is not
+/// also in `env`, and `env` sets no known account credential, whatever
+/// `credentials` says. A stored definition from before slots existed is not
+/// held to this when it is loaded; the upgrade moves such values to slots.
+pub fn validate_acp_agent_credentials(
+    fields: &AcpAgentFields,
+) -> Result<(), AcpAgentValidationError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for name in &fields.credential_env {
+        if !seen.insert(name) {
+            return Err(AcpAgentValidationError::DuplicateSlot { name: name.clone() });
+        }
+        if fields.env.contains_key(name) {
+            return Err(AcpAgentValidationError::SlotInEnv { name: name.clone() });
+        }
+    }
+    if let Some(name) = fields
+        .env
+        .keys()
+        .find(|name| fabro_static::is_acp_credential_env_name(name))
+    {
+        return Err(AcpAgentValidationError::CredentialInEnv { name: name.clone() });
+    }
+    Ok(())
+}
+
+/// Move every known account credential out of an agent's `env` into its
+/// `credential_env`, returning the values that were in `env`. The upgrade
+/// check and `settings.toml` reconciliation use it, so both apply the same
+/// rule.
+pub fn take_shared_credentials(
+    env: &mut BTreeMap<String, String>,
+    credential_env: &mut Vec<String>,
+) -> BTreeMap<String, String> {
+    let names: Vec<String> = env
+        .keys()
+        .filter(|name| fabro_static::is_acp_credential_env_name(name))
+        .cloned()
+        .collect();
+    let mut taken = BTreeMap::new();
+    for name in names {
+        if let Some(value) = env.remove(&name) {
+            if !credential_env.contains(&name) {
+                credential_env.push(name.clone());
+            }
+            taken.insert(name, value);
+        }
+    }
+    taken
+}
+
 fn is_valid_acp_agent_id(value: &str) -> bool {
     let mut bytes = value.bytes();
     let Some(first) = bytes.next() else {
@@ -445,7 +600,8 @@ pub fn validate_acp_agent_fields(fields: &AcpAgentFields) -> Result<(), AcpAgent
     if let Some(name) = fields
         .env
         .keys()
-        .find(|name| name.is_empty() || name.contains(|ch: char| ch == '=' || ch.is_whitespace()))
+        .chain(&fields.credential_env)
+        .find(|name| !is_env_name(name))
     {
         return Err(AcpAgentValidationError::InvalidEnvName { name: name.clone() });
     }
@@ -534,6 +690,51 @@ mod tests {
     }
 
     #[test]
+    fn a_known_credential_belongs_in_a_slot_not_the_shared_env() {
+        let mut fields = fields();
+        assert_eq!(validate_acp_agent_credentials(&fields), Ok(()));
+        fields
+            .env
+            .insert("ANTHROPIC_API_KEY".to_string(), "sk".to_string());
+        let error = validate_acp_agent_credentials(&fields).expect_err("credential in env");
+        assert!(error.to_string().contains("ANTHROPIC_API_KEY"), "{error}");
+        assert!(!error.to_string().contains("sk"), "{error}");
+
+        let mut fields = self::tests::fields();
+        fields.credential_env = vec!["KEY".to_string()];
+        assert!(
+            validate_acp_agent_credentials(&fields).is_err(),
+            "a slot may not also be in env"
+        );
+        fields.credential_env = vec!["TOKEN".to_string(), "TOKEN".to_string()];
+        assert!(
+            validate_acp_agent_credentials(&fields).is_err(),
+            "duplicate slot"
+        );
+        fields.credential_env = vec!["TOKEN".to_string()];
+        assert_eq!(validate_acp_agent_credentials(&fields), Ok(()));
+    }
+
+    #[test]
+    fn taking_shared_credentials_moves_only_known_names_to_slots() {
+        let mut env = BTreeMap::from([
+            ("ANTHROPIC_API_KEY".to_string(), "sk".to_string()),
+            ("OPENAI_API_KEY".to_string(), "sk-o".to_string()),
+            ("REGION".to_string(), "eu".to_string()),
+        ]);
+        let mut slots = vec!["OPENAI_API_KEY".to_string()];
+        let taken = take_shared_credentials(&mut env, &mut slots);
+        assert_eq!(env.keys().collect::<Vec<_>>(), vec!["REGION"]);
+        assert_eq!(slots, vec!["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]);
+        assert_eq!(
+            taken.get("ANTHROPIC_API_KEY").map(String::as_str),
+            Some("sk")
+        );
+        assert_eq!(taken.len(), 2);
+        assert!(take_shared_credentials(&mut env, &mut slots).is_empty());
+    }
+
+    #[test]
     fn a_replace_keeps_preserved_values_takes_new_ones_and_drops_the_rest() {
         let stored = BTreeMap::from([
             ("KEEP".to_string(), "kept".to_string()),
@@ -556,6 +757,8 @@ mod tests {
                 "BOTH".to_string(),
                 "NEVER_STORED".to_string(),
             ],
+            credential_env:    vec![],
+            credentials:       AcpCredentialMode::PerUser,
         };
         assert_eq!(
             replace.into_fields(&stored).env,

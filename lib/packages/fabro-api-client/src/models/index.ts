@@ -4,6 +4,7 @@ export * from './acp-agent-list-response';
 export * from './acp-agent-option-value';
 export * from './acp-agent-options';
 export * from './acp-agent-settings';
+export * from './acp-credential-mode';
 export * from './acp-stdio-config';
 export * from './admin-source';
 export * from './agent-error-data';

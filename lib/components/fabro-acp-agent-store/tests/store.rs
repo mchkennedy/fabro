@@ -10,7 +10,7 @@ use fabro_acp_agent_store::{AcpAgentStore, AcpAgentStoreError};
 use fabro_db::Database;
 use fabro_types::{
     AcpAgentDraft, AcpAgentId, AcpAgentOptionValue, AcpAgentOptions, AcpAgentReplace,
-    AcpAgentRevision, AgentBackend, RunAgentDefaultSetting,
+    AcpAgentRevision, AcpCredentialMode, AgentBackend, RunAgentDefaultSetting,
 };
 
 async fn test_database() -> (tempfile::TempDir, Database) {
@@ -43,6 +43,8 @@ fn draft(agent: &str) -> AcpAgentDraft {
         reasoning_effort: Some("high".to_string()),
         read_only_mode:   Some("plan".to_string()),
         env:              env(&[("KEEP", "kept"), ("BOTH", "old"), ("DROP", "gone")]),
+        credential_env:   Vec::new(),
+        credentials:      AcpCredentialMode::PerUser,
     }
 }
 
@@ -56,6 +58,8 @@ fn replacement(command: &[&str]) -> AcpAgentReplace {
         read_only_mode:    None,
         env:               env(&[("BOTH", "new"), ("ADDED", "added")]),
         preserve_env_keys: vec!["KEEP".to_string(), "BOTH".to_string()],
+        credential_env:    Vec::new(),
+        credentials:       AcpCredentialMode::PerUser,
     }
 }
 

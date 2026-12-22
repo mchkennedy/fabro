@@ -73,7 +73,7 @@ pub mod types {
     };
     pub use fabro_types::{
         AcpAgentDraft as CreateAcpAgentRequest, AcpAgentOptionValue, AcpAgentOptions,
-        AcpAgentReplace as ReplaceAcpAgentRequest, AcpAgentView as AcpAgent,
+        AcpAgentReplace as ReplaceAcpAgentRequest, AcpAgentView as AcpAgent, AcpCredentialMode,
         AgentBackend as RunAgentBackend, AgentEventProps, AgentSessionActivatedProps,
         AgentToolsAvailableProps, ArtifactSource, AskFabro, AuthMethod, AutomationRef, BlobHash,
         CommandTermination, Conclusion, ContextWindowBreakdownItem, ContextWindowCategory,

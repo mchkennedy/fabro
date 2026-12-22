@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phase 0 done.
+phases 0 and 1 done, step 3 done.
 
 ## Problem
 
@@ -943,3 +943,31 @@ Petri, section 7:
   has; on `Start` it keeps the environment to apply in `spawn_acp`. This is
   the same decision at the same moment as "in `spawn_acp`", without threading
   a second backend through `Session::open`.
+
+### Step 3: credential slots and the upgrade
+
+- The `user_acp_credentials` table and `UserAcpCredentialStore` came in
+  step 3, not step 4: seeding `dev` from an agent's `env` and from
+  `settings.toml` needs somewhere to put the value. Step 4 adds the
+  availability function and the routes over the store.
+- A known name in `env` is refused on every write (create, replace, a
+  `settings.toml` entry once its credentials are split off) but not when a
+  stored row is loaded, so a database from before slots still loads and the
+  upgrade can move it.
+- The upgrade lives in `fabro-acp-agent-store`
+  (`migrations/2026122201_shared_credentials_to_slots.rs`, removal deadline
+  2027-06-30) and runs at the end of every `settings.toml` reconciliation,
+  at startup and on reload: it changes nothing the second time.
+- A `settings.toml` entry's known names are split off before its
+  fingerprint is taken, so the fingerprint never holds a value. `dev` is
+  seeded when the entry is written (its fingerprint changed), and never over
+  a value `dev` already stored; on a server with GitHub sign-in the value is
+  dropped with a warning at every pass, since the file is not Fabro's to
+  rewrite.
+- The `AcpAgent` response gained `credential_env` and `credentials`, so the
+  one server test that compares a whole agent response
+  (`tests/it/api/acp_agents.rs`) now lists them. No run-level dev-token ACP
+  test changed.
+- The web fixtures keep `ANTHROPIC_API_KEY` as an ordinary env key until the
+  agent form moves it to the Credentials section in step 5.
+

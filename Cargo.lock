@@ -2016,6 +2016,7 @@ version = "0.449.0-nightly.0"
 dependencies = [
  "chrono",
  "fabro-db",
+ "fabro-static",
  "fabro-types",
  "serde",
  "serde_json",
@@ -2976,6 +2977,7 @@ dependencies = [
  "chrono",
  "clap",
  "dirs",
+ "fabro-static",
  "fabro-types",
  "fabro-util",
  "hex",

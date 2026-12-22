@@ -25,7 +25,7 @@ use std::str::FromStr as _;
 
 use chrono::Utc;
 use fabro_acp::AcpCommand;
-use fabro_acp_agent_store::AcpAgentStore;
+use fabro_acp_agent_store::{AcpAgentStore, UserAcpCredentialStore, migrations};
 use fabro_config::{EnvironmentLayer, McpEntryLayer, MergeMap, RunLayer, ServerAcpAgentLayer};
 use fabro_db::DbPool;
 use fabro_environment::{
@@ -37,8 +37,8 @@ use fabro_types::settings::run::{
     McpTransport,
 };
 use fabro_types::{
-    AcpAgentDraft, AcpAgentId, AcpAgentRevision, AgentBackend, McpServerDraft, McpServerId,
-    McpServerRevision, ServerSettings,
+    AcpAgentDraft, AcpAgentId, AcpAgentRevision, AgentBackend, IdpIdentity, McpServerDraft,
+    McpServerId, McpServerRevision, ServerSettings, take_shared_credentials,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -84,6 +84,7 @@ struct ReconciliationRow {
 pub(crate) struct ReconciliationStores<'a> {
     pub(crate) pool:                 &'a DbPool,
     pub(crate) acp_agents:           &'a AcpAgentStore,
+    pub(crate) user_credentials:     &'a UserAcpCredentialStore,
     pub(crate) mcp_servers:          &'a McpServerStore,
     pub(crate) environments:         &'a EnvironmentStore,
     pub(crate) integration_settings: &'a IntegrationSettingsStore,
@@ -98,21 +99,36 @@ pub(crate) async fn reconcile_settings_file(
     declared_acp_agents: &MergeMap<ServerAcpAgentLayer>,
 ) -> anyhow::Result<ReconciliationOutcome> {
     let now_ms = Utc::now().timestamp_millis();
+    let seeding = CredentialSeeding {
+        store:    stores.user_credentials,
+        seed_for: server_settings
+            .server
+            .auth
+            .dev_token_only()
+            .then(IdpIdentity::dev),
+    };
 
     // Order matters: clear any stale web `run_agent_default` before reconciling
     // `acp_agents` so an obsolete inline agent is not blocked by FK/default lock.
     reconcile_run_agent_default(stores.pool, stores.acp_agents, run_layer, now_ms).await?;
-    let declared_ids =
-        reconcile_declared_acp_agents(stores.pool, stores.acp_agents, declared_acp_agents, now_ms)
-            .await?;
+    let declared_ids = reconcile_declared_acp_agents(
+        stores.pool,
+        stores.acp_agents,
+        declared_acp_agents,
+        &seeding,
+        now_ms,
+    )
+    .await?;
     let acp_agent_id = reconcile_acp_agent(
         stores.pool,
         stores.acp_agents,
         run_layer,
         &declared_ids,
+        &seeding,
         now_ms,
     )
     .await?;
+    move_stored_shared_credentials(stores.acp_agents, &seeding).await?;
     let mcp_server_ids =
         reconcile_mcp_servers(stores.pool, stores.mcp_servers, run_layer, now_ms).await?;
     reconcile_environments(stores.pool, stores.environments, environments_layer, now_ms).await?;
@@ -131,6 +147,95 @@ pub(crate) async fn reconcile_settings_file(
         },
         slack_changed,
     })
+}
+
+/// Where the account credentials found in a `settings.toml` agent's `env`
+/// go: to `seed_for` (the `dev` user on a dev-token-only server) once, when
+/// the entry is written; otherwise nowhere, with a warning naming the key.
+struct CredentialSeeding<'a> {
+    store:    &'a UserAcpCredentialStore,
+    seed_for: Option<IdpIdentity>,
+}
+
+impl CredentialSeeding<'_> {
+    /// Warn, on a server with more than the dev token, that the file's
+    /// credentials for `agent` are ignored. The file is not Fabro's to
+    /// rewrite, so this repeats at every pass.
+    fn warn_ignored(&self, table: &str, agent: &AcpAgentId, taken: &BTreeMap<String, String>) {
+        if self.seed_for.is_some() || taken.is_empty() {
+            return;
+        }
+        let keys = taken.keys().cloned().collect::<Vec<_>>().join(", ");
+        warn!(
+            acp_agent = %agent,
+            keys = %keys,
+            "{table} in settings.toml sets an account credential in env; it is ignored. \
+             Each user stores their own in Profile → ACP credentials. Remove it from the file"
+        );
+    }
+
+    /// Seed the file's values as the `dev` user's credentials, keeping any
+    /// value the user already stored.
+    async fn seed(
+        &self,
+        agent: &AcpAgentId,
+        taken: &BTreeMap<String, String>,
+    ) -> anyhow::Result<()> {
+        let Some(identity) = &self.seed_for else {
+            return Ok(());
+        };
+        for (name, value) in taken {
+            if self
+                .store
+                .seed_if_absent(identity, agent, name, value, Utc::now())
+                .await?
+            {
+                info!(
+                    acp_agent = %agent,
+                    key = %name,
+                    "Seeded the dev user's ACP credential from settings.toml"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Move the account credentials in stored agents' shared `env` to slots:
+/// the upgrade check, which runs at every reconciliation and changes nothing
+/// the second time.
+async fn move_stored_shared_credentials(
+    acp_agents: &AcpAgentStore,
+    seeding: &CredentialSeeding<'_>,
+) -> anyhow::Result<()> {
+    let report = migrations::move_shared_credentials_to_slots(
+        acp_agents,
+        seeding.store,
+        seeding.seed_for.as_ref(),
+        Utc::now(),
+    )
+    .await?;
+    for (agent, keys) in &report.moved {
+        if report.discarded.contains(agent) {
+            warn!(
+                acp_agent = %agent,
+                keys = %keys.join(", "),
+                removal_deadline = migrations::SHARED_CREDENTIALS_REMOVAL_DEADLINE,
+                "Moved an ACP agent's shared account credential to a credential slot and \
+                 discarded its value: this server has GitHub sign-in, so nothing says whose \
+                 account it was. Each user connects their own in Profile → ACP credentials"
+            );
+        } else {
+            info!(
+                acp_agent = %agent,
+                keys = %keys.join(", "),
+                seeded = report.seeded,
+                removal_deadline = migrations::SHARED_CREDENTIALS_REMOVAL_DEADLINE,
+                "Moved an ACP agent's shared account credential to the dev user's credential slot"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Derive a valid `AcpAgentId` slug from an ACP program path or executable
@@ -237,6 +342,7 @@ async fn reconcile_acp_agent(
     acp_agents: &AcpAgentStore,
     run_layer: &RunLayer,
     declared_ids: &HashSet<AcpAgentId>,
+    seeding: &CredentialSeeding<'_>,
     now_ms: i64,
 ) -> anyhow::Result<Option<AcpAgentId>> {
     let acp = run_layer
@@ -247,9 +353,10 @@ async fn reconcile_acp_agent(
     let desired = match acp {
         Some(acp) if acp.id.is_none() && (acp.command.is_some() || acp.config.is_some()) => {
             match draft_from_acp_settings(acp) {
-                Ok(draft) => {
+                Ok((draft, taken)) => {
+                    seeding.warn_ignored("[run.agent.acp]", &draft.id, &taken);
                     let fingerprint = sha256_json(&draft)?;
-                    Some((draft, fingerprint))
+                    Some((draft, fingerprint, taken))
                 }
                 Err(err) => {
                     warn!(error = %err, "Skipping reconciliation of invalid [run.agent.acp] in settings.toml");
@@ -265,7 +372,7 @@ async fn reconcile_acp_agent(
     // A `[server.acp.agents.<id>]` entry under the id the inline command
     // derives to is the agent: the inline table points at it and writes
     // nothing of its own.
-    if let Some((draft, _)) = &desired {
+    if let Some((draft, _, _)) = &desired {
         if declared_ids.contains(&draft.id) {
             if let Some(row) = prev {
                 cleanup_previous_inline_acp_agent(acp_agents, &row, declared_ids).await;
@@ -275,7 +382,7 @@ async fn reconcile_acp_agent(
         }
     }
 
-    if let Some((draft, fingerprint)) = desired {
+    if let Some((draft, fingerprint, taken)) = desired {
         let desired_id = draft.id.clone();
         if let Some(row) = &prev {
             if row.fingerprint == fingerprint {
@@ -289,6 +396,7 @@ async fn reconcile_acp_agent(
         }
 
         let definition = acp_agents.upsert_reconciled(draft).await?;
+        seeding.seed(&definition.id, &taken).await?;
         upsert_row(
             pool,
             SCOPE_ACP_AGENT,
@@ -335,6 +443,7 @@ async fn reconcile_declared_acp_agents(
     pool: &DbPool,
     acp_agents: &AcpAgentStore,
     declared: &MergeMap<ServerAcpAgentLayer>,
+    seeding: &CredentialSeeding<'_>,
     now_ms: i64,
 ) -> anyhow::Result<HashSet<AcpAgentId>> {
     let existing_by_scope: HashMap<String, ReconciliationRow> =
@@ -350,8 +459,8 @@ async fn reconcile_declared_acp_agents(
     let entries: BTreeMap<&String, &ServerAcpAgentLayer> = declared.iter().collect();
 
     for (key, layer) in entries {
-        let draft = match draft_from_declared_acp_agent(key, layer) {
-            Ok(draft) => draft,
+        let (draft, taken) = match draft_from_declared_acp_agent(key, layer) {
+            Ok(parts) => parts,
             Err(err) => {
                 warn!(
                     acp_agent = %key,
@@ -362,6 +471,7 @@ async fn reconcile_declared_acp_agents(
             }
         };
         let id = draft.id.clone();
+        seeding.warn_ignored(&format!("[server.acp.agents.{key}]"), &id, &taken);
         let fingerprint = sha256_json(&draft)?;
         let scope = format!("{SCOPE_DECLARED_ACP_AGENT_PREFIX}{id}");
         // An entry that fails below keeps its scope: the row it wrote before
@@ -378,6 +488,7 @@ async fn reconcile_declared_acp_agents(
 
         match acp_agents.upsert_reconciled(draft).await {
             Ok(definition) => {
+                seeding.seed(&definition.id, &taken).await?;
                 upsert_row(
                     pool,
                     &scope,
@@ -416,10 +527,12 @@ async fn reconcile_declared_acp_agents(
     Ok(declared_ids)
 }
 
+/// The catalog draft of a `[server.acp.agents.<id>]` entry, with the known
+/// account credentials of its `env` moved to slots, and their values.
 fn draft_from_declared_acp_agent(
     key: &str,
     layer: &ServerAcpAgentLayer,
-) -> anyhow::Result<AcpAgentDraft> {
+) -> anyhow::Result<(AcpAgentDraft, BTreeMap<String, String>)> {
     let id = AcpAgentId::new(key).map_err(anyhow::Error::new)?;
     let parsed = AcpCommand::from_settings(&AcpAgentSettings {
         command: layer.command.clone(),
@@ -430,7 +543,10 @@ fn draft_from_declared_acp_agent(
     let mut command = Vec::with_capacity(1 + parsed.args.len());
     command.push(parsed.program);
     command.extend(parsed.args);
-    Ok(AcpAgentDraft {
+    let mut env = parsed.env;
+    let mut credential_env = layer.credential_env.clone();
+    let taken = take_shared_credentials(&mut env, &mut credential_env);
+    let draft = AcpAgentDraft {
         display_name: layer.display_name.clone().unwrap_or_else(|| id.to_string()),
         id,
         description: Some(
@@ -443,18 +559,28 @@ fn draft_from_declared_acp_agent(
         model: layer.model.clone(),
         reasoning_effort: layer.reasoning_effort.clone(),
         read_only_mode: layer.read_only_mode.clone(),
-        env: parsed.env,
-    })
+        env,
+        credential_env,
+        credentials: layer.credentials.unwrap_or_default(),
+    };
+    Ok((draft, taken))
 }
 
-fn draft_from_acp_settings(acp: &AcpAgentSettings) -> anyhow::Result<AcpAgentDraft> {
+/// The catalog draft of an inline `[run.agent.acp]` command, with the known
+/// account credentials of its `env` moved to slots, and their values.
+fn draft_from_acp_settings(
+    acp: &AcpAgentSettings,
+) -> anyhow::Result<(AcpAgentDraft, BTreeMap<String, String>)> {
     let parsed = AcpCommand::from_settings(acp).map_err(anyhow::Error::new)?;
     let id = derive_acp_agent_id(&parsed.program);
     let display_name = program_basename(&parsed.program).to_string();
     let mut command = Vec::with_capacity(1 + parsed.args.len());
     command.push(parsed.program);
     command.extend(parsed.args);
-    Ok(AcpAgentDraft {
+    let mut env = parsed.env;
+    let mut credential_env = Vec::new();
+    let taken = take_shared_credentials(&mut env, &mut credential_env);
+    let draft = AcpAgentDraft {
         id,
         display_name,
         description: Some(MANAGED_DESCRIPTION.to_string()),
@@ -462,8 +588,11 @@ fn draft_from_acp_settings(acp: &AcpAgentSettings) -> anyhow::Result<AcpAgentDra
         model: acp.model.clone(),
         reasoning_effort: acp.reasoning_effort.clone(),
         read_only_mode: acp.read_only_mode.clone(),
-        env: parsed.env,
-    })
+        env,
+        credential_env,
+        credentials: fabro_types::AcpCredentialMode::PerUser,
+    };
+    Ok((draft, taken))
 }
 
 async fn cleanup_stale_acp_agent(
@@ -1009,6 +1138,7 @@ mod tests {
         _dir:                 tempfile::TempDir,
         pool:                 DbPool,
         acp_agents:           AcpAgentStore,
+        user_credentials:     UserAcpCredentialStore,
         mcp_servers:          McpServerStore,
         environments:         EnvironmentStore,
         integration_settings: IntegrationSettingsStore,
@@ -1028,10 +1158,12 @@ mod tests {
                 .await
                 .expect("env store");
             let integration_settings = IntegrationSettingsStore::new(pool.clone());
+            let user_credentials = UserAcpCredentialStore::new(pool.clone());
             Self {
                 _dir: dir,
                 pool,
                 acp_agents,
+                user_credentials,
                 mcp_servers,
                 environments,
                 integration_settings,
@@ -1042,6 +1174,7 @@ mod tests {
             ReconciliationStores {
                 pool:                 &self.pool,
                 acp_agents:           &self.acp_agents,
+                user_credentials:     &self.user_credentials,
                 mcp_servers:          &self.mcp_servers,
                 environments:         &self.environments,
                 integration_settings: &self.integration_settings,
@@ -1049,7 +1182,16 @@ mod tests {
         }
 
         async fn reconcile_toml(&self, source: &str) -> ReconciliationOutcome {
-            let doc = format!("_version = 1\n[server.auth]\nmethods = [\"dev-token\"]\n{source}");
+            self.reconcile_toml_with_auth("methods = [\"dev-token\"]", source)
+                .await
+        }
+
+        async fn reconcile_toml_with_auth(
+            &self,
+            auth: &str,
+            source: &str,
+        ) -> ReconciliationOutcome {
+            let doc = format!("_version = 1\n[server.auth]\n{auth}\n{source}");
             let layer: SettingsLayer = doc.parse().expect("settings toml parses");
             let server_settings =
                 fabro_config::ServerSettingsBuilder::from_toml(&doc).expect("server settings");
@@ -1156,6 +1298,8 @@ reasoning_effort = "high"
                 read_only_mode:    Some("plan".into()),
                 env:               BTreeMap::new(),
                 preserve_env_keys: vec![],
+                credential_env:    vec![],
+                credentials:       fabro_types::AcpCredentialMode::PerUser,
             })
             .await
             .unwrap();
@@ -1265,6 +1409,8 @@ description = "names no command"
                 read_only_mode:    None,
                 env:               BTreeMap::new(),
                 preserve_env_keys: vec![],
+                credential_env:    vec![],
+                credentials:       fabro_types::AcpCredentialMode::PerUser,
             })
             .await
             .unwrap();
@@ -1310,6 +1456,8 @@ model = "Gemini 4 Xenon"
                 read_only_mode:    None,
                 env:               BTreeMap::new(),
                 preserve_env_keys: vec![],
+                credential_env:    vec![],
+                credentials:       fabro_types::AcpCredentialMode::PerUser,
             })
             .await
             .unwrap();
@@ -1321,6 +1469,78 @@ model = "Gemini 4 Xenon"
             h.acp_agents.get(&agy_id).unwrap().fields.display_name,
             "Mine now"
         );
+    }
+
+    fn slot_value<'a>(
+        values: &'a fabro_acp_agent_store::UserCredentialValues,
+        agent: &AcpAgentId,
+    ) -> Option<&'a str> {
+        values
+            .get(agent)
+            .and_then(|slots| slots.get("ANTHROPIC_API_KEY"))
+            .map(String::as_str)
+    }
+
+    const CLAUDE_WITH_KEY: &str = r#"
+[server.acp.agents.claude]
+display_name = "Claude"
+config = { command = "claude-agent-acp", env = { ANTHROPIC_API_KEY = "sk-file", ANTHROPIC_BASE_URL = "https://proxy.example" } }
+"#;
+
+    #[tokio::test]
+    async fn a_settings_file_credential_becomes_a_slot_and_seeds_the_dev_user_once() {
+        let h = TestHarness::new().await;
+        let claude = AcpAgentId::new("claude").unwrap();
+        let dev = IdpIdentity::dev();
+        h.reconcile_toml(CLAUDE_WITH_KEY).await;
+
+        let stored = h.acp_agents.get(&claude).unwrap();
+        assert_eq!(stored.fields.credential_env, vec!["ANTHROPIC_API_KEY"]);
+        assert_eq!(
+            stored.fields.env.keys().collect::<Vec<_>>(),
+            vec!["ANTHROPIC_BASE_URL"],
+            "the credential leaves the shared env"
+        );
+        let values = h.user_credentials.values(&dev).await.unwrap();
+        assert_eq!(slot_value(&values, &claude), Some("sk-file"));
+
+        // The dev user replaces the value; the unchanged file does not
+        // overwrite it, at the next pass or on an edit of the entry.
+        h.user_credentials
+            .set(
+                &dev,
+                &claude,
+                &BTreeMap::from([("ANTHROPIC_API_KEY".to_string(), "sk-mine".to_string())]),
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        h.reconcile_toml(CLAUDE_WITH_KEY).await;
+        h.reconcile_toml(&CLAUDE_WITH_KEY.replace("\"Claude\"", "\"Claude Code\""))
+            .await;
+        let values = h.user_credentials.values(&dev).await.unwrap();
+        assert_eq!(slot_value(&values, &claude), Some("sk-mine"));
+    }
+
+    #[tokio::test]
+    async fn a_settings_file_credential_is_ignored_on_a_server_with_github_sign_in() {
+        let h = TestHarness::new().await;
+        let claude = AcpAgentId::new("claude").unwrap();
+        h.reconcile_toml_with_auth(
+            "methods = [\"dev-token\", \"github\"]\n[server.auth.github]\nallowed_usernames = [\"alice\"]",
+            CLAUDE_WITH_KEY,
+        )
+        .await;
+
+        let stored = h.acp_agents.get(&claude).unwrap();
+        assert_eq!(stored.fields.credential_env, vec!["ANTHROPIC_API_KEY"]);
+        assert!(!stored.fields.env.contains_key("ANTHROPIC_API_KEY"));
+        let values = h
+            .user_credentials
+            .values(&IdpIdentity::dev())
+            .await
+            .unwrap();
+        assert_eq!(slot_value(&values, &claude), None);
     }
 
     #[tokio::test]

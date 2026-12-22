@@ -13223,6 +13223,8 @@ components:
         - description
         - command
         - env_keys
+        - credential_env
+        - credentials
         - model
         - reasoning_effort
         - read_only_mode
@@ -13269,11 +13271,27 @@ components:
           description: Environment variable names configured for the agent process.
           items:
             type: string
+        credential_env:
+          type: array
+          description: Names of the agent's credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+          items:
+            type: string
+          example: ["CLAUDE_CODE_OAUTH_TOKEN"]
+        credentials:
+          $ref: "#/components/schemas/AcpCredentialMode"
         detected:
           oneOf:
             - $ref: "#/components/schemas/AcpAgentOptions"
             - type: "null"
           description: What the agent offered when its options were last detected, or null when they never were.
+
+    AcpCredentialMode:
+      description: Whether an ACP agent needs each user's own account credentials (`per_user`) or none (`none`, for an agent that signs in another way).
+      type: string
+      enum:
+        - per_user
+        - none
+      default: per_user
 
     AcpAgentOptions:
       description: The models, reasoning efforts and session modes an ACP agent offered when started in a sandbox.
@@ -13387,9 +13405,17 @@ components:
           example: plan
         env:
           type: object
-          description: Environment variables for the agent process. Values are stored and never returned.
+          description: Environment variables for the agent process. Values are stored and never returned. A known account credential is refused here; name it in `credential_env`.
           additionalProperties:
             type: string
+        credential_env:
+          type: array
+          description: Names of the agent's credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+          items:
+            type: string
+          example: ["CLAUDE_CODE_OAUTH_TOKEN"]
+        credentials:
+          $ref: "#/components/schemas/AcpCredentialMode"
 
     ReplaceAcpAgentRequest:
       description: Request body for replacing an ACP agent definition. The path id is authoritative.
@@ -13427,9 +13453,17 @@ components:
           example: plan
         env:
           type: object
-          description: Environment variables for the agent process. Values are stored and never returned.
+          description: Environment variables for the agent process. Values are stored and never returned. A known account credential is refused here; name it in `credential_env`.
           additionalProperties:
             type: string
+        credential_env:
+          type: array
+          description: Names of the agent's credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+          items:
+            type: string
+          example: ["CLAUDE_CODE_OAUTH_TOKEN"]
+        credentials:
+          $ref: "#/components/schemas/AcpCredentialMode"
         preserve_env_keys:
           type: array
           description: Names of stored environment variables to keep with their stored values. A name also present in `env` takes the new value. Stored variables named in neither are removed.

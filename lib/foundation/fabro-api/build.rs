@@ -1012,6 +1012,7 @@ fn main() {
         // domain types. `RunAgentBackend` is the product's `AgentBackend`.
         ("AcpAgent", "fabro_types::AcpAgentView", &[]),
         ("AcpAgentOptions", "fabro_types::AcpAgentOptions", &[]),
+        ("AcpCredentialMode", "fabro_types::AcpCredentialMode", &[]),
         (
             "AcpAgentOptionValue",
             "fabro_types::AcpAgentOptionValue",

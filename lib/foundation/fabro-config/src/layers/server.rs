@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use fabro_types::SandboxProviderKind;
 use fabro_types::settings::InterpString;
 use fabro_types::settings::run::AcpStdioConfig;
 use fabro_types::settings::server::{
     GithubIntegrationStrategy, LogDestination, ObjectStoreProvider, ServerAuthMethod,
     WebhookStrategy,
 };
+use fabro_types::{AcpCredentialMode, SandboxProviderKind};
 use serde::{Deserialize, Serialize};
 
 use super::combine::Combine;
@@ -80,6 +80,14 @@ pub struct ServerAcpAgentLayer {
     /// `plan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only_mode:   Option<String>,
+    /// The names of the environment variables that carry the account
+    /// credential: slots each user fills with their own value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_env:   Vec<String>,
+    /// `per_user` (the default) or `none`, for an agent that needs no
+    /// account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials:      Option<AcpCredentialMode>,
 }
 
 /// `[server.listen]` — shared bind transport.

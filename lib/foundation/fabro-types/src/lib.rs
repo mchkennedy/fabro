@@ -70,7 +70,8 @@ pub mod workflow_version_id;
 pub use acp_agent_store::{
     AcpAgentDefinition, AcpAgentDraft, AcpAgentFields, AcpAgentId, AcpAgentOptionValue,
     AcpAgentOptions, AcpAgentReplace, AcpAgentRevision, AcpAgentRevisionParseError,
-    AcpAgentValidationError, AcpAgentView, RunAgentDefaultSetting, validate_acp_agent_fields,
+    AcpAgentValidationError, AcpAgentView, AcpCredentialMode, RunAgentDefaultSetting,
+    take_shared_credentials, validate_acp_agent_credentials, validate_acp_agent_fields,
 };
 pub use agent_props::{
     AgentEventProps, AgentSessionActivatedProps, AgentToolsAvailableProps, CODING_EVENT_NAMES,

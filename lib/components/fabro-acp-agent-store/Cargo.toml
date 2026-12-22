@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 fabro-db = { path = "../../foundation/fabro-db" }
+fabro-static = { path = "../../foundation/fabro-static" }
 fabro-types = { path = "../../foundation/fabro-types" }
 serde.workspace = true
 serde_json.workspace = true

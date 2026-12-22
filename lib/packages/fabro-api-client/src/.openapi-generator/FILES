@@ -38,6 +38,7 @@ models/acp-agent-option-value.ts
 models/acp-agent-options.ts
 models/acp-agent-settings.ts
 models/acp-agent.ts
+models/acp-credential-mode.ts
 models/acp-stdio-config.ts
 models/admin-source.ts
 models/agent-error-data.ts

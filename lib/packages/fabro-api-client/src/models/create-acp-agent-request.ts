@@ -13,6 +13,9 @@
  */
 
 
+// May contain unused imports in some cases
+// @ts-ignore
+import type { AcpCredentialMode } from './acp-credential-mode';
 
 /**
  * Request body for creating an ACP agent definition.
@@ -44,7 +47,12 @@ export interface CreateAcpAgentRequest {
      */
     'read_only_mode'?: string | null;
     /**
-     * Environment variables for the agent process. Values are stored and never returned.
+     * Environment variables for the agent process. Values are stored and never returned. A known account credential is refused here; name it in `credential_env`.
      */
     'env'?: { [key: string]: string; };
+    /**
+     * Names of the agent\'s credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+     */
+    'credential_env'?: Array<string>;
+    'credentials'?: AcpCredentialMode;
 }
