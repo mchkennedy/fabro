@@ -11485,3 +11485,28 @@ async fn a_saved_default_model_on_an_aggregator_is_pinned_to_it() {
     let (_, provider) = admitted_node_model(&state, &run_id, "b").await;
     assert_eq!(provider.as_deref(), Some("openai"));
 }
+
+/// `PUT /settings/run-model` takes effect for the next run created in the
+/// same process.
+#[tokio::test]
+async fn a_default_model_put_over_http_reaches_the_next_run() {
+    let state = two_provider_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::PUT,
+            "/settings/run-model",
+            &json!({ "provider": "anthropic", "model": "claude-sonnet-5.5" }),
+        ))
+        .await
+        .unwrap();
+    response_json!(response, StatusCode::OK).await;
+
+    let run_id = create_titled_run(&app, TWO_MODEL_DOT, None).await;
+    let (model, provider) = admitted_node_model(&state, &run_id, "a").await;
+    assert_eq!(
+        (model.as_deref(), provider.as_deref()),
+        (Some("claude-sonnet-5.5"), Some("anthropic"))
+    );
+}

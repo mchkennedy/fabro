@@ -68,6 +68,10 @@ pub struct Model {
     /// provider. Stamped per request; never implies the credential works.
     #[serde(default)]
     pub configured:           bool,
+    /// Whether this offering is the server's default model for runs.
+    /// Stamped per request, where the default is in reach.
+    #[serde(default)]
+    pub run_default:          bool,
 }
 
 /// An LLM provider with effective configuration and configured status.

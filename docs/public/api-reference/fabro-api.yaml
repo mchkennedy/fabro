@@ -5474,6 +5474,117 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/settings/run-model:
+    get:
+      operationId: retrieveRunModelDefault
+      tags: [Models]
+      summary: Retrieve the default model for runs
+      description: >-
+        Returns the provider and model a run's stages use when the workflow
+        and the run name none, where that choice comes from, whether its
+        provider has a working credential, and the model that Ask Fabro, pull
+        request text and completions use right now.
+      responses:
+        "200":
+          description: Default model for runs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunModelDefault"
+        "401":
+          description: Authentication required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: updateRunModelDefault
+      tags: [Models]
+      summary: Set the default model for runs
+      description: >-
+        Stores the default model for runs. The pair is resolved against the
+        listed providers and stored by its canonical ids. The stored value
+        overrides `[run.model]` in `settings.toml` until the model the file
+        names changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRunModelDefaultRequest"
+      responses:
+        "200":
+          description: Default model stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunModelDefault"
+        "400":
+          description: Malformed JSON request body
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Authentication required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The model does not resolve, or its provider has no working credential
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Settings store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: resetRunModelDefault
+      tags: [Models]
+      summary: Reset the default model for runs
+      description: Removes the stored default so `settings.toml`, or the automatic choice, applies again.
+      responses:
+        "204":
+          description: Stored default removed
+        "401":
+          description: Authentication required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Settings store operation failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   # ── Environments ─────────────────────────────────────────────────────
 
   /api/v1/environments:
@@ -13267,6 +13378,90 @@ components:
           description: The catalog ACP agent to use. Required when `backend` is `acp`; may be set with `api` to keep an agent ready for nodes that name `backend="acp"`.
           example: claude
 
+    RunModelDefault:
+      description: >-
+        The model a run's stages use when the workflow and the run name none,
+        and the model the callers that are not runs use right now.
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+        - model
+        - configured
+        - source
+        - ready
+        - in_use
+      properties:
+        provider:
+          type: ["string", "null"]
+          description: The resolved provider id, or null when nothing resolves.
+          example: anthropic
+        model:
+          type: ["string", "null"]
+          description: The resolved model id, or null when nothing resolves.
+          example: claude-sonnet-5.5
+        configured:
+          type: ["string", "null"]
+          description: >-
+            The model `[run.model]` names as written (or the stored
+            `provider/model`), for showing a value that does not resolve.
+            Null when nothing names one.
+          example: anthropic/claude-sonnet-5.5
+        source:
+          $ref: "#/components/schemas/RunModelDefaultSource"
+        ready:
+          type: boolean
+          description: Whether the resolved model's provider has a working credential.
+        in_use:
+          description: >-
+            The model Ask Fabro, pull request text and completions use when
+            given none: the default when it is ready, the automatic choice
+            when it is not, null when no provider is ready.
+          oneOf:
+            - $ref: "#/components/schemas/RunModelChoice"
+            - type: "null"
+
+    RunModelDefaultSource:
+      description: >-
+        Where the default model comes from: stored through this API (`web`),
+        `[run.model]` in `settings.toml` (`settings_file`), or the default of
+        the highest-priority provider that has a working credential
+        (`automatic`).
+      type: string
+      enum: [web, settings_file, automatic]
+
+    RunModelChoice:
+      description: A model by its provider and canonical id.
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+        - model
+      properties:
+        provider:
+          $ref: "#/components/schemas/ProviderId"
+        model:
+          type: string
+          description: Canonical model id.
+          example: claude-sonnet-5.5
+
+    UpdateRunModelDefaultRequest:
+      description: Request body for setting the default model for runs.
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+        - model
+      properties:
+        provider:
+          type: string
+          description: A provider id or alias.
+          example: anthropic
+        model:
+          type: string
+          description: A model id or alias offered by the provider.
+          example: sonnet
+
     # ── Environments ─────────────────────────────────────────────────────
 
     Environment:
@@ -14641,6 +14836,7 @@ components:
         - default
         - small_default
         - configured
+        - run_default
       properties:
         id:
           type: string
@@ -14684,7 +14880,9 @@ components:
           example: ["opus"]
         default:
           type: boolean
-          description: Whether this is the default model for its provider.
+          description: >-
+            Whether this is the default model of its provider. Not the default
+            model for runs; see `run_default`.
         small_default:
           type: boolean
           description: Whether this is the provider's small/default utility model.
@@ -14697,6 +14895,12 @@ components:
             the separate AWS default credential chain; no-auth providers need no
             key. Does NOT imply authentication or model requests will succeed;
             call `POST /models/{id}/test` to test usability.
+        run_default:
+          type: boolean
+          description: >-
+            Whether this offering is the server's default model for runs
+            (`GET /settings/run-model`). At most one row is marked: the one
+            whose `provider` and `id` both match the resolved default.
 
     ProbeReport:
       description: >-

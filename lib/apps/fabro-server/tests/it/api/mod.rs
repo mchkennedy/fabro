@@ -12,6 +12,7 @@ mod petri_store;
 mod projects;
 mod routing;
 mod run_files;
+mod run_model_default;
 mod runs;
 mod sandbox_vnc;
 mod sessions;

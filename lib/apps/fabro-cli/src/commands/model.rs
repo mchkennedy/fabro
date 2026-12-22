@@ -549,6 +549,7 @@ mod tests {
             default: false,
             small_default: false,
             configured: false,
+            run_default: false,
         })
         .unwrap()
     }
@@ -583,6 +584,7 @@ mod tests {
             default:              false,
             small_default:        false,
             configured:           true,
+            run_default:          false,
         })
         .unwrap()
     }
