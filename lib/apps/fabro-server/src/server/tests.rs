@@ -11574,3 +11574,54 @@ async fn a_session_created_with_no_model_uses_the_default_model() {
     assert_eq!(created["model"], "gpt-5.4");
     assert_eq!(created["provider"], "openai");
 }
+
+/// A completion that names no model goes to the default model for runs.
+#[tokio::test]
+async fn a_completion_with_no_model_uses_the_default_model() {
+    let anthropic = MockServer::start_async().await;
+    let anthropic_any = anthropic
+        .mock_async(|when, then| {
+            when.any_request();
+            then.status(500);
+        })
+        .await;
+    let openai = MockServer::start_async().await;
+    let openai_any = openai
+        .mock_async(|when, then| {
+            when.any_request();
+            then.status(500);
+        })
+        .await;
+    let state = TestAppStateBuilder::new()
+        .env_lookup(|_| None)
+        .provider_base_url("anthropic", anthropic.url("/v1"))
+        .provider_base_url("openai", openai.url("/v1"))
+        .vault_entries([
+            (fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key"),
+            (
+                fabro_static::EnvVars::ANTHROPIC_API_KEY,
+                "test-anthropic-api-key",
+            ),
+        ])
+        .build();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    let app = crate::test_support::build_test_router(state);
+
+    let response = app
+        .oneshot(json_request(
+            Method::POST,
+            "/completions",
+            &json!({
+                "stream": false,
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+            }),
+        ))
+        .await
+        .unwrap();
+    assert!(!response.status().is_success());
+    assert_eq!(openai_any.calls_async().await, 0, "OpenAI is not called");
+    assert!(
+        anthropic_any.calls_async().await >= 1,
+        "Anthropic is called"
+    );
+}
