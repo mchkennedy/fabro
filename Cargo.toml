@@ -201,3 +201,15 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.regex-syntax]
 opt-level = 2
+
+# Temporary: the ACP user credentials work builds against a local Petri
+# worktree (branch `fabro/acp-user-credentials`). The owner must push that
+# branch and replace this patch with a pinned revision before merging.
+[patch."https://github.com/mchkennedy/petri.git"]
+petri-runtime = { path = "../../../../Projects/DC/petri-acp-user-credentials/crates/core/runtime" }
+petri-execution = { path = "../../../../Projects/DC/petri-acp-user-credentials/crates/core/execution" }
+petri-store = { path = "../../../../Projects/DC/petri-acp-user-credentials/crates/core/store" }
+petri-attractor-steps = { path = "../../../../Projects/DC/petri-acp-user-credentials/crates/attractor/steps" }
+petri-frontend-attractor = { path = "../../../../Projects/DC/petri-acp-user-credentials/crates/attractor/frontend" }
+petri-frontend-fabro = { path = "../../../../Projects/DC/petri-acp-user-credentials/crates/fabro/frontend" }
+petri-testkit = { path = "../../../../Projects/DC/petri-acp-user-credentials/crates/core/testkit" }
