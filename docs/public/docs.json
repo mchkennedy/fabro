@@ -33,6 +33,7 @@
               "getting-started/dark-factory",
               "core-concepts/workflows",
               "core-concepts/projects",
+              "core-concepts/releases",
               "core-concepts/agents",
               "core-concepts/models"
             ]

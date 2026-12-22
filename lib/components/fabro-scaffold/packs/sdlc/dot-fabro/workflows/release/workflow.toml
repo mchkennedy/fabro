@@ -1,0 +1,51 @@
+_version = 1
+
+[workflow]
+graph = "workflow.fabro"
+description = "Verify a commit, write its changelog entry, and publish it as a GitHub Release"
+
+# `version` has no default, so every run must give it, for example 1.4.0 or
+# 1.4.0-beta.2. The rest may stay empty:
+[run.inputs]
+tag = ""           # `v` and the version
+base_tag = ""      # the latest earlier release reachable from the commit
+head_sha = ""      # the commit the run starts from
+track = ""         # the version's suffix (`beta`), else `production`
+prerelease = ""    # true when the version has a suffix, else false
+planned_items = "" # a JSON array of {title, slug, url, pull_requests}; none were planned
+branch = ""        # the repository's default branch; where the pull request below goes
+
+# What a release commits. With either set, the approved release is a commit on
+# a branch of its own and a pull request, and the tag and the GitHub Release
+# follow its merge. Merge it with a merge commit.
+#
+# changelog_path: where the entry also goes. Empty means the GitHub Release
+#   only. {date} and {version} are filled in, as in docs/changelog/{date}.md.
+# changelog_mode: `prepend` puts the entry on top of the releases in one file;
+#   `file_per_release` writes a file for each.
+# bump_command: a shell command that writes the version, in $VERSION, into the
+#   project's files, such as: npm version --no-git-tag-version "$VERSION"
+changelog_path = "<@ changelog.path @>"
+changelog_mode = "<@ changelog.mode @>"
+bump_command = ""
+
+# The run's own branch is never proposed: it holds a checkpoint for each stage.
+# A release that commits something opens its pull request itself.
+[run.pull_request]
+enabled = false
+
+# Lets the last stages create the tag and the GitHub Release. The release pull
+# request also needs `pull_requests`.
+[run.integrations.github.permissions]
+contents = "write"
+<% if changelog.path %>pull_requests = "write"
+<% else %># pull_requests = "write"  # with changelog_path or bump_command
+<% endif %><% if exclude_globs %>
+[run.checkpoint]
+exclude_globs = [<% for glob in exclude_globs %>"<@ glob @>"<% if not loop.last %>, <% endif %><% endfor %>]
+<% endif %><% if private_registries %>
+# This repository reads from a private registry (<@ private_registries | join(", ") | oneline @>).
+# Store the credential with `fabro secret set` and pass it to the sandbox:
+# [run.environment.env]
+# NPM_TOKEN = "{{ secrets.NPM_TOKEN }}"
+<% endif %>

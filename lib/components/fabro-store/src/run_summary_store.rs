@@ -2,6 +2,7 @@
 //! read, written by a Petri run's projector from its projection, beside
 //! the platform records and the projection tables over the same pool.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
@@ -255,6 +256,209 @@ impl RunSummaryStore {
         row.map(|row| decode_run_row(&row, now)).transpose()
     }
 
+    /// The stored runs among `run_ids`, in no order.
+    pub async fn get_many(&self, run_ids: &[RunId], now: DateTime<Utc>) -> Result<Vec<Run>> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
+        query.push(" WHERE runs.id IN (");
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(")");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        decode_run_rows(&rows, now)
+    }
+
+    /// The runs whose pull request is one of `numbers` in the GitHub
+    /// repository `owner/repo`, in any letter case, by pull request number.
+    /// When several runs are linked to one pull request it is the first one
+    /// created, which opened it.
+    ///
+    /// One query over an index on the stored link, however many numbers.
+    pub async fn runs_by_pull_request(
+        &self,
+        owner: &str,
+        repo: &str,
+        numbers: &[u64],
+    ) -> Result<HashMap<u64, PullRequestRun>> {
+        let mut runs = HashMap::new();
+        // A release's metrics can ask about thousands at once.
+        for numbers in numbers.chunks(MAX_BOUND_AT_ONCE) {
+            self.runs_by_pull_request_chunk(owner, repo, numbers, &mut runs)
+                .await?;
+        }
+        Ok(runs)
+    }
+
+    async fn runs_by_pull_request_chunk(
+        &self,
+        owner: &str,
+        repo: &str,
+        numbers: &[u64],
+        runs: &mut HashMap<u64, PullRequestRun>,
+    ) -> Result<()> {
+        // The expressions are the ones `runs_by_pull_request` indexes.
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT id, title, workflow_slug, workflow_name, total_usd_micros, created_at_ms, \
+                    json_extract(summary_json, '$.pull_request.number') AS number \
+             FROM runs \
+             WHERE lower(json_extract(summary_json, '$.pull_request.owner')) = ",
+        );
+        query
+            .push_bind(owner.to_ascii_lowercase())
+            .push(" AND lower(json_extract(summary_json, '$.pull_request.repo')) = ")
+            .push_bind(repo.to_ascii_lowercase())
+            .push(" AND json_extract(summary_json, '$.pull_request.number') IN (");
+        let mut separated = query.separated(", ");
+        for number in numbers {
+            separated.push_bind(i64::try_from(*number).unwrap_or(i64::MAX));
+        }
+        separated.push_unseparated(
+            ") AND json_extract(summary_json, '$.pull_request.number') IS NOT NULL \
+             ORDER BY created_at_ms, id",
+        );
+        let rows = query.build().fetch_all(&self.pool).await?;
+        for row in &rows {
+            let number: i64 = row.try_get("number")?;
+            let Ok(number) = u64::try_from(number) else {
+                continue;
+            };
+            if runs.contains_key(&number) {
+                continue;
+            }
+            runs.insert(number, PullRequestRun {
+                id:              parse_stored_run_id(row.try_get("id")?)?,
+                title:           row.try_get("title")?,
+                workflow:        row
+                    .try_get::<Option<String>, _>("workflow_slug")?
+                    .or(row.try_get("workflow_name")?),
+                cost_usd_micros: row
+                    .try_get::<Option<i64>, _>("total_usd_micros")?
+                    .and_then(|cost| u64::try_from(cost).ok()),
+                created_at:      millis_time(row.try_get("created_at_ms")?)?,
+            });
+        }
+        Ok(())
+    }
+
+    /// The release runs on the GitHub repository `repository`, in any letter
+    /// case, that were created with one of `tags` as their `tag` input, by
+    /// tag, oldest first. A release run is one with a `head_sha` input too,
+    /// which a rollback, whose inputs are `from_tag` and `to_tag`, has not.
+    /// Retries are included: each one was created with the same inputs.
+    ///
+    /// One query a few hundred tags over an index on the input.
+    pub async fn release_runs_by_tag_input(
+        &self,
+        repository: &str,
+        tags: &[&str],
+    ) -> Result<HashMap<String, Vec<TaggedRun>>> {
+        let mut runs = HashMap::<String, Vec<TaggedRun>>::new();
+        for tags in tags.chunks(MAX_BOUND_AT_ONCE) {
+            // The expression is the one `platform_records_by_tag_input` indexes.
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT runs.id AS id, runs.created_at_ms AS created_at_ms, \
+                        runs.total_usd_micros AS total_usd_micros, \
+                        json_extract(record_json, '$.spec.settings.run.inputs.tag') AS tag \
+                 FROM platform_records JOIN runs ON runs.id = platform_records.run_id \
+                 WHERE kind = 'run.created' \
+                   AND json_extract(record_json, '$.spec.settings.run.inputs.tag') IN (",
+            );
+            let mut separated = query.separated(", ");
+            for tag in tags {
+                separated.push_bind(*tag);
+            }
+            separated.push_unseparated(
+                ") AND json_extract(record_json, '$.spec.settings.run.inputs.head_sha') \
+                   IS NOT NULL AND lower(runs.repository_name) = ",
+            );
+            query
+                .push_bind(repository.to_ascii_lowercase())
+                .push(" ORDER BY runs.created_at_ms, runs.id");
+            let rows = query.build().fetch_all(&self.pool).await?;
+            for row in &rows {
+                runs.entry(row.try_get("tag")?)
+                    .or_default()
+                    .push(TaggedRun {
+                        id:              parse_stored_run_id(row.try_get("id")?)?,
+                        created_at:      millis_time(row.try_get("created_at_ms")?)?,
+                        cost_usd_micros: row
+                            .try_get::<Option<i64>, _>("total_usd_micros")?
+                            .and_then(|cost| u64::try_from(cost).ok()),
+                    });
+            }
+        }
+        Ok(runs)
+    }
+
+    /// How many questions a person answered in each of `runs`. A run with
+    /// none is left out.
+    pub async fn answer_counts(&self, runs: &[RunId]) -> Result<HashMap<RunId, u32>> {
+        let mut counts = HashMap::new();
+        for runs in runs.chunks(MAX_BOUND_AT_ONCE) {
+            // `platform_records_by_kind` is on (run_id, kind).
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT run_id, COUNT(*) AS answers FROM platform_records \
+                 WHERE kind = 'interview.answered' AND run_id IN (",
+            );
+            let mut separated = query.separated(", ");
+            for run in runs {
+                separated.push_bind(run.to_string());
+            }
+            separated.push_unseparated(") GROUP BY run_id");
+            let rows = query.build().fetch_all(&self.pool).await?;
+            for row in &rows {
+                let answers: i64 = row.try_get("answers")?;
+                counts.insert(
+                    parse_stored_run_id(row.try_get("run_id")?)?,
+                    u32::try_from(answers).unwrap_or(u32::MAX),
+                );
+            }
+        }
+        Ok(counts)
+    }
+
+    /// The runs on the GitHub repository `owner/name`, in any letter case,
+    /// that were created with one of `slugs` as their `slug` input, by slug.
+    ///
+    /// One query over an index on the input, however many slugs.
+    pub async fn runs_by_slug_input(
+        &self,
+        repository: &str,
+        slugs: &[&str],
+    ) -> Result<HashMap<String, Vec<RunId>>> {
+        if slugs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // The expression is the one `platform_records_by_slug_input` indexes.
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT runs.id AS id, \
+                    json_extract(record_json, '$.spec.settings.run.inputs.slug') AS slug \
+             FROM platform_records JOIN runs ON runs.id = platform_records.run_id \
+             WHERE kind = 'run.created' \
+               AND json_extract(record_json, '$.spec.settings.run.inputs.slug') IN (",
+        );
+        let mut separated = query.separated(", ");
+        for slug in slugs {
+            separated.push_bind(*slug);
+        }
+        separated.push_unseparated(") AND lower(runs.repository_name) = ");
+        query
+            .push_bind(repository.to_ascii_lowercase())
+            .push(" ORDER BY runs.created_at_ms, runs.id");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        let mut runs = HashMap::<String, Vec<RunId>>::new();
+        for row in &rows {
+            runs.entry(row.try_get("slug")?)
+                .or_default()
+                .push(parse_stored_run_id(row.try_get("id")?)?);
+        }
+        Ok(runs)
+    }
+
     /// Every current run row, without the bounded HTTP-list visibility or
     /// pagination semantics.
     pub async fn list_all(&self, now: DateTime<Utc>) -> Result<Vec<Run>> {
@@ -392,6 +596,37 @@ FROM runs",
             has_more: consumed < total,
         })
     }
+}
+
+/// The run behind a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestRun {
+    pub id:              RunId,
+    pub title:           String,
+    /// The workflow's slug, or its name when it has no slug.
+    pub workflow:        Option<String>,
+    pub cost_usd_micros: Option<u64>,
+    pub created_at:      DateTime<Utc>,
+}
+
+/// A release run, as metrics need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaggedRun {
+    pub id:              RunId,
+    pub created_at:      DateTime<Utc>,
+    pub cost_usd_micros: Option<u64>,
+}
+
+/// The most values bound in one query; SQLite allows many more, but a
+/// statement this size stays quick to prepare.
+const MAX_BOUND_AT_ONCE: usize = 500;
+
+fn millis_time(millis: i64) -> Result<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(millis).ok_or(Error::InvalidStoredTimestamp {
+        record: "run",
+        field:  "created_at_ms",
+        value:  millis,
+    })
 }
 
 /// Identity fields of a stored run summary, cheap to list for selector
@@ -656,9 +891,9 @@ mod tests {
     use chrono::{DateTime, Utc};
     use fabro_types::{
         AutomationRef, BlockedReason, Conclusion, DiffSummary, DirtyStatus, FailureReason,
-        GitContext, PendingReason, PetriAdmission, PullRequestCreationId, RunDiff, RunGraph, RunId,
-        RunProjection, RunSize, RunSpec, RunStatus, RunStatusKind, RunTiming, StageOutcome,
-        SuccessReason, WorkflowSettings, test_support,
+        GitContext, PendingReason, PetriAdmission, PullRequestCreationId, PullRequestLink, RunDiff,
+        RunGraph, RunId, RunProjection, RunSize, RunSpec, RunStatus, RunStatusKind, RunTiming,
+        StageOutcome, SuccessReason, WorkflowSettings, test_support,
     };
     use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
     use strum::VariantArray as _;
@@ -671,7 +906,7 @@ mod tests {
     };
     use crate::platform_records::{
         PlatformRecord, PullRequestCreatedRecord, PullRequestFailedRecord,
-        PullRequestRequestedRecord,
+        PullRequestRequestedRecord, RunCreatedRecord,
     };
     use crate::test_support as store_test_support;
 
@@ -762,6 +997,151 @@ mod tests {
             projected.status = sample_status(*kind);
             write(&store, &projected).await;
         }
+    }
+
+    #[tokio::test]
+    async fn runs_are_found_by_their_pull_requests_in_one_indexed_query() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        let run = |random: u128, title: &str, link: Option<(&str, &str, u64)>| {
+            let at = created_at + chrono::Duration::seconds(i64::try_from(random).unwrap());
+            let id = run_id(at.timestamp_millis().cast_unsigned(), random);
+            let mut projected = projection(id, title, at);
+            projected.pull_request = link.map(|(owner, repo, number)| PullRequestLink {
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                number,
+            });
+            projected
+        };
+        let opener = run(1, "opened", Some(("Acme", "App", 7)));
+        for projected in [
+            &run(2, "linked later", Some(("acme", "app", 7))),
+            &opener,
+            &run(3, "other", Some(("acme", "app", 9))),
+            &run(4, "elsewhere", Some(("acme", "web", 7))),
+            &run(5, "no pull request", None),
+        ] {
+            write(&store, projected).await;
+        }
+
+        let runs = store
+            .runs_by_pull_request("ACME", "app", &[7, 8, 9])
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[&7].id, opener.spec.run_id);
+        assert_eq!(runs[&7].title, "opened");
+        assert_eq!(runs[&7].workflow.as_deref(), Some("test-workflow"));
+        assert_eq!(runs[&7].cost_usd_micros, None);
+        assert_eq!(runs[&9].title, "other");
+        assert!(
+            store
+                .runs_by_pull_request("acme", "app", &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let details: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT id FROM runs \
+             WHERE lower(json_extract(summary_json, '$.pull_request.owner')) = 'acme' \
+               AND lower(json_extract(summary_json, '$.pull_request.repo')) = 'app' \
+               AND json_extract(summary_json, '$.pull_request.number') IN (7, 9) \
+               AND json_extract(summary_json, '$.pull_request.number') IS NOT NULL",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert!(
+            details
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("USING INDEX runs_by_pull_request")),
+            "{details:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_are_found_by_their_slug_input_in_one_indexed_query() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        for (random, repository, slug) in [
+            (1, "Acme/App", Some("saved-carts")),
+            (2, "acme/app", Some("saved-carts")),
+            (3, "acme/app", Some("tax")),
+            (4, "acme/web", Some("saved-carts")),
+            (5, "acme/app", None),
+        ] {
+            let id = run_id(1, random);
+            let mut projected = projection(id, "run", created_at);
+            projected.spec.git = Some(GitContext {
+                origin_url: format!("https://github.com/{repository}"),
+                branch:     "main".to_string(),
+                sha:        None,
+                dirty:      DirtyStatus::Clean,
+            });
+            if let Some(slug) = slug {
+                projected.spec.settings.run.inputs.insert(
+                    "slug".to_string(),
+                    serde_json::from_value(slug.into()).unwrap(),
+                );
+            }
+            write(&store, &projected).await;
+            store
+                .platform_records()
+                .append(
+                    &id,
+                    &PlatformRecord::RunCreated(RunCreatedRecord {
+                        spec:         projected.spec.clone(),
+                        title:        None,
+                        parent_id:    None,
+                        retried_from: None,
+                        web_url:      None,
+                    }),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+
+        let runs = store
+            .runs_by_slug_input("acme/app", &["saved-carts", "gone"])
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs["saved-carts"], [run_id(1, 1), run_id(1, 2)]);
+
+        let details: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT run_id FROM platform_records \
+             WHERE kind = 'run.created' \
+               AND json_extract(record_json, '$.spec.settings.run.inputs.slug') IN ('a', 'b')",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert!(
+            details.iter().any(|(_, _, _, detail)| {
+                detail.contains("USING INDEX platform_records_by_slug_input")
+            }),
+            "{details:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_many_returns_the_stored_ones() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        for random in 1..=3 {
+            write(&store, &projection(run_id(1, random), "run", created_at)).await;
+        }
+        let found = store
+            .get_many(&[run_id(1, 1), run_id(1, 3), run_id(1, 9)], created_at)
+            .await
+            .unwrap();
+        let mut ids = found.iter().map(|run| run.id).collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, [run_id(1, 1), run_id(1, 3)]);
+        assert!(store.get_many(&[], created_at).await.unwrap().is_empty());
     }
 
     #[tokio::test]

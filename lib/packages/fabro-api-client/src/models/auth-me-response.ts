@@ -24,4 +24,8 @@ export interface AuthMeResponse {
     'user': AuthSessionUser;
     'provider': string;
     'demoMode': boolean;
+    /**
+     * The feature flags the user holds, as the server answers them, so that the app offers only what the user may do. Today every signed-in user holds the release flags that use releases, and only the user of a server signed in to with the dev token holds `releases.integration_branches`.
+     */
+    'flags': Array<string>;
 }

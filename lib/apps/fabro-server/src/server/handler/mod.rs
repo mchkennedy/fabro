@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::{HeaderMap, HeaderValue, header};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use serde::Serialize;
 
 use super::{ApiError, AppState, IntoResponse, Json, Response, StatusCode, demo};
@@ -21,9 +21,13 @@ mod mcp_servers;
 mod models;
 mod pair;
 mod petri;
-mod project_setup;
+mod planned_items;
+pub(in crate::server) mod project_setup;
 pub(in crate::server) mod projects;
 pub(in crate::server) mod pull_requests;
+#[cfg(test)]
+mod release_fixture;
+mod releases;
 pub(crate) mod run_mcp;
 pub(in crate::server) mod runs;
 mod sandbox;
@@ -33,7 +37,7 @@ mod sessions;
 mod slack;
 mod steer;
 pub(in crate::server) mod system;
-mod usage;
+pub(in crate::server) mod usage;
 mod variables;
 mod worker_control;
 mod workflow_versions;
@@ -210,6 +214,73 @@ pub(super) fn demo_routes() -> Router<Arc<AppState>> {
             "/projects/{id}/integrations",
             get(demo::slack::get_project_integrations),
         )
+        .route(
+            "/projects/{id}/release-tracks",
+            get(demo::releases::list_release_tracks).post(demo::releases::create_release_track),
+        )
+        .route(
+            "/projects/{id}/release-tracks/{track}",
+            get(demo::releases::get_release_track)
+                .put(demo::releases::replace_release_track)
+                .delete(demo::releases::delete_release_track),
+        )
+        .route(
+            "/projects/{id}/unreleased",
+            get(demo::releases::get_unreleased_changes),
+        )
+        .route(
+            "/projects/{id}/release-metrics",
+            get(demo::release_metrics::get_release_metrics),
+        )
+        .route(
+            "/projects/{id}/releases",
+            get(demo::releases::list_releases).post(demo::releases::create_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}",
+            get(demo::releases::get_release)
+                .put(demo::releases::replace_release)
+                .delete(demo::releases::delete_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/cut",
+            post(demo::releases::cut_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/promote",
+            post(demo::releases::promote_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/rollback",
+            post(demo::releases::roll_back_release),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/deployments",
+            get(demo::releases::list_release_deployments),
+        )
+        .route(
+            "/projects/{id}/releases/{release}/carry-over/{key}",
+            put(demo::releases::set_carry_over).delete(demo::releases::clear_carry_over),
+        )
+        .route(
+            "/projects/{id}/planned-items",
+            get(demo::planned_items::list_planned_items)
+                .post(demo::planned_items::create_planned_item),
+        )
+        .route(
+            "/projects/{id}/planned-items/{key}",
+            get(demo::planned_items::get_planned_item)
+                .patch(demo::planned_items::update_planned_item)
+                .delete(demo::planned_items::delete_planned_item),
+        )
+        .route(
+            "/projects/{id}/planned-items/{key}/runs",
+            post(demo::planned_items::attach_planned_item_run),
+        )
+        .route(
+            "/projects/{id}/planned-items/{key}/runs/{run_id}",
+            delete(demo::planned_items::detach_planned_item_run),
+        )
         .route("/attention", get(demo::projects::list_attention))
         .route("/health/diagnostics", post(demo::run_diagnostics))
         .route("/settings", get(demo::get_server_settings))
@@ -271,6 +342,8 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(artifacts::routes())
         .merge(automations::routes())
         .merge(projects::routes())
+        .merge(releases::routes())
+        .merge(planned_items::routes())
         .merge(mcp_servers::routes())
         .merge(acp_agents::routes())
         .merge(environments::routes())

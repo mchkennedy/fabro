@@ -21,8 +21,8 @@ use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
 use fabro_types::{Principal, RunStatusKind};
 use serde_json::Value;
 
-use super::AppState;
 use super::handler::projects::{self, ProjectLaunch};
+use super::{AppState, releases};
 
 /// What a webhook delivery or polled item carries, normalized.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +66,14 @@ pub(crate) enum WebhookEvent {
         repository: String,
         branch:     String,
     },
+    /// A tag of `repository` was pushed, moved or deleted.
+    TagPush {
+        repository: String,
+    },
+    /// A deployment of `repository` got a status.
+    DeploymentStatus {
+        repository: String,
+    },
     Other,
 }
 
@@ -89,8 +97,10 @@ pub(crate) fn normalize_webhook(event_type: &str, delivery_id: &str, body: &[u8]
                 repository,
                 branch: branch.to_string(),
             },
+            None if text("/ref").starts_with("refs/tags/") => WebhookEvent::TagPush { repository },
             None => WebhookEvent::Other,
         },
+        "deployment_status" => WebhookEvent::DeploymentStatus { repository },
         "issue_comment" if action == "created" => WebhookEvent::Trigger(TriggerEvent {
             key: format!("delivery:{delivery_id}"),
             kind: TriggerKind::Comment {
@@ -276,12 +286,24 @@ impl Handled {
     }
 }
 
-/// A push to a project's default branch: forget its cached catalog.
+/// A push to a repository: forget what its branches and tags were, and, when
+/// it is to a project's default branch, the project's cached catalog.
 pub(crate) async fn handle_push(state: &AppState, repository: &str, branch: &str) {
+    state.releases.forget(repository);
     if let Ok(Some(project)) = state.project_store().get_by_repository(repository).await {
         if project.default_branch == branch {
             state.project_catalogs.forget(&project.id);
         }
+        releases::publish::look_after_push(state, &project.id).await;
+    }
+}
+
+/// A tag was pushed, moved or deleted: forget the repository's tags, and have
+/// the next round tell of a release that came with it.
+pub(crate) async fn handle_tag_push(state: &AppState, repository: &str) {
+    state.releases.forget(repository);
+    if let Ok(Some(project)) = state.project_store().get_by_repository(repository).await {
+        releases::notify::look_for_news(state, &project.id);
     }
 }
 
@@ -506,6 +528,7 @@ async fn authorized(
         goal: None,
         title: None,
         branch: None,
+        sha: None,
         trigger: "github",
     };
     let (run_id, response) =
@@ -665,8 +688,32 @@ pub(super) mod tests {
                 branch:     "main".to_string(),
             }
         );
+        let tag =
+            serde_json::json!({"ref": "refs/tags/v1.4.0", "repository": {"full_name": "acme/app"}});
+        assert_eq!(
+            normalize_webhook("push", "d-5", tag.to_string().as_bytes()),
+            WebhookEvent::TagPush {
+                repository: "acme/app".to_string(),
+            }
+        );
         let edited =
             serde_json::json!({"action": "edited", "repository": {"full_name": "acme/app"}});
+        assert_eq!(
+            normalize_webhook(
+                "deployment_status",
+                "d-6",
+                serde_json::json!({
+                    "action": "created",
+                    "deployment_status": { "state": "success" },
+                    "repository": { "full_name": "acme/app" }
+                })
+                .to_string()
+                .as_bytes()
+            ),
+            WebhookEvent::DeploymentStatus {
+                repository: "acme/app".to_string(),
+            }
+        );
         assert_eq!(
             normalize_webhook("issue_comment", "d-4", edited.to_string().as_bytes()),
             WebhookEvent::Other

@@ -5,8 +5,10 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import type {
   AttentionItem,
   PaginatedRunList,
+  PaginatedReleaseList,
   Project,
   ProjectWorkflowCatalog,
+  ReleaseTrack,
 } from "@qltysh/fabro-api-client";
 
 import {
@@ -16,12 +18,22 @@ import {
   makeProjectRun,
   runPage,
 } from "../lib/project-fixtures";
+import {
+  deploymentsOf,
+  makeDeployment,
+  makeRelease,
+  makeReleaseRun,
+  makeTrack,
+  releaseList,
+} from "../lib/release-fixtures";
 import { setupReactTestEnv, textContent } from "../lib/test-utils";
 
 let project: Project | null = makeProject();
 let runs: PaginatedRunList = runPage([]);
 let catalog: ProjectWorkflowCatalog | null = makeCatalog();
 let attention: AttentionItem[] = [];
+let releases: PaginatedReleaseList = releaseList([]);
+let tracks: ReleaseTrack[] = [];
 let attentionMine: boolean[] = [];
 let renderer: TestRenderer.ReactTestRenderer;
 let teardown: () => void;
@@ -39,6 +51,9 @@ mock.module("../lib/queries", () => ({
     attentionMine.push(opts.mine ?? false);
     return { data: { data: attention }, isLoading: false, error: undefined };
   },
+  useReleaseDeployments: () => ({ data: undefined, isLoading: false, error: undefined }),
+  useReleases: () => ({ data: releases, isLoading: false, error: undefined }),
+  useReleaseTracks: () => ({ data: { data: tracks }, isLoading: false, error: undefined }),
   useProjectWorkflows: () => ({
     data: catalog,
     isLoading: false,
@@ -79,6 +94,8 @@ describe("Project overview", () => {
     project = makeProject();
     catalog = makeCatalog();
     attention = [];
+    releases = releaseList([]);
+    tracks = [];
     attentionMine = [];
   });
 
@@ -111,6 +128,58 @@ describe("Project overview", () => {
     render();
     expect(idBadges()).toHaveLength(0);
     expect(renderer.root.findAllByType("h2").some((node) => textContent(node) === "regcom")).toBe(true);
+  });
+
+  test("leads to the project's releases", () => {
+    const text = render();
+    expect(text).toContain("Nothing is planned or released yet.");
+    expect(
+      renderer.root.findAll((node) => node.type === "a" && node.props.href === "/projects/web-app/releases").length,
+    ).toBe(2);
+  });
+
+  test("shows the release waiting for approval, and labels its run as one", () => {
+    releases = releaseList([
+      makeRelease({ version: "1.7.0" }),
+      makeRelease({ status: "waiting_for_approval", run: makeReleaseRun() }),
+    ]);
+    attention = [
+      makeAttentionItem({
+        kind: "question",
+        run_id: "run-rel",
+        release_id: "rel-1.5.0",
+        title: "Release v1.5.0",
+      }),
+    ];
+    const text = render();
+    expect(text).toContain("Next release");
+    expect(text).toContain("Read the draft notes and answer");
+    expect(text).not.toContain("v1.7.0");
+    expect(
+      renderer.root.findAll((node) => node.type === "a" && node.props.href === "/projects/web-app/releases/rel-1.5.0")
+        .length,
+    ).toBe(2);
+    expect(renderer.root.findAll((node) => node.type === "a" && node.props.href === "/runs/run-rel").length).toBe(0);
+  });
+
+  test("shows what runs on each deploy target, or why it can't", () => {
+    tracks = [
+      makeTrack({ deploy_target: "production" }),
+      makeTrack({ id: "beta", deploy_target: "staging", is_default: false }),
+    ];
+    releases = releaseList([
+      makeRelease({ version: "1.7.0" }),
+      makeRelease({ version: "1.4.0", status: "deployed", deployments: deploymentsOf(makeDeployment()) }),
+    ]);
+    let text = render();
+    expect(text).toContain("On productionv1.4.0 since Dec 3, 2026, 11:05 UTC");
+    expect(text).toContain("On stagingNo release is known to run here.");
+    act(() => renderer.unmount());
+    const unavailable = { code: "missing_permission", detail: "no" } as const;
+    releases = releaseList([makeRelease({ deployments: { ...deploymentsOf(), unavailable } })]);
+    text = render();
+    expect(text).toContain("The GitHub panel in the project's settings lists what is missing.");
+    expect(text).not.toContain("On production");
   });
 
   test("says when nothing is running", () => {

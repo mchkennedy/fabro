@@ -52,6 +52,14 @@ impl SlackSupervisor {
         }
     }
 
+    /// Have Slack without its connection: only posting works.
+    #[cfg(test)]
+    pub(crate) fn set_test_service(&self, client: SlackClient) {
+        *self.initial.lock().expect("slack initial lock") = Some(Arc::new(
+            SlackService::with_client(client, "xapp-test".to_string(), None),
+        ));
+    }
+
     pub(crate) fn is_started(&self) -> bool {
         self.started.load(Ordering::SeqCst)
     }

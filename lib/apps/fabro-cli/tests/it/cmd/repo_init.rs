@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_methods,
-    reason = "integration tests stage fixtures with sync std::fs; test infrastructure, not Tokio-hot path"
+    reason = "integration tests stage fixtures with sync std::fs and run python3 with sync std::process; test infrastructure, not Tokio-hot path"
 )]
 
 use fabro_test::{fabro_snapshot, test_context};
@@ -24,13 +24,14 @@ fn help() {
 
     Options:
           --json                  Output as JSON [env: FABRO_JSON=]
-          --pack <PACK>           Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests and review. Asked interactively when omitted in a terminal; otherwise `minimal`
+          --pack <PACK>           Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests, review and release. Asked interactively when omitted in a terminal; otherwise `minimal`
           --debug                 Enable DEBUG-level logging (default is INFO) [env: FABRO_DEBUG=]
           --stack <STACK>         Use this stack's usual commands instead of detecting them: rust, node, python, go or generic
           --gates <GATES>         Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate
           --no-upgrade-check      Disable automatic upgrade check [env: FABRO_NO_UPGRADE_CHECK=true]
           --pull-requests <MODE>  How each workflow leaves the pull request it opens: auto-merge (the default), ready or draft
           --quiet                 Suppress non-essential output [env: FABRO_QUIET=]
+          --changelog <PATH>      Also keep the changelog in the repository: the file the sdlc pack's release workflow writes each entry to, such as `CHANGELOG.md`, or `docs/changelog/{date}.md` for a file per release. `{date}` and `{version}` are filled in. Asked interactively when omitted in a terminal; otherwise entries go to the GitHub Releases alone
           --verbose               Enable verbose output [env: FABRO_VERBOSE=]
       -y, --yes                   Accept detected settings without asking
           --dry-run               Show what would be written without writing it
@@ -190,8 +191,14 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
       ✔ .fabro/workflows/explore/workflow.toml
       ✔ .fabro/workflows/implement/workflow.fabro
       ✔ .fabro/workflows/implement/workflow.toml
+      ✔ .fabro/workflows/release/changelog-template.md
+      ✔ .fabro/workflows/release/prompts/changelog.md
+      ✔ .fabro/workflows/release/workflow.fabro
+      ✔ .fabro/workflows/release/workflow.toml
       ✔ .fabro/workflows/review/workflow.fabro
       ✔ .fabro/workflows/review/workflow.toml
+      ✔ .fabro/workflows/rollback/workflow.fabro
+      ✔ .fabro/workflows/rollback/workflow.toml
       ✔ .fabro/workflows/spec/workflow.fabro
       ✔ .fabro/workflows/spec/workflow.toml
       ✔ .fabro/workflows/test/workflow.fabro
@@ -228,13 +235,16 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
         read(&context, "demo/.fabro/workflows/deliver/workflow.toml").contains("enabled = false")
     );
 
-    // The composed workflow validates from the new project.
-    let mut validate = context.command();
-    validate.current_dir(context.temp_dir.join("demo"));
-    validate.args(["validate", "deliver", "--json"]);
-    let output = validate.output().unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["valid"], true, "{report:#}");
+    // The composed workflow, the release and the rollback validate from the new
+    // project.
+    for workflow in ["deliver", "release", "rollback"] {
+        let mut validate = context.command();
+        validate.current_dir(context.temp_dir.join("demo"));
+        validate.args(["validate", workflow, "--json"]);
+        let output = validate.output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["valid"], true, "{report:#}");
+    }
 }
 
 #[test]
@@ -376,6 +386,130 @@ fn init_dry_run_writes_nothing() {
             ))
     );
     assert!(!context.temp_dir.join("demo").exists());
+}
+
+#[test]
+fn init_keeps_the_changelog_in_the_repository_when_asked() {
+    for (args, expected) in [
+        (
+            &["--changelog", "docs/news/{version}.mdx"][..],
+            r#"changelog_path = "docs/news/{version}.mdx""#,
+        ),
+        (&["--pack", "sdlc"][..], r#"changelog_path = """#),
+    ] {
+        let context = test_context!();
+        context.git_init();
+        context
+            .command()
+            .args(["repo", "init", "--stack", "rust"])
+            .args(args)
+            .assert()
+            .success();
+        let config = read(&context, ".fabro/workflows/release/workflow.toml");
+        assert!(config.contains(expected), "{config}");
+        context
+            .command()
+            .args(["validate", "release"])
+            .assert()
+            .success();
+    }
+
+    let context = test_context!();
+    context.git_init();
+    let mut cmd = context.command();
+    cmd.args(["repo", "init", "--changelog", "../news.md"]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+    ----- stderr -----
+    error: invalid value '../news.md' for '--changelog <PATH>': invalid changelog path `../news.md`: give the path of a file in the repository, such as CHANGELOG.md
+
+    For more information, try '--help'.
+    ");
+}
+
+/// Runs a command in a terminal and answers its prompts: `text=keys` pairs,
+/// then `--` and the command. A prompt reads a key at a time, with the terminal
+/// in raw mode only while it reads, and draws after each. A key sent at another
+/// moment may be lost, so each waits for the drawing and for raw mode.
+const ANSWER: &str = r"
+import os, pty, re, select, sys, termios
+split = sys.argv.index('--')
+steps = [step.split('=', 1) for step in sys.argv[1:split]]
+command = sys.argv[split + 1:]
+child, terminal = pty.fork()
+if child == 0:
+    os.execv(command[0], command)
+seen = ''
+keys = []
+drawn = False
+while True:
+    if select.select([terminal], [], [], 0.005)[0]:
+        try:
+            data = os.read(terminal, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        drawn = True
+        seen += data.decode('utf-8', 'replace')
+        if not keys and steps and steps[0][0] in seen:
+            seen = seen.split(steps[0][0], 1)[1]
+            keys = re.findall('\x1b\\[.|.', steps.pop(0)[1])
+    elif keys and drawn and not termios.tcgetattr(terminal)[3] & termios.ICANON:
+        os.write(terminal, keys.pop(0).encode())
+        drawn = False
+print(seen)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) or len(steps) + len(keys))
+";
+
+#[test]
+fn init_asks_where_the_changelog_is_kept() {
+    let down = "\u{1b}[B";
+    for (keys, path, expected) in [
+        ("\r".to_string(), None, ""),
+        (
+            format!("{down}\r"),
+            Some("\u{7f}\u{7f}\u{7f}.txt\r"),
+            "CHANGELOG.txt",
+        ),
+        (
+            format!("{down}{down}\r"),
+            Some("\r"),
+            "docs/changelog/{version}.md",
+        ),
+    ] {
+        let context = test_context!();
+        context.git_init();
+        let mut steps = vec![
+            "Use these commands=\r".to_string(),
+            format!("Keep the changelog in the repository={keys}"),
+        ];
+        steps.extend(path.map(|keys| format!("Path of the changelog={keys}")));
+        let output = std::process::Command::new("python3")
+            .args(["-c", ANSWER])
+            .args(steps)
+            .args(["--", env!("CARGO_BIN_EXE_fabro")])
+            .args(["repo", "init", "--pack", "sdlc", "--stack", "rust"])
+            .args(["--gates", "none", "--no-upgrade-check"])
+            .current_dir(&context.temp_dir)
+            .env("HOME", &context.home_dir)
+            .env("TERM", "xterm")
+            .output()
+            .expect("python3 runs");
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let config = read(&context, ".fabro/workflows/release/workflow.toml");
+        assert!(
+            config.contains(&format!("changelog_path = \"{expected}\"\n")),
+            "{config}"
+        );
+    }
 }
 
 #[test]

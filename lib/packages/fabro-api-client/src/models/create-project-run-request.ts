@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { PlannedItemRef } from './planned-item-ref';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ProjectRunTrigger } from './project-run-trigger';
 
 /**
@@ -39,4 +42,8 @@ export interface CreateProjectRunRequest {
      */
     'branch'?: string | null;
     'trigger'?: ProjectRunTrigger;
+    /**
+     * The planned item the run is for. The run is linked to it. When the workflow has them as inputs and `inputs` does not set them, `slug` is set to the item\'s slug and `request` to its title and link.
+     */
+    'planned_item'?: PlannedItemRef;
 }

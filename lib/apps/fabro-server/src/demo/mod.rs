@@ -24,14 +24,17 @@ use fabro_api::types::{
 };
 use serde_json::json;
 
+pub(crate) mod planned_items;
 pub(crate) mod project_setup;
 pub(crate) mod projects;
+pub(crate) mod release_metrics;
+pub(crate) mod releases;
 pub(crate) mod slack;
 
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::run_selector::{ResolveRunError, resolve_run_by_selector};
-use crate::server::{AppState, PaginationParams};
+use crate::server::{self, AppState, PaginationParams};
 
 fn paginated_response<T: serde::Serialize>(
     items: Vec<T>,
@@ -407,6 +410,8 @@ pub(crate) async fn get_run_status(
 ) -> Response {
     match runs::summaries()
         .into_iter()
+        .chain(releases::run_summaries())
+        .chain(planned_items::run_summaries())
         .find(|run| run.id.to_string() == id)
     {
         Some(run) => (StatusCode::OK, Json(run)).into_response(),
@@ -434,10 +439,20 @@ pub(crate) struct ResolveRunParams {
 pub(crate) async fn get_questions_stub(
     _auth: RequiredUser,
     State(_state): State<Arc<AppState>>,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
     Query(pagination): Query<PaginationParams>,
 ) -> Response {
-    paginated_response(runs::questions(), &pagination)
+    // A release's run asks its own question.
+    let questions = releases::run_summaries()
+        .into_iter()
+        .find(|run| run.id.to_string() == id)
+        .map_or_else(runs::questions, |run| {
+            run.current_question
+                .iter()
+                .map(server::api_question_from_interview_record)
+                .collect()
+        });
+    paginated_response(questions, &pagination)
 }
 
 pub(crate) async fn answer_stub(

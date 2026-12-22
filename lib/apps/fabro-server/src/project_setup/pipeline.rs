@@ -12,8 +12,8 @@ use fabro_api::types::{
 };
 use fabro_github::repositories::RepositoryHead;
 use fabro_scaffold::{
-    CommandOverride, ExistingFile, Gates, Pack, Profile, RenderedFile, RepoFacts, ScaffoldRequest,
-    Stack, render,
+    ChangelogPath, CommandOverride, ExistingFile, Gates, Pack, Profile, RenderedFile, RepoFacts,
+    ScaffoldError, ScaffoldRequest, Stack, render,
 };
 use fabro_types::GitHubRepositorySlug;
 use fabro_util::error;
@@ -36,6 +36,9 @@ pub(crate) struct SetupRequest {
     pub(crate) stack:             Option<Stack>,
     pub(crate) gates:             Gates,
     pub(crate) pull_requests:     fabro_scaffold::PullRequests,
+    /// Where the release workflow also keeps the changelog; empty means
+    /// nowhere.
+    pub(crate) changelog_path:    String,
     pub(crate) command_overrides: Vec<CommandOverride>,
     pub(crate) overwrite:         bool,
 }
@@ -50,6 +53,7 @@ impl From<ProjectSetupPreviewRequest> for SetupRequest {
             stack:             request.stack,
             gates:             request.gates,
             pull_requests:     request.pull_requests.unwrap_or_default(),
+            changelog_path:    request.changelog_path.unwrap_or_default(),
             command_overrides: request.command_overrides,
             overwrite:         request.overwrite,
         }
@@ -67,6 +71,7 @@ impl SetupRequest {
                 stack:             request.stack,
                 gates:             request.gates,
                 pull_requests:     request.pull_requests.unwrap_or_default(),
+                changelog_path:    request.changelog_path.unwrap_or_default(),
                 command_overrides: request.command_overrides,
                 overwrite:         request.overwrite,
             },
@@ -97,6 +102,20 @@ fn head_moved() -> SetupError {
     )
 }
 
+/// Where the changelog is kept in the repository, when it is.
+pub(crate) fn parse_changelog(path: &str) -> Result<Option<ChangelogPath>, SetupError> {
+    if path.trim().is_empty() {
+        return Ok(None);
+    }
+    path.parse().map(Some).map_err(|err: ScaffoldError| {
+        SetupError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_changelog_path",
+            err.to_string(),
+        )
+    })
+}
+
 fn no_longer_empty() -> SetupError {
     SetupError::new(
         StatusCode::CONFLICT,
@@ -119,6 +138,7 @@ async fn prepare(
             "The minimal pack has no project commands to override.",
         ));
     }
+    let changelog = parse_changelog(&request.changelog_path)?;
     let detail = inspect(setup, host, &slug, branch.as_deref()).await?;
     let base_branch = branch.unwrap_or_else(|| detail.default_branch.clone());
     let (mode, head_sha, mut profile, existing) = match (&detail.head, request.head_sha.as_deref())
@@ -179,6 +199,7 @@ async fn prepare(
         project_name: slug.repo().to_string(),
         gates:        request.gates,
         pull_requests: request.pull_requests,
+        changelog,
         profile:      render_profile,
     })
     .map_err(|err| {

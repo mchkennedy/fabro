@@ -3,7 +3,7 @@ title: "Project Init"
 description: "Start a new project, or adopt an existing one, with a full set of delivery workflows"
 ---
 
-`fabro init` writes a set of workflows that take a request from spec to pull request: write the spec, review the architecture, implement, test, review. It works in an empty directory and in an existing repository, where it reads your build files and fits the workflows to them.
+`fabro init` writes a set of workflows that take a request from spec to pull request: write the spec, review the architecture, implement, test, review. It also writes one that publishes a release. It works in an empty directory and in an existing repository, where it reads your build files and fits the workflows to them.
 
 `fabro init` and `fabro repo init` are the same command.
 
@@ -81,12 +81,16 @@ Init adds files and keeps the ones that exist, so it is safe to run in a project
 
 | Workflow | Run it with | What it does |
 |---|---|---|
-| `deliver` | `fabro run deliver -I slug=<slug> -I request="..."` | Every stage below in one run, ending in one pull request |
+| `deliver` | `fabro run deliver -I slug=<slug> -I request="..."` | The five workflows below in one run, ending in one pull request |
 | `spec` | `fabro run spec -I slug=<slug> -I request="..."` | Writes `docs/specs/<slug>.md`, then critiques and tightens it |
 | `architecture` | `fabro run architecture -I slug=<slug>` | Audits the spec's technical requirements, writes the plan `docs/plans/<slug>.md`, and has four reviewers check it |
 | `implement` | `fabro run implement -I slug=<slug>` | Implements the plan test-first and runs the checks |
 | `test` | `fabro run test -I slug=<slug>` | Maps each acceptance criterion to a test, writes the missing ones, and runs the checks |
 | `review` | `fabro run review` | Three reviewers read the diff, must-fix findings are fixed, and the checks run again |
+| `brief` | `fabro run brief -I request="..."` | Investigates a request and reports back, then asks what to do next |
+| `explore` | `fabro run explore -I request="..."` | Compares options with cheap spikes and writes up the comparison |
+| `release` | `fabro run release -I version=<version>` | Runs the checks on a commit, writes its changelog entry, and publishes it as a GitHub Release once you approve |
+| `rollback` | `fabro run rollback -I from_tag=<tag> -I to_tag=<earlier tag>` | Says what going back to an earlier release undoes, asks, then runs your rollback command or opens a revert pull request |
 
 `<slug>` names the piece of work, in lowercase letters, digits and dashes. Stages hand work to each other through the spec and plan files, so any stage can be run alone.
 
@@ -105,7 +109,7 @@ The default Docker image has no language toolchains, so the setup script install
 
 ## Human review
 
-The pack has three approval gates. Set each one at init:
+The delivery workflows have three approval gates. Set each one at init:
 
 ```bash
 fabro repo init --pack sdlc --gates spec=required,architecture=optional,pre-pr=off
@@ -125,6 +129,8 @@ fabro repo init --pack sdlc --gates spec=required,architecture=optional,pre-pr=o
 
 `--gates all` and `--gates none` set every gate at once. At a gate you can approve, reject, or type what to change; typed feedback is applied and the gate asks again.
 
+The `release` and `rollback` workflows have an approval gate of their own. They always ask, whatever these settings are.
+
 ### The requirements audit
 
 `architecture` starts by auditing the spec: are its technical requirements clear enough to design from without guessing? It checks interfaces, data, edge behavior, quality targets, compatibility, dependencies, verification and scope.
@@ -138,6 +144,85 @@ When it finds gaps, it writes each one with a suggested requirement to `docs/spe
 
 `--auto-approve` answers every gate with its first option, which here accepts the suggestions.
 
+## Releases
+
+```bash
+fabro run release -I version=1.4.0
+```
+
+You can also plan and cut releases from the project's page in the web UI. See [Releases](/core-concepts/releases).
+
+The `release` workflow releases the commit the run starts from:
+
+1. It lists every change since the previous release and marks the ones that touch migrations, authentication, dependencies or CI.
+2. It runs the project's checks.
+3. An agent writes the changelog entry and a risk brief.
+4. A person approves, holds, or types what to change in the entry.
+5. It creates an annotated tag at that commit and a GitHub Release with the entry as its text.
+
+Unless you keep the changelog or the version in the repository, it commits nothing. It never moves a published tag. If the checks pass only after a file changes, the run stops and nothing is published.
+
+| Input | When it is empty |
+|---|---|
+| `version` | Required. Three numbers and an optional suffix, such as `1.4.0` or `1.4.0-beta.2` |
+| `tag` | `v` and the version |
+| `base_tag` | The latest earlier release of the same kind in the commit's history |
+| `head_sha` | The commit the run starts from. Give the full SHA to release another one |
+| `track` | The version's suffix, such as `beta`, or `production` |
+| `prerelease` | `true` when the version has a suffix |
+| `branch` | The repository's default branch. Only a release pull request uses it |
+| `planned_items` | Nothing was planned. Otherwise a JSON array of `{title, slug, url, pull_requests}`, which the inventory compares with what is in the release. Fabro fills it in when you cut a release from the project's page |
+
+To change how entries read, edit `prompts/changelog.md` and `changelog-template.md` in `.fabro/workflows/release/`.
+
+### Keep the changelog in the repository
+
+Init asks whether the changelog is also kept in the repository, and where. Without a terminal, use `--changelog`:
+
+```bash
+fabro repo init --pack sdlc --changelog CHANGELOG.md
+fabro repo init --pack sdlc --changelog 'docs/changelog/{version}.md'
+```
+
+The first adds each entry to the top of one file. The second writes a file for each release, because the path has a placeholder: `{version}` or `{date}`. The answer is kept under `[run.inputs]` in `.fabro/workflows/release/workflow.toml`, where you can change it later:
+
+| Setting | What it does |
+|---|---|
+| `changelog_path` | The file the entry is also written to. Empty keeps it in the GitHub Release alone |
+| `changelog_mode` | `prepend` or `file_per_release` |
+| `bump_command` | A shell command that writes the version into your files, such as `npm version --no-git-tag-version "$VERSION"`. It gets `$VERSION` and `$TAG`, and must not commit. Empty by default |
+
+When you set these by hand, also set `pull_requests = "write"` under `[run.integrations.github.permissions]` in the same file.
+
+With either one set, approving a release opens a pull request instead of publishing. It has one commit on top of the commit that passed the checks, with the changelog and the version and nothing else. The tag and the GitHub Release follow its merge:
+
+- **Cut from the project's page:** the Fabro server publishes it after the merge.
+- **Started with `fabro run release`:** run the same command again after the merge. It publishes without asking.
+
+<Warning>
+Merge a release pull request with a merge commit. A squash or a rebase makes a new commit, and Fabro tags that one only when it has exactly the files that were approved, which is when nothing else has merged since. Otherwise nothing is published, and you cut the release again.
+</Warning>
+
+The gate can wait for days, but stopping or upgrading the Fabro server meanwhile fails the run. If that happens, or publishing fails halfway, run the workflow again with the same version, and with `head_sha` set to the same commit. It adds only what is missing.
+
+The run needs a Docker or Daytona environment with `git` and `python3`, which the default image has, and a [GitHub connection](/integrations/github) that may write contents. A release pull request also needs write access to pull requests. `workflow.toml` asks for these permissions.
+
+<Warning>
+`--auto-approve` picks the first option, which publishes the release without asking.
+</Warning>
+
+### Say how your project rolls back
+
+The `rollback` workflow goes back from one release to an earlier one. It lists what that undoes, warns about files that look like migrations, and asks. What happens then is one setting, `rollback_command`, under `[run.inputs]` in `.fabro/workflows/rollback/workflow.toml`:
+
+```toml
+rollback_command = './scripts/deploy.sh "$TAG"'
+```
+
+The command should deploy an earlier release again. It gets the release to go back to in `$TAG`, `$VERSION` and `$COMMIT`, the undone one in `$FROM_TAG`, and `$TRACK` and `$DEPLOY_TARGET`. It does not get Fabro's GitHub token, so pass the credentials it needs under `[run.environment.env]`.
+
+The setting is empty at first. The workflow then opens a pull request that takes the release's changes out of the default branch and keeps what was merged later. Nothing is deployed until you merge it and release again. When a revert conflicts with later work, the run stops before it asks anyone.
+
 ## Options
 
 | Flag | Meaning |
@@ -145,7 +230,8 @@ When it finds gaps, it writes each one with a suggested requirement to `docs/spe
 | `--pack minimal\|sdlc` | `minimal` writes one `hello` workflow. In a terminal, init asks when this is omitted; otherwise it uses `minimal`. |
 | `--stack <stack>` | Use a stack's usual commands instead of detecting them |
 | `--gates <gates>` | Human review gates, as above |
-| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
+| `--pull-requests <mode>` | How a workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
+| `--changelog <path>` | Also keep the changelog in the repository, as [above](#keep-the-changelog-in-the-repository). Implies `--pack sdlc` |
 | `-y`, `--yes` | Accept detected settings without asking |
 | `--dry-run` | Show what would be written |
 | `--force` | Overwrite existing files |

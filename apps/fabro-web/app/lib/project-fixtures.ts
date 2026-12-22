@@ -100,6 +100,8 @@ export function makeCatalog(overrides: Partial<ProjectWorkflowCatalog> = {}): Pr
 export function makeAttentionItem(overrides: Partial<AttentionItem> = {}): AttentionItem {
   return {
     run_id: "run-1",
+    release_id: null,
+    rollback: false,
     project_id: "web-app",
     kind: "question",
     title: "Investigate login",

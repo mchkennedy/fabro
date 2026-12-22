@@ -18,6 +18,9 @@
 import type { GithubProjectSettings } from './github-project-settings';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ReleaseProjectSettings } from './release-project-settings';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { SlackProjectSettings } from './slack-project-settings';
 
 /**
@@ -31,4 +34,5 @@ export interface ProjectSettings {
     'trigger_workflows'?: Array<string>;
     'github'?: GithubProjectSettings;
     'slack'?: SlackProjectSettings;
+    'release'?: ReleaseProjectSettings;
 }

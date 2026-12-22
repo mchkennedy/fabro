@@ -184,7 +184,18 @@ When a repository is a [project](/core-concepts/projects), people can start its 
 
 Only workflows the project allows (its settings' **Workflows** panel) can be started this way, and only by people with write, maintain or admin access to the repository. Comments from other people and from bots get no reply, so nobody can make the bot post. Fabro replies once in the same thread: with a link to the run, or with the reason nothing started, for example a workflow that is not allowed or the project's limit on active runs started from GitHub (3 by default). Each event acts once, even if GitHub delivers it twice.
 
-The App needs these repository permissions: **Contents** (read and write), **Issues** (read and write), **Pull requests** (read and write) and **Metadata** (read), and, for webhook delivery, the **Issue comment**, **Issues** and **Push** events. The project's GitHub settings panel names anything missing and links to the App's settings; after changing permissions, an organization owner must accept them on the installation. It also shows how events reach the server and the last event received, with what came of it.
+The App needs these repository permissions: **Contents** (read and write), **Issues** (read and write), **Pull requests** (read and write), **Deployments** (read) and **Metadata** (read), and, for webhook delivery, the **Issue comment**, **Issues**, **Push** and **Deployment status** events. The project's GitHub settings panel names anything missing and links to the App's settings; after changing permissions, an organization owner must accept them on the installation. It also shows how events reach the server and the last event received, with what came of it.
+
+### Update an existing App for deployments
+
+Fabro reads GitHub deployments to show [where a release is running](/core-concepts/releases#where-a-release-is-deployed). An App created before Fabro asked for this lacks the permission. Until you add it, everything else keeps working, releases stay **Published** instead of **Deployed**, and the project's GitHub settings panel lists what is missing.
+
+1. Open the App's settings on GitHub: **Settings → Developer settings → GitHub Apps**, on the account or organization that owns the App.
+2. Under **Permissions & events**, set **Deployments** to **Read-only** and save.
+3. On the same page, turn on the **Deployment status** event. GitHub offers it once the permission is set. A server that GitHub can't reach doesn't need the event: it looks for new deployments about every five minutes.
+4. An owner of each organization that installed the App accepts the new permission on the installation. GitHub emails them a link.
+
+Fabro notices the change within a minute or two. No restart is needed. In `token` mode, a classic token with the `repo` scope can read deployments already; a fine-grained token needs **Deployments** (read).
 
 ## `token` mode
 

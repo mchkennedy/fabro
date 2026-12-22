@@ -63,7 +63,7 @@ const MAX_STAGE_NAME_CHARS: usize = 32;
 /// node id, humanized (`spec.gate` is `Gate`), when the label is no name:
 /// a human gate's is its question, one over [`MAX_STAGE_NAME_CHARS`] is a
 /// prompt, and an unlabelled imported stage's is its whole dotted id.
-fn stage_display_name(graph: &RunGraph, node_id: &str) -> String {
+pub(in crate::server) fn stage_display_name(graph: &RunGraph, node_id: &str) -> String {
     let Some(node) = graph.node(node_id) else {
         return node_id.to_owned();
     };

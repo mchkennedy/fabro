@@ -2,9 +2,17 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createElement } from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { MemoryRouter, Route, Routes } from "react-router";
-import type { CreateProjectRunRequest, ProjectWorkflow } from "@qltysh/fabro-api-client";
+import type {
+  CreateProjectRunRequest,
+  PlannedItem,
+  ProjectWorkflow,
+  Release,
+  ReleaseTrack,
+} from "@qltysh/fabro-api-client";
 
 import { makeCatalog, makeProject } from "../../lib/project-fixtures";
+import { ALL_CAPABILITIES, makeItem, makeRelease, makeTrack } from "../../lib/release-fixtures";
+import { suggestSlug } from "../../lib/slug";
 import { setupReactTestEnv, textContent } from "../../lib/test-utils";
 
 let renderer: TestRenderer.ReactTestRenderer;
@@ -21,10 +29,24 @@ const createRunMock = mock((_id: string, _request: CreateProjectRunRequest) => c
 const toastMock = mock((_toast: { message: string }) => "toast-1");
 const onClose = mock(() => {});
 
+let planned: PlannedItem[] = [];
+let releases: Release[] = [];
+let tracks: ReleaseTrack[] = [];
+
+const actualApiClient = await import("../../lib/api-client");
 mock.module("../../lib/api-client", () => ({
+  ...actualApiClient,
   ApiError: TestApiError,
   apiData: async <T,>(call: () => Promise<{ data: T }>): Promise<T> => (await call()).data,
   projectsApi: { createProjectRun: createRunMock },
+}));
+mock.module("../../lib/queries", () => ({
+  useProjectWorkflows: (id?: string) => ({ data: id ? { ...makeCatalog(), workflows: [brief, deliver] } : undefined }),
+  usePlannedItems: () => ({
+    data: { provider: "fabro", capabilities: ALL_CAPABILITIES, data: planned, delivery_error: null },
+  }),
+  useReleases: () => ({ data: { data: releases } }),
+  useReleaseTracks: () => ({ data: { data: tracks } }),
 }));
 mock.module("../toast", () => ({ useToast: () => ({ push: toastMock }) }));
 // Headless UI needs a DOM; render the panel's contents in place.
@@ -42,7 +64,7 @@ mock.module("@headlessui/react", () => ({
     }),
 }));
 
-const { LaunchDialog, humanizeInputName, suggestSlug } = await import("./launch-dialog");
+const { LaunchDialog, humanizeInputName } = await import("./launch-dialog");
 mock.restore();
 
 const brief = makeCatalog().workflows[0];
@@ -59,14 +81,21 @@ const deliver: ProjectWorkflow = {
   ],
 };
 
-function render(workflow: ProjectWorkflow = brief) {
+function render(workflow: ProjectWorkflow | undefined = brief, item?: PlannedItem) {
   act(() => {
     renderer = TestRenderer.create(
       <MemoryRouter initialEntries={["/projects/web-app"]}>
         <Routes>
           <Route
             path="/projects/:id"
-            element={<LaunchDialog project={makeProject()} workflow={workflow} onClose={onClose} />}
+            element={
+              <LaunchDialog
+                project={makeProject()}
+                workflow={item ? undefined : workflow}
+                item={item}
+                onClose={onClose}
+              />
+            }
           />
           <Route path="/runs/:id" element={<output aria-label="Run page">run page</output>} />
         </Routes>
@@ -76,7 +105,7 @@ function render(workflow: ProjectWorkflow = brief) {
 }
 
 function input(id: string) {
-  return renderer.root.find((node) => node.type === "input" || node.type === "textarea" ? node.props.id === id : false);
+  return renderer.root.find((node) => node.type === "input" || node.type === "textarea" || node.type === "select" ? node.props.id === id : false);
 }
 
 function radio(groupId: string, label: string) {
@@ -110,6 +139,8 @@ describe("LaunchDialog", () => {
     toastMock.mockClear();
     onClose.mockClear();
     createResult = Promise.resolve({ data: { id: "run-9" } });
+    planned = [];
+    releases = [];
   });
 
   afterEach(() => {
@@ -235,6 +266,88 @@ describe("LaunchDialog", () => {
       pull_request: { enabled: false, draft: true, auto_merge: false, merge_strategy: "squash" },
     });
     expect(note()).toBeUndefined();
+  });
+});
+
+describe("LaunchDialog with planned items", () => {
+  const retries = makeItem({ key: "retries", title: "Webhook retries", slug: "webhook-retries", release_id: "rel-1.5.0" });
+  const search = makeItem({ key: "search", title: "Search" });
+
+  beforeEach(() => {
+    teardown = setupReactTestEnv();
+    createRunMock.mockClear();
+    createResult = Promise.resolve({ data: { id: "run-9" } });
+    releases = [makeRelease({ name: "Reliable webhooks" })];
+    tracks = [makeTrack()];
+    planned = [search, retries, makeItem({ key: "out", title: "Already out", state: "released" })];
+  });
+
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    teardown();
+  });
+
+  test("offers none when nothing is planned", () => {
+    planned = [];
+    render();
+    expect(textContent(renderer.root)).not.toContain("Planned item");
+  });
+
+  test("groups the items by release and sends the chosen one", async () => {
+    render(deliver);
+    const groups = renderer.root.findAllByType("optgroup");
+    expect(groups.map((group) => [group.props.label, textContent(group)])).toEqual([
+      ["v1.5.0 Reliable webhooks", "Webhook retries"],
+      ["Unscheduled", "Search"],
+    ]);
+    expect(input("launch-item").props.value).toBe("");
+
+    act(() => input("launch-item").props.onChange({ target: { value: "retries" } }));
+    act(() => input("launch-input-slug").props.onChange({ target: { value: "retries-again" } }));
+    await submit();
+
+    const [, request] = createRunMock.mock.calls[0];
+    expect(request.planned_item).toEqual({ provider: "fabro", key: "retries" });
+    // What was left empty is the server's to fill from the item.
+    expect(request.inputs).not.toHaveProperty("request");
+    expect(request.inputs).toMatchObject({ slug: "retries-again", base: "main" });
+  });
+
+  test("starting from an item asks for the workflow and has the item chosen", async () => {
+    render(undefined, retries);
+    expect(textContent(renderer.root)).toContain("Start work on “Webhook retries”");
+    expect(input("launch-item").props.value).toBe("retries");
+    expect(input("launch-workflow").props.value).toBe("deliver");
+    expect(submitButton().props.disabled).toBe(false);
+    await submit();
+    expect(createRunMock.mock.calls[0][1]).toMatchObject({
+      workflow: "deliver",
+      planned_item: { provider: "fabro", key: "retries" },
+    });
+  });
+
+  test("an item in a release on an integration branch shows that its run works there", async () => {
+    tracks = [makeTrack({ branch: "next" })];
+    render(undefined, retries);
+    const text = textContent(renderer.root);
+    expect(text).toContain("Works on next, the integration branch v1.5.0 Reliable webhooks is cut from.");
+    const fields = () => renderer.root.findAll((node) => node.type === "input" && node.props.id === "launch-branch");
+    expect(fields()).toHaveLength(0);
+    // An unscheduled item goes where the person says.
+    act(() => input("launch-item").props.onChange({ target: { value: "search" } }));
+    expect(fields()).toHaveLength(1);
+    act(() => input("launch-item").props.onChange({ target: { value: "retries" } }));
+    await submit();
+    // The server takes the branch from the release's track.
+    expect(createRunMock.mock.calls[0][1]).toMatchObject({ branch: null });
+  });
+
+  test("an item without a slug still needs one", () => {
+    render(undefined, search);
+    expect(submitButton().props.disabled).toBe(true);
+    act(() => maybeButton("Suggest from request")!.props.onClick());
+    expect(input("launch-input-slug").props.value).toBe("search");
+    expect(submitButton().props.disabled).toBe(false);
   });
 });
 

@@ -77,6 +77,7 @@ mod tests {
                 project_name: "app".to_string(),
                 gates: Gates::default(),
                 pull_requests: fabro_scaffold::PullRequests::default(),
+                changelog: None,
                 profile: Profile {
                     ecosystems: stack.ecosystem().into_iter().collect(),
                     ..Profile::default()

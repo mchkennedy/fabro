@@ -18,12 +18,12 @@ use fabro_project::{
 use fabro_types::{AuthMethod, IdpIdentity, Principal};
 use serde_json::json;
 
-use super::{paginated_response, runs};
+use super::{paginated_response, planned_items, releases, runs};
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::server::{AppState, PaginationParams};
 
-fn demo_principal() -> Principal {
+pub(super) fn demo_principal() -> Principal {
     Principal::user(
         IdpIdentity::new("fabro:demo", "demo").expect("demo identity should be valid"),
         "demo".to_string(),
@@ -220,9 +220,17 @@ pub(crate) async fn create_project_run(
     _auth: RequiredUser,
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(request): Json<CreateProjectRunRequest>,
+    Json(mut request): Json<CreateProjectRunRequest>,
 ) -> Result<Response, ApiError> {
     let project = find(&id)?;
+    if let Some(reference) = &request.planned_item {
+        let item = planned_items::find_item(&project, &reference.key)?;
+        let inputs = &mut request.inputs;
+        inputs.entry("request").or_insert_with(|| json!(item.title));
+        if let Some(slug) = item.slug {
+            inputs.entry("slug").or_insert_with(|| json!(slug));
+        }
+    }
     let catalog = demo_catalog(&project);
     let Some(workflow) = catalog
         .workflows
@@ -261,7 +269,23 @@ fn demo_attention(projects: &[Project], mine: bool) -> Vec<fabro_api::types::Att
         // Demo runs are not started by the demo caller.
         return Vec::new();
     }
-    crate::project_attention::attention_items(&runs::summaries(), projects, None, Utc::now())
+    let runs = [runs::summaries(), releases::run_summaries()].concat();
+    let mut items = crate::project_attention::attention_items(&runs, projects, None, Utc::now());
+    for item in &mut items {
+        let release = item.run_id.as_deref().and_then(|run| {
+            projects
+                .iter()
+                .find_map(|project| releases::release_of_run(project, run))
+        });
+        if let Some((release_id, rollback)) = release {
+            item.release_id = Some(release_id);
+            item.rollback = rollback;
+        }
+    }
+    items.extend(projects.iter().filter_map(releases::due_release));
+    items.extend(projects.iter().filter_map(releases::approved_release));
+    items.sort_by_key(|item| std::cmp::Reverse(item.at));
+    items
 }
 
 pub(crate) async fn list_project_attention(

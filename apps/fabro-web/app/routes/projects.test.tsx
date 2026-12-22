@@ -71,7 +71,7 @@ describe("Projects list", () => {
     attention = [
       makeAttentionItem(),
       makeAttentionItem({ run_id: "run-2", kind: "approval" }),
-      makeAttentionItem({ run_id: "run-3", project_id: "api" }),
+      makeAttentionItem({ kind: "release_due", run_id: null, release_id: "rel-1", project_id: "api" }),
     ];
     const text = render();
     expect(text).toContain("2 need a response");

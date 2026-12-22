@@ -29,6 +29,8 @@ fn resolve_path(path: &str) -> String {
         .replace("{name}", "test-name")
         .replace("{slug}", "test-slug")
         .replace("{host}", "github")
+        .replace("{track}", "test-track")
+        .replace("{release}", "test-release")
 }
 
 fn methods_for_path_item(item: &Value) -> Vec<Method> {

@@ -47,6 +47,10 @@ export interface ProjectSetupApplyRequest {
     'stack'?: ProjectStack | null;
     'gates': ProjectGates;
     'pull_requests'?: ProjectPullRequests;
+    /**
+     * Where the release workflow of the `sdlc` pack also writes the changelog: a file every release is added to, or, with `{date}` or `{version}` in it, a file for each. Null or empty keeps it in the GitHub Releases alone. A path that is not a file inside the repository is refused with `invalid_changelog_path`.
+     */
+    'changelog_path'?: string | null;
     'command_overrides'?: Array<ProjectCommandOverride>;
     'overwrite'?: boolean;
     'mode': ProjectSetupMode;

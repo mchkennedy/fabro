@@ -18,6 +18,7 @@ import type {
   McpServer,
   McpServerListResponse,
   Model,
+  PaginatedReleaseList,
   PaginatedRunCommitList,
   PaginatedRunFileList,
   PaginatedRunList,
@@ -34,7 +35,12 @@ import type {
   SlackChannelListResponse,
   SlackAppManifest,
   AttentionListResponse,
+  Release,
+  ReleaseDeployments,
+  ReleaseMetrics,
+  ReleaseTrackListResponse,
   RepoHostList,
+  PlannedItemListResponse,
   ProviderList,
   PullRequestResponse,
   RunAgentDefault,
@@ -53,6 +59,7 @@ import type {
   SystemInfoResponse,
   SystemIntegrationsResponse,
   SystemResourcesResponse,
+  UnreleasedChanges,
   Variable,
   VariableListResponse,
   VncPreviewResponse,
@@ -76,6 +83,7 @@ import {
   modelsApi,
   projectSetupApi,
   projectsApi,
+  releasesApi,
   reposApi,
   runInternalsApi,
   runOutputsApi,
@@ -93,6 +101,7 @@ import {
   type RunFileSelection,
   type RunGraphDirection,
 } from "./query-keys";
+import { changesUnfollowed, isDeploying } from "./releases";
 import { isTerminalRunStatus } from "./run-actions";
 import { readRunStream } from "./run-stream";
 
@@ -643,6 +652,111 @@ export function useProjectRuns(id: string | undefined, opts: ProjectRunsOptions 
         ),
       ),
     { keepPreviousData: true, refreshInterval },
+  );
+}
+
+export interface ReleasesPageOptions {
+  limit: number;
+  offset: number;
+  /** One track's releases. Every track's without it. */
+  track?: string;
+}
+
+/** Reading releases asks GitHub, so a refusal is shown rather than retried. */
+const RELEASE_READ_OPTIONS = { shouldRetryOnError: false } as const;
+
+/**
+ * How often releases are read while one of them changes without a run to
+ * follow: its pull request is merged on GitHub, the server cuts it, or a
+ * deployment of it is going.
+ */
+const UNFOLLOWED_REFRESH_MS = 30_000;
+
+function unfollowedRefresh(releases: readonly Release[]): number {
+  return releases.some((release) => changesUnfollowed(release)) ? UNFOLLOWED_REFRESH_MS : 0;
+}
+
+/**
+ * A page of a project's releases: the open ones first, then the history. The
+ * list leaves out each release's changes and notes.
+ */
+export function useReleases(id: string | undefined, opts: ReleasesPageOptions) {
+  return useSWR<PaginatedReleaseList>(
+    id ? queryKeys.projects.releases(id, opts) : null,
+    () =>
+      apiData(() => releasesApi.listReleases(id!, opts.track, undefined, opts.limit, opts.offset)),
+    {
+      ...RELEASE_READ_OPTIONS,
+      keepPreviousData: true,
+      refreshInterval: (list) => unfollowedRefresh(list?.data ?? []),
+    },
+  );
+}
+
+/** One release, by its id or its tag, with its changes. Null when there is none. */
+export function useRelease(id: string | undefined, release: string | undefined) {
+  return useSWR<Release | null>(
+    id && release ? queryKeys.projects.release(id, release) : null,
+    () => apiNullableData(() => releasesApi.retrieveRelease(id!, release!)),
+    {
+      ...RELEASE_READ_OPTIONS,
+      refreshInterval: (data) => unfollowedRefresh(data ? [data] : []),
+    },
+  );
+}
+
+/** Every deployment of a release. Read only once `wanted`. */
+export function useReleaseDeployments(id: string, release: string, wanted: boolean) {
+  return useSWR<ReleaseDeployments>(
+    wanted ? queryKeys.projects.releaseDeployments(id, release) : null,
+    () => apiData(() => releasesApi.listReleaseDeployments(id, release)),
+    {
+      ...RELEASE_READ_OPTIONS,
+      refreshInterval: (list) =>
+        list?.data.some((deployment) => isDeploying(deployment)) ? UNFOLLOWED_REFRESH_MS : 0,
+    },
+  );
+}
+
+/**
+ * A track's release metrics over the last `days`, or one release's own
+ * figures with `release`.
+ */
+export function useReleaseMetrics(
+  id: string | undefined,
+  opts: { track?: string; days?: number; release?: string },
+) {
+  return useSWR<ReleaseMetrics>(
+    id ? queryKeys.projects.releaseMetrics(id, opts) : null,
+    () => apiData(() => releasesApi.getReleaseMetrics(id!, opts.track, opts.days, opts.release)),
+    { ...RELEASE_READ_OPTIONS, keepPreviousData: true },
+  );
+}
+
+/** What is on the default branch and in no release of `track`, or of the default track. */
+export function useUnreleased(id: string | undefined, track?: string) {
+  return useSWR<UnreleasedChanges>(
+    id ? queryKeys.projects.unreleased(id, track) : null,
+    () => apiData(() => releasesApi.getUnreleasedChanges(id!, track)),
+    RELEASE_READ_OPTIONS,
+  );
+}
+
+/** The work intended for the project's releases, and what may be done with it. */
+export function usePlannedItems(id: string | undefined) {
+  return useSWR<PlannedItemListResponse>(
+    id ? queryKeys.projects.plannedItems(id) : null,
+    () => apiData(() => releasesApi.listPlannedItems(id!)),
+    RELEASE_READ_OPTIONS,
+  );
+}
+
+/** How a project tags and versions its releases. */
+export function useReleaseTracks(id: string | undefined) {
+  return useSWR<ReleaseTrackListResponse>(
+    id ? queryKeys.projects.releaseTracks(id) : null,
+    () => apiData(() => releasesApi.listReleaseTracks(id!)),
+    { revalidateOnFocus: false },
   );
 }
 

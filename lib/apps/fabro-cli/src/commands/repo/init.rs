@@ -12,8 +12,8 @@ use dialoguer::theme::ColorfulTheme;
 use dialoguer::{Input, Select};
 use fabro_scaffold::preset::{self, Stack};
 use fabro_scaffold::{
-    Command, CommandSource, Confidence, GatePolicy, Gates, Pack, Profile, RenderedFile,
-    ScaffoldRequest, WriteReport, detect, render,
+    ChangelogPath, Command, CommandSource, Confidence, GatePolicy, Gates, Pack, Profile,
+    RenderedFile, ScaffoldRequest, WriteReport, detect, render,
 };
 use fabro_server::project_setup;
 use tokio::process::Command as TokioCommand;
@@ -136,7 +136,7 @@ fn choose_pack(args: &RepoInitArgs, interactive: bool) -> Result<Pack> {
         return Ok(pack);
     }
     // Any sdlc-only flag is a choice of that pack.
-    if args.stack.is_some() || args.gates.is_some() {
+    if args.stack.is_some() || args.gates.is_some() || args.changelog.is_some() {
         return Ok(Pack::Sdlc);
     }
     if !interactive {
@@ -186,6 +186,33 @@ fn choose_gates(args: &RepoInitArgs, interactive: bool) -> Result<Gates> {
         *gate = policies[select(prompt, &items, default)?];
     }
     Ok(gates)
+}
+
+/// Where the changelog is kept beside the GitHub Releases. Only the team knows
+/// whether its readers look in the repository, so nothing is assumed for them.
+fn choose_changelog(args: &RepoInitArgs, interactive: bool) -> Result<Option<ChangelogPath>> {
+    if args.changelog.is_some() || !interactive {
+        return Ok(args.changelog.clone());
+    }
+    let choice = select(
+        "Keep the changelog in the repository too? Each release then opens a pull request with its entry",
+        &[
+            "No, in the GitHub Releases only",
+            "Yes, in one file",
+            "Yes, a file for each release",
+        ],
+        0,
+    )?;
+    let suggested = match choice {
+        0 => return Ok(None),
+        1 => "CHANGELOG.md",
+        _ => "docs/changelog/{version}.md",
+    };
+    let path = Input::<ChangelogPath>::with_theme(&ColorfulTheme::default())
+        .with_prompt("Path of the changelog, where {date} and {version} are filled in")
+        .with_initial_text(suggested)
+        .interact_text_on(&Term::stderr())?;
+    Ok(Some(path))
 }
 
 /// The repository's build tooling and git facts.
@@ -337,6 +364,7 @@ async fn init_minimal(
         project_name:  String::new(),
         gates:         Gates::default(),
         pull_requests: fabro_scaffold::PullRequests::default(),
+        changelog:     None,
         profile:       Profile::default(),
     })?;
     if args.dry_run {
@@ -400,6 +428,7 @@ async fn init_sdlc(
         }
     }
     let gates = choose_gates(args, interactive)?;
+    let changelog = choose_changelog(args, interactive)?;
     let project_name = repo_root
         .file_name()
         .and_then(|name| name.to_str())
@@ -412,6 +441,7 @@ async fn init_sdlc(
         project_name,
         gates,
         pull_requests: args.pull_requests.unwrap_or_default(),
+        changelog,
         profile,
     })?;
 

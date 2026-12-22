@@ -133,6 +133,7 @@ async fn launch(
         goal: None,
         title: None,
         branch: None,
+        sha: None,
         trigger: "slack",
     };
     let (run_id, response) = projects::launch_project_run(
@@ -288,8 +289,10 @@ async fn waiting_text(state: &AppState, project: &Project, command: &SlackComman
 }
 
 fn attention_line(state: &AppState, item: &AttentionItem) -> String {
-    let link = item.run_id.parse::<RunId>().map_or_else(
-        |_| item.title.clone(),
+    // A release that is due or approved has no run.
+    let run_id = item.run_id.as_ref().and_then(|id| id.parse::<RunId>().ok());
+    let link = run_id.map_or_else(
+        || item.title.clone(),
         |run_id| run_link(state, &run_id, &item.title),
     );
     format!("{} {link}: {}", item.kind, item.summary)

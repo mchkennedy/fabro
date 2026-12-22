@@ -13,7 +13,7 @@ use fabro_util::error as error_util;
 use tokio::time::sleep;
 use tracing::{Instrument, error, info, info_span, warn};
 
-use super::{AppState, handler};
+use super::{AppState, handler, releases};
 use crate::automation_materializer::AutomationRunMaterializeInput;
 
 const AUTOMATION_SCHEDULER_MAX_SLEEP: Duration = Duration::from_secs(30);
@@ -194,6 +194,9 @@ pub(crate) fn spawn_automation_scheduler(state: Arc<AppState>) {
                 }
             };
             let now = Utc::now();
+            // Releases are cut on their dates by the same clock. A round can
+            // take a while, and automations do not wait for it.
+            tokio::spawn(releases::schedule::run_round(Arc::clone(&state), now));
             for due in planner.tick(&automations, now) {
                 let state = Arc::clone(&state);
                 let span = info_span!(

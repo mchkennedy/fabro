@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
 import { Radio, RadioGroup, Switch } from "@headlessui/react";
 import { ArrowTopRightOnSquareIcon } from "@heroicons/react/16/solid";
@@ -21,8 +21,11 @@ import {
   useRepoHosts,
 } from "../lib/queries";
 import {
+  CHANGELOG_MODES,
   EDITABLE_SLOTS,
   baseRequest,
+  changelogMode,
+  changelogPathProblem,
   commandKey,
   commandTextProblem,
   nextStep,
@@ -35,6 +38,7 @@ import {
   setupStore,
   stepHref,
   visibleSteps,
+  type ChangelogMode,
   type SetupAction,
   type SetupState,
   type SetupStepId,
@@ -563,7 +567,7 @@ const PACK_OPTIONS: ReadonlyArray<CardOption<ProjectPack>> = [
   {
     id:    "sdlc",
     title: "Delivery workflows",
-    body:  "Spec, architecture review, implement, test and review, chained by deliver.",
+    body:  "Spec, architecture review, implement, test and review, chained by deliver, and a workflow that publishes releases.",
   },
   { id: "minimal", title: "Minimal", body: "One hello workflow to try Fabro." },
 ];
@@ -628,8 +632,68 @@ function PullRequestsField({ state, dispatch }: { state: SetupState; dispatch: D
   );
 }
 
+/** Only the team knows whether its readers look in the repository, so it is asked. */
+function ChangelogField({ state, dispatch }: { state: SetupState; dispatch: Dispatch }) {
+  const id = useId();
+  const mode = changelogMode(state.changelogPath);
+  const problem = changelogPathProblem(state.changelogPath);
+  return (
+    <fieldset>
+      <legend className="text-sm font-medium text-fg">Changelog</legend>
+      <p className="mt-1 text-xs/5 text-fg-3">
+        Every release puts its entry in a GitHub Release. Keep it in the repository too, and each
+        release opens a pull request with its entry and is published when that merges.
+      </p>
+      <RadioGroup
+        value={mode}
+        onChange={(chosen: ChangelogMode) =>
+          dispatch({
+            type: "set_changelog_path",
+            path: CHANGELOG_MODES.find((option) => option.id === chosen)?.path ?? null,
+          })
+        }
+        aria-label="Changelog"
+        className="mt-2 flex flex-wrap gap-2"
+      >
+        {CHANGELOG_MODES.map((option) => (
+          <Radio key={option.id} value={option.id} className={RADIO_CLASS}>
+            {option.label}
+          </Radio>
+        ))}
+      </RadioGroup>
+      {state.changelogPath !== null ? (
+        <div className="mt-3">
+          <label htmlFor={id} className="text-xs font-medium text-fg-2">
+            Path in the repository
+          </label>
+          <input
+            id={id}
+            type="text"
+            value={state.changelogPath}
+            onChange={(event) =>
+              dispatch({ type: "set_changelog_path", path: event.target.value })
+            }
+            aria-invalid={problem !== null}
+            aria-describedby={`${id}-help`}
+            className={`${INPUT_CLASS} mt-1 font-mono`}
+            spellCheck={false}
+          />
+          <p
+            id={`${id}-help`}
+            className={`mt-1 text-xs/5 ${problem ? "text-coral" : "text-fg-3"}`}
+          >
+            {problem
+              ?? "Put {version} or {date} in it to write a file for each release."}
+          </p>
+        </div>
+      ) : null}
+    </fieldset>
+  );
+}
+
 function OptionsStep({ state, dispatch }: { state: SetupState; dispatch: Dispatch }) {
   const navigate = useNavigate();
+  const invalid = state.pack === "sdlc" && changelogPathProblem(state.changelogPath) !== null;
   return (
     <StepPanel
       titleAs="h2"
@@ -637,8 +701,10 @@ function OptionsStep({ state, dispatch }: { state: SetupState; dispatch: Dispatc
       description="Choose which workflows the project starts with, and where a person approves the work."
       error={null}
       submitting={false}
+      submitDisabled={invalid}
       backHref={stepHref("analysis")}
       onSubmit={async () => {
+        if (invalid) return;
         dispatch({ type: "complete_step", step: "options" });
         navigate(stepHref(nextStep(state, "options")));
       }}
@@ -678,6 +744,7 @@ function OptionsStep({ state, dispatch }: { state: SetupState; dispatch: Dispatc
         </div>
       ) : null}
       <PullRequestsField state={state} dispatch={dispatch} />
+      {state.pack === "sdlc" ? <ChangelogField state={state} dispatch={dispatch} /> : null}
       <p className="text-xs/5 text-fg-3">
         Automatic pull requests need runs in a Docker or Daytona environment.{" "}
         <Link to="/settings/environments" className="text-teal-300 hover:text-teal-500">

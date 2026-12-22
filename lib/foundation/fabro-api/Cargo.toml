@@ -17,6 +17,7 @@ wildcard_imports = "warn"
 chrono = { workspace = true, features = ["serde"] }
 fabro-automation = { path = "../../components/fabro-automation" }
 fabro-project = { path = "../../components/fabro-project" }
+fabro-release = { path = "../../components/fabro-release" }
 fabro-config = { path = "../fabro-config" }
 fabro-environment.workspace = true
 fabro-scaffold = { path = "../../components/fabro-scaffold" }

@@ -31,7 +31,7 @@ export interface SlackProjectSettings {
      */
     'allow_start'?: boolean;
     /**
-     * The run lifecycle events posted to the channel.
+     * The run and release events posted to the channel.
      */
     'notify'?: Array<ProjectNotifyEvent>;
 }

@@ -20,29 +20,42 @@ import type { AttentionItem } from "@qltysh/fabro-api-client";
 import { Link, Outlet, useLocation, useMatches } from "react-router";
 import {
   ATTENTION_KIND_CLASSES,
-  ATTENTION_KIND_LABELS,
+  attentionKey,
+  attentionLabel,
+  attentionPath,
 } from "../components/projects/attention-panel";
 import { ErrorState } from "../components/state";
 import { TooltipProvider } from "../components/ui";
 import { DemoModeProvider } from "../lib/demo-mode";
+import { FlagsProvider } from "../lib/flags";
 import { useAttention, useAuthMe } from "../lib/queries";
 import { navigation } from "./navigation";
 
 const ATTENTION_REFRESH_MS = 30_000;
 
-/** The attention items a person can unblock now: questions and approvals.
- * Failures stay on the projects pages; they are not waiting on anyone. */
+/** The attention items a person can unblock now: questions, approvals, and the
+ * releases to cut or to merge. Failures stay on the projects pages; they are
+ * not waiting on anyone. */
 export function waitingOnInput(items: readonly AttentionItem[]): AttentionItem[] {
-  return items.filter((item) => item.kind === "question" || item.kind === "approval");
+  return items.filter((item) => item.kind !== "failed");
 }
 
-/** Amber count of runs waiting on a person, opening a list of them. Hidden
- * when nothing waits. */
+/** `2 runs are waiting for input`, `3 runs and releases are waiting for a person` */
+function waitingLabel(waiting: readonly AttentionItem[]): string {
+  const count = waiting.length;
+  const releases = waiting.filter((item) => item.release_id !== null).length;
+  if (releases === 0) return `${count} ${count === 1 ? "run is" : "runs are"} waiting for input`;
+  if (releases < count) return `${count} runs and releases are waiting for a person`;
+  return `${count} ${count === 1 ? "release is" : "releases are"} waiting for a person`;
+}
+
+/** Amber count of runs and releases waiting on a person, opening a list of
+ * them. Hidden when nothing waits. */
 export function AttentionBadge() {
   const attention = useAttention({ refreshInterval: ATTENTION_REFRESH_MS });
   const waiting = waitingOnInput(attention.data?.data ?? []);
   if (waiting.length === 0) return null;
-  const label = `${waiting.length} ${waiting.length === 1 ? "run is" : "runs are"} waiting for input`;
+  const label = waitingLabel(waiting);
   return (
     <Popover className="relative">
       <PopoverButton
@@ -57,19 +70,19 @@ export function AttentionBadge() {
         anchor={{ to: "bottom end", gap: 8 }}
         className="z-30 w-80 max-w-[calc(100vw-2rem)] rounded-md bg-panel py-1 shadow-xl shadow-black/40 outline-1 -outline-offset-1 outline-line-strong"
       >
-        <p className="px-4 pt-2 pb-1 text-xs font-medium text-fg-muted">Waiting for input</p>
+        <p className="px-4 pt-2 pb-1 text-xs font-medium text-fg-muted">Waiting for a person</p>
         <ul>
           {waiting.map((item) => (
-            <li key={`${item.kind}-${item.run_id}`}>
+            <li key={attentionKey(item)}>
               <CloseButton
                 as={Link}
-                to={`/runs/${encodeURIComponent(item.run_id)}`}
+                to={attentionPath(item)}
                 className="block px-4 py-2 text-sm transition-colors hover:bg-overlay focus-visible:bg-overlay focus-visible:outline-hidden"
               >
                 <span className="flex items-baseline justify-between gap-3">
                   <span className="min-w-0 truncate text-fg-2">{item.title}</span>
                   <span className={`shrink-0 text-xs font-medium ${ATTENTION_KIND_CLASSES[item.kind]}`}>
-                    {ATTENTION_KIND_LABELS[item.kind]}
+                    {attentionLabel(item)}
                   </span>
                 </span>
                 <span className="block truncate text-xs text-fg-3">
@@ -122,7 +135,7 @@ export default function AppShell() {
     );
   }
 
-  const { user, provider, demoMode } = auth;
+  const { user, provider, demoMode, flags } = auth;
   const currentNav = navigation.find((item) => activeFor(item, pathname));
   const title = currentNav?.name ?? "";
   const lastMatch = matches[matches.length - 1];
@@ -138,6 +151,7 @@ export default function AppShell() {
 
   return (
     <DemoModeProvider value={demoMode}>
+    <FlagsProvider value={flags}>
     <TooltipProvider>
     <div
       className={classNames(
@@ -327,6 +341,7 @@ export default function AppShell() {
       <ShellMain fullHeight={fullHeight} maxWidth={maxWidth} />
     </div>
     </TooltipProvider>
+    </FlagsProvider>
     </DemoModeProvider>
   );
 }

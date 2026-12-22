@@ -18,7 +18,9 @@ pub use preset::Stack;
 pub use profile::{
     Command, CommandSource, Commands, Confidence, Ecosystem, EcosystemKind, Profile, RepoFacts,
 };
-pub use render::{GatePolicy, Gates, Pack, PullRequests, RenderedFile, ScaffoldRequest, render};
+pub use render::{
+    ChangelogPath, GatePolicy, Gates, Pack, PullRequests, RenderedFile, ScaffoldRequest, render,
+};
 pub use write::{ExistingFile, WriteReport, existing_file, write_files};
 
 /// A failure to scaffold a project.
@@ -40,6 +42,8 @@ pub enum ScaffoldError {
     },
     #[error("invalid gate setting `{value}`: {reason}")]
     Gates { value: String, reason: String },
+    #[error("invalid changelog path `{value}`: {reason}")]
+    ChangelogPath { value: String, reason: String },
     #[error("refusing to write {path}: `{component}` is a symlink")]
     Symlink {
         path:      String,

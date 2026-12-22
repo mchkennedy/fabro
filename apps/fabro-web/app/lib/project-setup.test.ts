@@ -3,6 +3,8 @@ import type { ProjectProfile, ProjectSetupAnalysis } from "@qltysh/fabro-api-cli
 
 import {
   baseRequest,
+  changelogMode,
+  changelogPathProblem,
   commandKey,
   commandOverrides,
   commandTextProblem,
@@ -260,6 +262,28 @@ describe("command overrides", () => {
     expect(baseRequest(state)?.command_overrides).toEqual([]);
     const minimal = setupReducer(state, { type: "set_pack", pack: "minimal" });
     expect(previewRequest(minimal, profile())?.command_overrides).toEqual([]);
+  });
+
+  test("the changelog stays in the GitHub Releases unless a path is chosen", () => {
+    const state = run(...ANALYZED);
+    expect(changelogMode(state.changelogPath)).toBe("releases");
+    expect(baseRequest(state)?.changelog_path).toBeNull();
+    const kept = setupReducer(state, { type: "set_changelog_path", path: " docs/{version}.md " });
+    expect(changelogMode(kept.changelogPath)).toBe("files");
+    expect(baseRequest(kept)?.changelog_path).toBe("docs/{version}.md");
+    expect(parseSetupState(JSON.stringify(kept)).changelogPath).toBe(" docs/{version}.md ");
+    // The hello workflow releases nothing.
+    const minimal = setupReducer(kept, { type: "set_pack", pack: "minimal" });
+    expect(baseRequest(minimal)?.changelog_path).toBeNull();
+  });
+
+  test("a changelog path the server would refuse is flagged before it is sent", () => {
+    for (const path of [null, "CHANGELOG.md", "docs/changelog/{date}.mdx", "a b/{version}.md"]) {
+      expect(changelogPathProblem(path)).toBeNull();
+    }
+    for (const path of ["", " ", "/etc/x", "../x.md", "docs/", ".git/x", "a\"b", "a\\b", "{name}.md"]) {
+      expect(changelogPathProblem(path)).not.toBeNull();
+    }
   });
 
   test("text the server would refuse is flagged before it is sent", () => {

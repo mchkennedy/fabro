@@ -14,8 +14,11 @@ use tokio::process::Command;
 use crate::token_source::SecretString;
 
 pub mod access;
+pub mod deployments;
 pub mod identity;
 pub mod issues;
+pub mod publishing;
+pub mod releases;
 pub mod repositories;
 pub mod token_source;
 
@@ -703,6 +706,17 @@ async fn mint_installation_token_with_jwt(
     .await
 }
 
+/// GitHub gives the installation no token for what was asked: a repository it
+/// does not include, or a permission it was not granted.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "GitHub App does not have access to every requested repository ({repos}). \
+     Update the installation's repository permissions to include them."
+)]
+pub struct InstallationTokenRefused {
+    repos: String,
+}
+
 /// Create a repository-scoped token for an installation already resolved by
 /// the caller.
 pub(crate) async fn mint_installation_token_for_id_with_jwt(
@@ -739,11 +753,10 @@ pub(crate) async fn mint_installation_token_for_id_with_jwt(
     match token_resp.status {
         201 => {}
         422 => {
-            bail!(
-                "GitHub App does not have access to every requested repository ({}). \
-                 Update the installation's repository permissions to include them.",
-                repos.join(", ")
-            );
+            return Err(InstallationTokenRefused {
+                repos: repos.join(", "),
+            }
+            .into());
         }
         401 => {
             bail!(
