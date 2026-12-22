@@ -54,22 +54,28 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use fabro_acp::{
-    AcpCommand, AcpError, AcpEvent, AcpSession, AgentInfo, AllowKinds, McpOffer, McpProvider,
-    McpServer, PermissionDecision, SandboxTransport, SessionConfig, SessionOrigin, StopReason,
-    ToolCallStatus, ToolKind,
+    AcpCommand, AcpError, AcpEvent, AcpSession, AgentInfo, AllowKinds, Launch, McpOffer,
+    McpProvider, McpServer, PermissionDecision, SandboxTransport, SessionConfig, SessionOrigin,
+    StopReason, ToolCallStatus, ToolKind,
 };
+use fabro_config::Storage;
+use fabro_petri::acp_admission;
 use fabro_static::EnvVars;
 use fabro_tool::mcp_route::{
     self, Decision, Endpoint, FabroProbe, LocalServer, Place, Route, ServerAddress,
 };
+use fabro_types::acp_availability::AcpUnavailableReason;
 use fabro_types::session_event::{
     SessionAssistantDeltaProps, SessionAssistantMessageProps, SessionCreatedProps,
     SessionNoticeCode, SessionNoticeLevel, SessionNoticeProps, SessionToolCallCompletedProps,
     SessionToolCallStartedProps, SessionTurnFailedCode, SessionTurnInterruptedProps,
     SessionTurnSucceededProps,
 };
-use fabro_types::settings::run::FabroMcpMode;
-use fabro_types::{AgentBackend, RunId, SessionEventBody, SessionId, TurnId};
+use fabro_types::settings::run::{AcpAgentSettings, FabroMcpMode};
+use fabro_types::{
+    ActingUser, AgentBackend, IdpIdentity, RunId, SandboxProviderKind, SessionEventBody, SessionId,
+    TurnId, UserPrincipal,
+};
 use fabro_util::shell;
 use pebble_coding_agent::sandbox_driver::SandboxExec;
 use sandbox_driver::Sandbox;
@@ -79,6 +85,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use super::super::super::AppState;
+use super::super::super::acp_launch::{self, AcpLaunchError};
 use super::super::super::session_runtime::{
     AcpSessionRuntime, SessionRuntimeEntry, SessionTurnLease,
 };
@@ -132,13 +139,10 @@ const REPLAY_MAX_MESSAGES: usize = 20;
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const REPLAY_MAX_CHARS: usize = 16_000;
 
-/// The ACP agent Ask Fabro uses on `run_id`, when the run names one.
+/// The ACP agent the run's settings name for Ask Fabro, when they name one.
 /// `Ok(None)` keeps the session on the API, as does a run Fabro could not
 /// load (the API path reports that the way it always has).
-pub(super) async fn run_agent(
-    state: &AppState,
-    run_id: RunId,
-) -> Result<Option<AcpCommand>, Response> {
+async fn run_agent(state: &AppState, run_id: RunId) -> Result<Option<AcpAgentSettings>, Response> {
     let Ok(projection) = state.load_run_projection(&run_id).await else {
         return Ok(None);
     };
@@ -146,13 +150,92 @@ pub(super) async fn run_agent(
     if agent.ask_fabro_backend() != AgentBackend::Acp {
         return Ok(None);
     }
-    match AcpCommand::for_run(agent) {
-        Ok(command) => Ok(command),
+    let Some(settings) = fabro_acp::run_agent_settings(agent) else {
+        return Ok(None);
+    };
+    match AcpCommand::from_settings(settings) {
+        Ok(_) => Ok(Some(settings.clone())),
         Err(err) => Err(ApiError::bad_request(format!(
             "The run's `[run.agent.acp]` cannot start an agent: {err}"
         ))
         .into_response()),
     }
+}
+
+/// Whom a new Ask Fabro session on `run_id` runs its ACP agent for: the
+/// user creating it, when the run names an agent and that agent starts for
+/// them. `Ok(None)` puts the session on the API: the run names no agent, or
+/// the user has no credentials for it.
+pub(super) async fn session_owner(
+    state: &AppState,
+    run_id: RunId,
+    user: &UserPrincipal,
+) -> Result<Option<ActingUser>, Response> {
+    let Some(settings) = run_agent(state, run_id).await? else {
+        return Ok(None);
+    };
+    let owner = ActingUser {
+        identity: user.identity.clone(),
+        login:    user.login.clone(),
+    };
+    match acp_launch::for_user(state, &settings, Some(&owner)).await {
+        Ok(Launch::Acp(_)) => Ok(Some(owner)),
+        Ok(Launch::Api { reason }) => {
+            info!(run_id = %run_id, user = %owner.login, reason = %reason, "Ask Fabro session on the API: the run's ACP agent is unavailable to its creator");
+            Ok(None)
+        }
+        Err(err) => {
+            Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response())
+        }
+    }
+}
+
+/// Refuse a turn on an ACP session from anyone but its owner: the session's
+/// agent runs on the owner's credentials and is reused across turns. A
+/// session recorded before sessions had owners is `dev`'s on a server whose
+/// only sign-in is the dev token, and no one's otherwise.
+pub(super) fn ensure_owner(
+    state: &AppState,
+    session: &ProjectedRunSession,
+    user: &UserPrincipal,
+) -> Result<(), Response> {
+    if session.record.backend != Some(AgentBackend::Acp) {
+        return Ok(());
+    }
+    let owner = effective_owner(state, session.record.owner.as_ref());
+    if owner
+        .as_ref()
+        .is_some_and(|owner| owner.identity == user.identity)
+    {
+        return Ok(());
+    }
+    let message = match owner {
+        Some(owner) => format!(
+            "This conversation runs on {}'s ACP agent credentials, so only they can continue \
+             it. Start your own conversation to ask about this run.",
+            owner.login
+        ),
+        None => "This conversation was started before conversations had owners, so no one \
+                 can continue it. Start your own conversation to ask about this run."
+            .to_string(),
+    };
+    Err(ApiError::with_code(StatusCode::FORBIDDEN, message, "session_owner_only").into_response())
+}
+
+/// The session's owner, or `dev` for an ownerless session on a server whose
+/// only sign-in is the dev token.
+fn effective_owner(state: &AppState, owner: Option<&ActingUser>) -> Option<ActingUser> {
+    owner.cloned().or_else(|| {
+        state
+            .server_settings()
+            .server
+            .auth
+            .dev_token_only()
+            .then(|| ActingUser {
+                identity: IdpIdentity::dev(),
+                login:    "dev".to_string(),
+            })
+    })
 }
 
 /// Create a session on the run's ACP agent. Nothing starts until the first
@@ -161,6 +244,7 @@ pub(super) async fn create_session(
     state: &AppState,
     run_id: RunId,
     title: Option<String>,
+    owner: ActingUser,
 ) -> Response {
     let session_id = SessionId::new();
     let event = match append_run_session_event(
@@ -172,6 +256,7 @@ pub(super) async fn create_session(
             model: None,
             provider: None,
             backend: Some(AgentBackend::Acp),
+            owner: Some(owner),
         }),
         Utc::now(),
     )
@@ -199,6 +284,10 @@ enum AcpStartError {
     SandboxUnavailable(#[source] anyhow::Error),
     #[error("the run no longer names an ACP agent in `[run.agent.acp]`")]
     NoAgent,
+    #[error("the run's ACP agent cannot start for this conversation's owner ({0})")]
+    Unavailable(AcpUnavailableReason),
+    #[error("could not decide whether the ACP agent starts: {0}")]
+    Launch(#[source] AcpLaunchError),
     #[error("could not start the ACP agent: {0}")]
     Agent(#[source] AcpError),
     #[error("{0}")]
@@ -210,8 +299,10 @@ impl AcpStartError {
         match self {
             Self::NoSandbox => SessionTurnFailedCode::NoSandbox,
             Self::SandboxUnavailable(_) => SessionTurnFailedCode::SandboxUnavailable,
-            Self::NoAgent | Self::Agent(_) => SessionTurnFailedCode::AgentUnavailable,
-            Self::Internal(_) => SessionTurnFailedCode::AgentError,
+            Self::NoAgent | Self::Unavailable(_) | Self::Agent(_) => {
+                SessionTurnFailedCode::AgentUnavailable
+            }
+            Self::Internal(_) | Self::Launch(_) => SessionTurnFailedCode::AgentError,
         }
     }
 
@@ -269,7 +360,7 @@ pub(super) async fn run_turn(
         if let Some(mut stale) = slot.take() {
             stale.session.shutdown().await;
         }
-        match start_agent(&state, run_id, session_id, turn_id).await {
+        match start_agent(&state, run_id, &session, turn_id).await {
             Ok(runtime) => {
                 watch_shutdown(&state, &entry);
                 *slot = Some(runtime);
@@ -395,16 +486,26 @@ pub(super) async fn run_turn(
 async fn start_agent(
     state: &AppState,
     run_id: RunId,
-    session_id: SessionId,
+    session: &ProjectedRunSession,
     turn_id: TurnId,
 ) -> Result<AcpSessionRuntime, AcpStartError> {
+    let session_id = session.record.id;
     let projection = state
         .load_run_projection(&run_id)
         .await
         .map_err(|err| AcpStartError::Internal(err.detail().to_string()))?;
-    let command = AcpCommand::for_run(&projection.spec().settings.run.agent)
-        .map_err(AcpStartError::Agent)?
+    let settings = fabro_acp::run_agent_settings(&projection.spec().settings.run.agent)
         .ok_or(AcpStartError::NoAgent)?;
+    // The agent runs on its owner's credentials, read now: a credential the
+    // owner removed since the session was created stops it here.
+    let owner = effective_owner(state, session.record.owner.as_ref());
+    let launch = match acp_launch::for_user(state, settings, owner.as_ref()).await {
+        Ok(Launch::Acp(launch)) => launch,
+        Ok(Launch::Api { reason }) => return Err(AcpStartError::Unavailable(reason)),
+        Err(AcpLaunchError::Agent(err)) => return Err(AcpStartError::Agent(err)),
+        Err(err) => return Err(AcpStartError::Launch(err)),
+    };
+    let command = launch.command;
     let read_only_mode = projection
         .spec()
         .settings
@@ -459,8 +560,22 @@ async fn start_agent(
     ));
     config.mcp_provider = Some(Arc::clone(&run_tools) as Arc<dyn McpProvider>);
     config.resume.clone_from(&stored);
+    config.sensitive = launch.sensitive;
+    // On the host, an agent that is not meant to use the host's own sign-in
+    // gets the run's empty `HOME`, as the run's stages do.
+    let mut transport_env = BTreeMap::new();
+    if instance.provider == SandboxProviderKind::LOCAL && !launch.host_sign_in {
+        let home = Storage::new(state.server_storage_dir())
+            .run_scratch(&run_id)
+            .root()
+            .join(acp_admission::HOME_DIR);
+        std::fs::create_dir_all(&home).map_err(|err| {
+            AcpStartError::Internal(format!("could not create the agent's empty HOME: {err}"))
+        })?;
+        transport_env.insert("HOME".to_string(), home.to_string_lossy().into_owned());
+    }
     let transport = SandboxTransport::new(Arc::clone(&sandbox), working_directory.clone())
-        .with_env(BTreeMap::new());
+        .with_env(transport_env);
     let mut session = AcpSession::start(&transport, &command, config)
         .await
         .map_err(AcpStartError::Agent)?;
@@ -1196,6 +1311,7 @@ mod tests {
 
 #[cfg(test)]
 mod server_tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1208,13 +1324,14 @@ mod server_tests {
     use fabro_config::{RunAgentLayer, RunEnvironmentLayer, RunLayer};
     use fabro_types::session_event::SessionNoticeCode;
     use fabro_types::settings::run::AcpAgentSettings;
-    use fabro_types::{AgentBackend, RunId, SessionId};
+    use fabro_types::{AcpAgentId, AgentBackend, IdpIdentity, RunId, SessionId};
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
     use crate::server::{AppState, spawn_scheduler};
     use crate::test_support::{
         TestAppStateBuilder, build_test_router, default_test_server_settings,
+        test_github_user_bearer, test_multi_user_server_settings,
     };
 
     const DOT: &str = r#"digraph Test {
@@ -2004,5 +2121,165 @@ mod server_tests {
                 .to_string()
         )]);
         session.shutdown().await;
+    }
+
+    /// A server with the dev token and GitHub sign-in for `alice` and `bob`,
+    /// whose runs default to the catalog agent `claude`: `agent`, with the
+    /// credential slot `CLAUDE_CODE_OAUTH_TOKEN`. `alice` has stored a value
+    /// for it; `bob` has not.
+    async fn multi_user_fixture(agent: &ScriptedAcpAgent) -> Fixture {
+        let state = TestAppStateBuilder::new()
+            .runtime_settings(
+                test_multi_user_server_settings(&["alice", "bob"], ""),
+                RunLayer {
+                    environment: Some(RunEnvironmentLayer {
+                        id: Some("local".to_string()),
+                        ..RunEnvironmentLayer::default()
+                    }),
+                    agent: Some(RunAgentLayer {
+                        backend: Some(AgentBackend::Acp),
+                        acp: Some(AcpAgentSettings {
+                            id: Some("claude".into()),
+                            ..AcpAgentSettings::default()
+                        }),
+                        ..RunAgentLayer::default()
+                    }),
+                    ..RunLayer::default()
+                },
+            )
+            .max_concurrent_runs(2)
+            .in_process_execution()
+            .build();
+        spawn_scheduler(Arc::clone(&state));
+        let app = build_test_router(Arc::clone(&state));
+        let command = agent.command();
+        let mut line = vec![command.program];
+        line.extend(command.args);
+        json_response(
+            &app,
+            post_json(
+                "/acp-agents",
+                &json!({
+                    "id": "claude",
+                    "display_name": "Claude",
+                    "command": line,
+                    "credential_env": ["CLAUDE_CODE_OAUTH_TOKEN"],
+                }),
+            ),
+            StatusCode::CREATED,
+        )
+        .await;
+        state
+            .stores
+            .user_acp_credentials
+            .set(
+                &IdpIdentity::new("https://github.com", "1001").unwrap(),
+                &AcpAgentId::new("claude").unwrap(),
+                &BTreeMap::from([(
+                    "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+                    ALICE_TOKEN.to_string(),
+                )]),
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let run_id = completed_run(&app, workspace.path()).await;
+        Fixture {
+            state,
+            app,
+            run_id,
+            _workspace: workspace,
+        }
+    }
+
+    const ALICE_TOKEN: &str = "sk-alice-ask-fabro-5d1e";
+
+    fn as_user(mut request: Request<Body>, subject: &str, login: &str) -> Request<Body> {
+        request.headers_mut().insert(
+            "authorization",
+            test_github_user_bearer(subject, login).parse().unwrap(),
+        );
+        request
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_acp_session_runs_on_its_owners_credentials_and_refuses_anyone_else() {
+        let agent = ScriptedAcpAgent::new().reply("Hello from Claude.");
+        let fixture = multi_user_fixture(&agent).await;
+        let sessions = format!("/runs/{}/sessions", fixture.run_id);
+
+        let created = json_response(
+            &fixture.app,
+            as_user(
+                post_json(&sessions, &json!({ "title": "Alice asks" })),
+                "1001",
+                "alice",
+            ),
+            StatusCode::CREATED,
+        )
+        .await;
+        assert_eq!(created["backend"], "acp", "{created}");
+        assert_eq!(created["owner"]["login"], "alice", "{created}");
+        let session_id = created["id"].as_str().unwrap().to_string();
+
+        let turn = |subject: &'static str, login: &'static str| {
+            as_user(
+                post_json(
+                    &format!("/sessions/{session_id}/turns"),
+                    &json!({ "input": "What happened?" }),
+                ),
+                subject,
+                login,
+            )
+        };
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(turn("1001", "alice"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("run.session.turn.succeeded"), "{body}");
+        assert!(!body.contains(ALICE_TOKEN), "the token is in no event");
+        assert_eq!(
+            agent.environment()["CLAUDE_CODE_OAUTH_TOKEN"],
+            ALICE_TOKEN,
+            "the agent runs on alice's credentials"
+        );
+        assert!(
+            agent.environment()["HOME"].ends_with(fabro_petri::acp_admission::HOME_DIR),
+            "a host agent gets the run's empty HOME: {:?}",
+            agent.environment().get("HOME")
+        );
+
+        let refused = json_response(&fixture.app, turn("1002", "bob"), StatusCode::FORBIDDEN).await;
+        assert_eq!(
+            refused["errors"][0]["code"], "session_owner_only",
+            "{refused}"
+        );
+        assert!(
+            refused.to_string().contains("Start your own conversation"),
+            "{refused}"
+        );
+
+        // Bob has no credentials for the agent: his own session is on the
+        // API, which this server has no provider for.
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(as_user(
+                post_json(&sessions, &json!({ "title": "Bob asks" })),
+                "1002",
+                "bob",
+            ))
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_ne!(body["backend"], "acp", "{status}: {body}");
     }
 }

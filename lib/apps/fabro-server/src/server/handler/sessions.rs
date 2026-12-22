@@ -148,7 +148,7 @@ async fn list_run_sessions(
 }
 
 async fn create_run_session(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Path(run_id): Path<String>,
     Json(request): Json<CreateRunSessionRequest>,
@@ -163,8 +163,10 @@ async fn create_run_session(
     // A request that names a model is on the API. Otherwise a run whose
     // settings name an ACP agent gets its Ask Fabro sessions on that agent.
     if request.model.is_none() && request.provider.is_none() {
-        match acp::run_agent(&state, run_id).await {
-            Ok(Some(_)) => return acp::create_session(&state, run_id, request.title).await,
+        match acp::session_owner(&state, run_id, &user).await {
+            Ok(Some(owner)) => {
+                return acp::create_session(&state, run_id, request.title, owner).await;
+            }
             Ok(None) => {}
             Err(response) => return response,
         }
@@ -201,6 +203,7 @@ async fn create_run_session(
             model:    Some(model),
             provider: Some(provider),
             backend:  None,
+            owner:    None,
         }),
         now,
     )
@@ -390,7 +393,7 @@ async fn attach_session_events(
 }
 
 async fn submit_turn(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(request): Json<SubmitTurnRequest>,
@@ -403,6 +406,9 @@ async fn submit_turn(
         Ok(context) => context,
         Err(response) => return response,
     };
+    if let Err(response) = acp::ensure_owner(&state, &session, &user) {
+        return response;
+    }
     let input = request.input;
 
     let turn_id = match request.turn_id {

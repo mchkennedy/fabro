@@ -238,6 +238,7 @@ mod tests {
             model:    Some("test-model".to_string()),
             provider: None,
             backend:  None,
+            owner:    None,
         })
     }
 

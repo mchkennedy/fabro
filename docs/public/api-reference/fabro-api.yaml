@@ -14769,6 +14769,14 @@ components:
             Where the session's turns run: `api` (a model through Fabro's
             provider API) or `acp` (the run's ACP agent, in the run's
             sandbox). Absent or null on sessions created on the API.
+        owner:
+          oneOf:
+            - $ref: "#/components/schemas/ActingUser"
+            - type: "null"
+          description: >-
+            Who created an ACP session: its agent runs on their credentials,
+            so only they can submit turns to it. Null on API sessions and on
+            sessions created before sessions had owners.
         active_turn:
           oneOf:
             - $ref: "#/components/schemas/SessionTurn"
@@ -14863,6 +14871,12 @@ components:
             Where the session's turns run: `api` (a model through Fabro's
             provider API) or `acp` (the run's ACP agent, in the run's
             sandbox). Absent or null on sessions created on the API.
+        owner:
+          oneOf:
+            - $ref: "#/components/schemas/ActingUser"
+            - type: "null"
+          description: >-
+            Who created an ACP session; only they can submit its turns.
         active_turn:
           oneOf:
             - $ref: "#/components/schemas/SessionTurn"

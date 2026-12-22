@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ActingUser } from './acting-user';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { SessionStatus } from './session-status';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -43,6 +46,7 @@ export interface RunSessionMetadata {
      * Where the session\'s turns run: `api` (a model through Fabro\'s provider API) or `acp` (the run\'s ACP agent, in the run\'s sandbox). Absent or null on sessions created on the API.
      */
     'backend'?: RunSessionMetadataBackendEnum | null;
+    'owner'?: ActingUser | null;
     'active_turn': SessionTurn | null;
     'created_at': string;
     'updated_at': string;

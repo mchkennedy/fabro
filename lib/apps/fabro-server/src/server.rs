@@ -176,6 +176,7 @@ use crate::{
     security_headers, settings_reconcile, static_files, web_auth,
 };
 
+pub(crate) mod acp_launch;
 pub(crate) mod acting_user;
 mod automation_scheduler;
 pub(crate) mod github_poller;

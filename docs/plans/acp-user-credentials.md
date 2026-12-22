@@ -5,7 +5,8 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0 to 3 done (steps 0 to 10); phase 4 done (steps 11 to 13).
+phases 0 to 3 done (steps 0 to 10); phase 4 done (steps 11 to 13); phase 5
+under way (step 14 done).
 
 ## Problem
 
@@ -1188,3 +1189,37 @@ owner must push that branch and pin it before merging.
   page's Slack panel (on the ACP credentials page) lists them with Unlink.
 - A Slack-started run acts for the linked user; an unlinked sender's run
   acts for nobody and the reply in the thread says to write `@fabro link`.
+
+### Step 14: `acp_launch` and Ask Fabro's owners
+
+- `acp_launch` is in `fabro-acp` (`launch.rs`), not `fabro-acp-agent-store`:
+  it returns an `AcpCommand`, which `fabro-acp` owns, and the worker already
+  depends on `fabro-acp`. It is pure: it takes the agent's settings, the
+  catalog fields its `catalog_id` names, the user, that user's values and
+  `dev_token_only`, so the server (live catalog, stored values) and the
+  worker (the run's snapshot) can both call it. The server's wrapper is
+  `server/acp_launch.rs` (`for_user`).
+- `Launch::Acp` carries `AcpLaunch { command, sensitive, account,
+  host_sign_in }`: the slot values are already in `command.env`, and
+  `host_sign_in` tells a host caller to keep the real `HOME`. The rule is the
+  one `fabro_petri::acp_admission` applies, including an inline agent
+  starting only for `dev` on a dev-token-only server.
+- The owner is on `SessionCreatedProps.owner` and the session record
+  (`RunSessionMetadata.owner`, `SessionDetail` through it), not a new
+  column: a session's record is its events.
+- A session recorded before owners has none. On a dev-token-only server it
+  is `dev`'s, so existing installs keep their conversations; on any other
+  server no one can continue it (403 `session_owner_only`, which says to
+  start a new conversation).
+- The credentials are read when the session's agent starts (its first turn,
+  or a restart), not when the session is created, so a credential the owner
+  removes stops their next agent start (`agent_unavailable`).
+- Ask Fabro's agent on a `local` sandbox gets the run's empty `HOME`
+  (`acp-home` under the run's scratch directory) unless it is meant to use
+  the host's own sign-in, as the run's stages do.
+- Web: the Ask Fabro panel forgets a cached session on 403 as it does on
+  404, so a viewer who reopens someone else's cached session starts their
+  own on the next turn. It does not otherwise show the owner: each viewer
+  creates their own session, so the panel only meets another's through a
+  shared browser.
+

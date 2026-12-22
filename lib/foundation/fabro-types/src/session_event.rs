@@ -11,7 +11,7 @@ use lithos_llm::catalog::ProviderId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AgentBackend, RunId, SessionId, TurnId};
+use crate::{ActingUser, AgentBackend, RunId, SessionId, TurnId};
 
 /// One recorded event of a session.
 ///
@@ -122,6 +122,9 @@ pub struct SessionCreatedProps {
     /// the backend was, which ran on the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend:  Option<AgentBackend>,
+    /// Who created an ACP session: only they can submit its turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner:    Option<ActingUser>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -282,6 +285,7 @@ mod tests {
             model:    None,
             provider: None,
             backend:  None,
+            owner:    None,
         });
         assert_eq!(body.event_name(), "run.session.created");
         assert_eq!(body.turn_id(), None);
