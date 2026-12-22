@@ -335,8 +335,9 @@ that; the Usage tab's totals row (step 5) is where it is made visible.
 
 ## Assumptions
 
-The owner confirmed assumption 4 on 2026-12-22: when an agent sends no token
-or cost data, "not reported" is acceptable. The others are still to confirm.
+The owner confirmed all four on 2026-12-22: assumption 4 before the work
+began (when an agent sends no token or cost data, "not reported" is
+acceptable), and assumptions 1 to 3 after it was built as written.
 
 1. `acp:<model>` with an "ACP" label is acceptable wording for the model cell.
 2. The aggregate usage endpoint stays API-only. The alternative is to include
