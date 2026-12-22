@@ -161,7 +161,22 @@ impl RunView {
             .map(|failure| failure.message.clone())
             .or_else(|| root.and_then(|root| stall_message(root.cancel_reason.as_ref())))
             .or_else(|| root.and_then(|root| root.failure.clone()));
-        let run_status = finished_status(status, finalization_failure);
+        let run_status = match finished_status(status, finalization_failure) {
+            // A scope fails when its sandbox could not be prepared; the
+            // bootstrap record says that is why.
+            RunStatus::Failed {
+                reason: FailureReason::WorkflowError,
+            } if self.state.bootstrap_failure.is_some() => RunStatus::Failed {
+                reason: FailureReason::SandboxInitFailed,
+            },
+            other => other,
+        };
+        let failure_message = match &run_status {
+            RunStatus::Failed {
+                reason: FailureReason::SandboxInitFailed,
+            } => self.state.bootstrap_failure.clone().or(failure_message),
+            _ => failure_message,
+        };
         let (outcome, failure) = match run_status {
             RunStatus::Failed {
                 reason: reason @ FailureReason::Cancelled,
@@ -284,7 +299,97 @@ pub(crate) fn stall_message(reason: Option<&CancelReason>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use fabro_store::platform_records::{
+        PlatformRecord, RunCreatedRecord, RunLifecycleKind, RunLifecycleRecord,
+        SandboxBootstrapFinishedRecord, StoredPlatformRecord,
+    };
+
     use super::*;
+
+    fn stored(seq: u64, record: PlatformRecord) -> StoredPlatformRecord {
+        StoredPlatformRecord {
+            seq,
+            recorded_at: 1_000 + seq,
+            record,
+            position: None,
+        }
+    }
+
+    fn created_view() -> RunView {
+        let mut view = RunView::new();
+        view.fold_platform(
+            &stored(
+                1,
+                PlatformRecord::RunCreated(RunCreatedRecord {
+                    spec:         fabro_types::test_support::test_run_spec(),
+                    title:        Some("bootstrap".to_owned()),
+                    parent_id:    None,
+                    retried_from: None,
+                    web_url:      None,
+                }),
+            ),
+            1,
+        );
+        for (seq, (transition, status)) in (2..).zip([
+            (RunLifecycleKind::Runnable, RunStatus::Runnable),
+            (RunLifecycleKind::Starting, RunStatus::Starting),
+            (RunLifecycleKind::Running, RunStatus::Running),
+        ]) {
+            view.fold_platform(
+                &stored(
+                    seq,
+                    PlatformRecord::RunLifecycle(
+                        RunLifecycleRecord::new(transition).with_status(status),
+                    ),
+                ),
+                seq,
+            );
+        }
+        view
+    }
+
+    fn bootstrap_finished(failure: Option<&str>) -> PlatformRecord {
+        PlatformRecord::SandboxBootstrapFinished(SandboxBootstrapFinishedRecord {
+            workspace:   "invocation-0-scope-0".to_owned(),
+            exit_code:   Some(if failure.is_some() { 3 } else { 0 }),
+            duration_ms: 1_200,
+            skipped:     false,
+            timed_out:   false,
+            failure:     failure.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn a_failed_run_after_a_failed_bootstrap_is_a_sandbox_init_failure() {
+        let mut view = created_view();
+        let message = "the bootstrap script .fabro/sandbox/bootstrap.sh exited with 3";
+        view.fold_platform(&stored(5, bootstrap_finished(Some(message))), 5);
+        view.conclude("failed", None, Utc::now());
+
+        let projection = view.projection().expect("a projection");
+        assert_eq!(projection.status, RunStatus::Failed {
+            reason: FailureReason::SandboxInitFailed,
+        });
+        let failure = projection
+            .conclusion
+            .as_ref()
+            .and_then(|conclusion| conclusion.failure.as_ref())
+            .expect("a failure");
+        assert_eq!(failure.detail.message, message);
+    }
+
+    #[test]
+    fn a_failed_run_after_a_successful_bootstrap_stays_a_workflow_error() {
+        let mut view = created_view();
+        view.fold_platform(&stored(5, bootstrap_finished(None)), 5);
+        view.conclude("failed", None, Utc::now());
+        assert_eq!(
+            view.projection().expect("a projection").status,
+            RunStatus::Failed {
+                reason: FailureReason::WorkflowError,
+            }
+        );
+    }
 
     #[test]
     fn a_branch_slot_names_the_fork_firing_and_the_index() {

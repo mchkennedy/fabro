@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 in progress: steps 6 to 8 done. The plan text below
+live tests are written and not run. Phase 2 in progress: steps 6 to 10 done. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1118,3 +1118,61 @@ live):
   "Docker, Daytona or Boat" except in the install wizard. The terminal's
   SSH button stays hidden for Boat. The sandbox tab ("Open in Boat", the
   desktop tab) is step 11.
+- **Step 9, the scenarios run only with `--run-ignored`.** The `boat_`
+  variants of `sandbox_tests!` are `live("BOAT_API_KEY")`, so a plain
+  `cargo nextest run` lists none of them. Each makes its own isolated server,
+  adds the key and a `boat` environment (size small, auto-stop 20 minutes)
+  through the API, runs the scenario, deletes every run with `force=true`,
+  and then lists Boat sandboxes by the `petri.run` label and fails on any
+  left, even when the scenario itself failed. Not run (no account).
+- **Step 10, the records name the workspace, not the sandbox.**
+  `sandbox.bootstrap.started` carries `{workspace, path, script_sha}`,
+  `output` carries `{workspace, chunk}`, and `finished` carries
+  `{workspace, exit_code, duration_ms, skipped, timed_out, failure}`. The
+  hook knows the workspace it acquired, not a sandbox id, and the workspace
+  is what a run's records already key on. `failure` holds the message the
+  run fails with (the last 20 lines of output), so readers need not join the
+  output chunks.
+- **Step 10, how the script runs.** It is two `ExecEnv::spawn` calls, not
+  one wrapper. A probe computes the script's SHA-256 and answers `absent`,
+  `stamped <sha>` or `pending <sha>` (`sha256sum`, or `shasum -a 256`). Only
+  `pending` runs the script, with `bash -- <path>`, as `ProcessSpec` with
+  line output and the timeout. The stamp
+  (`$HOME/.cache/fabro/bootstrap/<sha>`) is written by the run command after
+  a zero exit. A stamped machine still writes `started` and `finished
+  {skipped: true}`, so the timeline says it was skipped; an absent script
+  writes nothing. The environment's `env` reaches the script the way it
+  reaches every command: through the driver's env for the sandbox, not an
+  argument of the hook's.
+- **Step 10, the run fails as `sandbox_init_failed`** through the
+  projection: `FoldState` keeps the first failed bootstrap, and `conclude`
+  turns a `workflow_error` that follows it into `sandbox_init_failed` with
+  the bootstrap's failure as the message. `finished_run_result` and the
+  engine's own outcome are unchanged; only the projected run says
+  `sandbox_init_failed`. `RunProjection` gained no bootstrap field: the CLI
+  and the web app read the records from the stream.
+- **Step 10, the tests use snapshots, not resume and fork.** `fake_boat`
+  gained saved snapshots (`FakeBoat::save_snapshot`; a create from an
+  unknown one answers 404 `snapshot_not_found`, as Boat does). The hook
+  tests start a machine from a snapshot that has the script, with or
+  without the stamp, which covers what a resume on the same machine and a
+  fork's new machine test: stamped skips, unstamped runs, an edited script
+  runs again. A resume, a fork and a second sandbox in one run go through
+  the same `scope_acquired` call and were not tested separately.
+- **Step 10, web.** The bootstrap is a phase (`kind: "bootstrap"`) after
+  Initializing in the run's waterfall, with its outcome, coloured coral when
+  it failed, and the last 20 lines of output (or the failure) in its
+  popover, updated as the stream is. Its lines are in the run's log as
+  stage lines labelled `bootstrap`.
+- **Step 10, the scaffold.** `preset::bootstrap_toolchain` emits fixed text
+  per ecosystem. The only repository text in the script is an ecosystem's
+  root and pinned version, in comment headings, with control characters
+  replaced and the root shell-quoted. The Go line reinstalls when
+  `go.mod` pins a version the machine lacks. `just` comes from apt; `make`
+  from `build-essential` in the package list. The ACP block is a commented
+  `npm install -g <adapter>` with no package names, since the repository
+  has no list of adapters to take them from. `fabro repo init --pack
+  minimal` in an initialized project now writes the files that are missing
+  (it used to refuse), and refuses only when every file exists. Both packs
+  print the Boat next step. The server's project setup renders the same
+  files, so it writes the script too.

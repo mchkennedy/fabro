@@ -483,7 +483,7 @@ async fn build_preflight_report(
             false,
         ));
     }
-    run_environment_capability_check(&mut checks, &resolved_run);
+    run_environment_capability_check(&mut checks, &resolved_run, prepared.git.is_some());
     let needs_github_credentials = sandbox_provider.clones_workspace()
         || resolved_run.integrations.github.is_token_requested();
     let github_app = if needs_github_credentials {
@@ -623,8 +623,13 @@ fn clone_disabled_for_provider(
     provider.clones_workspace() && !resolved_run.clone.enabled
 }
 
-fn run_environment_capability_check(checks: &mut Vec<CheckResult>, resolved_run: &RunNamespace) {
-    let warnings = environment_capability_warnings(resolved_run);
+fn run_environment_capability_check(
+    checks: &mut Vec<CheckResult>,
+    resolved_run: &RunNamespace,
+    has_repository: bool,
+) {
+    let mut warnings = environment_capability_warnings(resolved_run);
+    warnings.extend(bootstrap_checkout_warning(resolved_run, has_repository));
     if warnings.is_empty() {
         return;
     }
@@ -692,6 +697,19 @@ fn environment_capability_warnings(resolved_run: &RunNamespace) -> Vec<String> {
         }
     }
     warnings
+}
+
+/// A Boat environment runs the repository's bootstrap script from the
+/// checkout, so a run with no checkout prepares its machine with nothing.
+fn bootstrap_checkout_warning(resolved_run: &RunNamespace, has_repository: bool) -> Option<String> {
+    let bootstrap = resolved_run.environment.bootstrap()?;
+    if has_repository && resolved_run.clone.enabled {
+        return None;
+    }
+    Some(format!(
+        "{} provider runs {} from the run's checkout, and this run has none, so the machine is not bootstrapped",
+        resolved_run.environment.provider, bootstrap.path
+    ))
 }
 
 fn repository_access_details(request: &GitRemoteRefCheck) -> Vec<CheckDetail> {
@@ -1839,6 +1857,26 @@ enabled = {clone_enabled}
         assert_eq!(environment_capability_warnings(&resolved), vec![
             "docker provider ignores cwd".to_string()
         ]);
+    }
+
+    #[test]
+    fn a_boat_run_without_a_checkout_is_warned_its_bootstrap_will_not_run() {
+        let mut resolved = RunNamespace::default();
+        resolved.environment.provider = SandboxProviderKind::BOAT;
+
+        let warning = bootstrap_checkout_warning(&resolved, false).unwrap();
+        assert!(warning.contains(".fabro/sandbox/bootstrap.sh"), "{warning}");
+        resolved.clone.enabled = false;
+        assert!(bootstrap_checkout_warning(&resolved, true).is_some());
+        resolved.clone.enabled = true;
+        assert_eq!(bootstrap_checkout_warning(&resolved, true), None);
+    }
+
+    #[test]
+    fn only_a_boat_run_is_warned_about_its_bootstrap() {
+        let mut resolved = RunNamespace::default();
+        resolved.environment.provider = SandboxProviderKind::DOCKER;
+        assert_eq!(bootstrap_checkout_warning(&resolved, false), None);
     }
 
     #[test]

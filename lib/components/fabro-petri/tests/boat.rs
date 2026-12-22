@@ -161,6 +161,7 @@ async fn a_boat_run_creates_one_bounded_machine_without_account_secrets() {
 #[tokio::test]
 async fn a_boat_run_starts_from_the_environments_snapshot() {
     let fake = FakeBoat::start().await;
+    fake.save_snapshot("team-snapshot", &[]);
     let outcome = run_on_boat(
         &fake,
         EnvironmentImageSettings {
@@ -282,4 +283,239 @@ async fn a_boat_run_without_a_key_fails_with_a_hint() {
     assert_eq!(outcome.status, RunStatus::Failed);
     let failure = outcome.failure.unwrap_or_default();
     assert!(failure.contains("BOAT_API_KEY"), "{failure}");
+}
+
+/// The bootstrap tests: a run on the fake with Fabro's hooks installed and
+/// the repository's script in the snapshot the machine starts from (a run
+/// with no GitHub source has no checkout to bring it).
+mod bootstrap {
+    use fabro_petri::bootstrap::BootstrapSpec;
+    use fabro_petri::checkpoint::RunGitSettings;
+    use fabro_petri::hooks::HooksSpec;
+    use fabro_petri::test_support::MemoryPlatformRecords;
+    use fabro_store::{ArtifactStore, PlatformRecord};
+    use fabro_types::RunId;
+    use object_store::memory::InMemory;
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    const SCRIPT_PATH: &str = "workspace/.fabro/sandbox/bootstrap.sh";
+
+    fn sha(script: &str) -> String {
+        hex::encode(Sha256::digest(script.as_bytes()))
+    }
+
+    struct Bootstrapped {
+        outcome: engine::RunOutcome,
+        records: Vec<PlatformRecord>,
+    }
+
+    async fn run(fake: &FakeBoat, snapshot: Option<&str>, timeout: Duration) -> Bootstrapped {
+        let runtime = RuntimeSpec {
+            sandbox: boat_config(fake),
+            ..RuntimeSpec::default()
+        };
+        let graphs = support::admit(
+            &[
+                ("workflow.toml", support::SETTINGS),
+                (
+                    "workflow.fabro",
+                    r#"digraph Smoke {
+                        start [shape=Mdiamond]
+                        work [shape=parallelogram, script="test -f $HOME/prepared && echo ready > ready.txt"]
+                        exit [shape=Msquare]
+                        start -> work -> exit
+                    }"#,
+                ),
+            ],
+            Launch::default(),
+            &runtime,
+        );
+        let root = tempfile::tempdir().expect("a temporary run directory");
+        let run_id = RunId::new();
+        let records = Arc::new(MemoryPlatformRecords::new());
+        let mut request = support::run_request(
+            &run_id.to_string(),
+            root.path(),
+            graphs,
+            Arc::new(MemoryRunStore::new()),
+            runtime,
+            support::no_questions(Arc::new(support::Silent)),
+        );
+        request.provider = SandboxProviderKind::BOAT;
+        request.image = EnvironmentImageSettings {
+            snapshot: snapshot.map(str::to_owned),
+            ..EnvironmentImageSettings::default()
+        };
+        request.hooks = Some(HooksSpec {
+            records:         records.clone(),
+            // A Boat run with no GitHub source: its workspace is in the
+            // sandbox and takes no checkpoints.
+            git:             RunGitSettings {
+                host_workspaces: false,
+                ..RunGitSettings::default()
+            },
+            artifacts:       Vec::new(),
+            test_gates:      None,
+            artifact_writer: Arc::new(fabro_petri::artifacts::StoreArtifactWriter::new(
+                ArtifactStore::new(Arc::new(InMemory::new()), "bootstrap-test"),
+            )),
+            source:          None,
+            publisher:       None,
+            bootstrap:       Some(BootstrapSpec {
+                path: ".fabro/sandbox/bootstrap.sh".to_owned(),
+                timeout,
+            }),
+        });
+        let outcome = engine::run(request).await.expect("the run finishes");
+        let records = records
+            .records(&run_id)
+            .into_iter()
+            .map(|stored| stored.record)
+            .filter(|record| record.kind().to_string().starts_with("sandbox.bootstrap."))
+            .collect();
+        Bootstrapped { outcome, records }
+    }
+
+    fn finished(
+        records: &[PlatformRecord],
+    ) -> &fabro_store::platform_records::SandboxBootstrapFinishedRecord {
+        match records.last() {
+            Some(PlatformRecord::SandboxBootstrapFinished(record)) => record,
+            other => panic!("the last bootstrap record is not a finish: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_script_prepares_a_new_machine_and_leaves_its_stamp() {
+        let fake = FakeBoat::start().await;
+        let script = "set -euo pipefail\necho preparing\ntouch \"$HOME/prepared\"\n";
+        fake.save_snapshot("with-script", &[(SCRIPT_PATH, script.as_bytes())]);
+
+        let run = run(&fake, Some("with-script"), Duration::from_secs(60)).await;
+        assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
+
+        let PlatformRecord::SandboxBootstrapStarted(started) = &run.records[0] else {
+            panic!("{:?}", run.records);
+        };
+        assert_eq!(started.script_sha, sha(script));
+        assert_eq!(started.path, ".fabro/sandbox/bootstrap.sh");
+        assert!(
+            run.records.iter().any(|record| matches!(
+                record,
+                PlatformRecord::SandboxBootstrapOutput(output) if output.chunk.contains("preparing")
+            )),
+            "{:?}",
+            run.records
+        );
+        let finish = finished(&run.records);
+        assert!(finish.succeeded() && !finish.skipped, "{finish:?}");
+        assert_eq!(finish.exit_code, Some(0));
+
+        let home = fake
+            .home(&fake.sandbox_ids()[0])
+            .expect("the machine's home");
+        assert!(
+            home.join(format!(".cache/fabro/bootstrap/{}", sha(script)))
+                .exists()
+        );
+        assert!(
+            home.join("workspace/ready.txt").exists(),
+            "the stage ran after it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_machine_with_the_scripts_stamp_skips_it() {
+        let fake = FakeBoat::start().await;
+        let script = "touch \"$HOME/ran-again\"\n";
+        let stamp = format!(".cache/fabro/bootstrap/{}", sha(script));
+        fake.save_snapshot("bootstrapped", &[
+            (SCRIPT_PATH, script.as_bytes()),
+            (stamp.as_str(), b""),
+            ("prepared", b""),
+        ]);
+
+        let run = run(&fake, Some("bootstrapped"), Duration::from_secs(60)).await;
+        assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
+        assert_eq!(run.records.len(), 2, "{:?}", run.records);
+        assert!(finished(&run.records).skipped);
+        let home = fake
+            .home(&fake.sandbox_ids()[0])
+            .expect("the machine's home");
+        assert!(!home.join("ran-again").exists());
+    }
+
+    #[tokio::test]
+    async fn an_edited_script_runs_again_on_a_stamped_machine() {
+        let fake = FakeBoat::start().await;
+        let old = "touch \"$HOME/prepared\"\n";
+        let new = "touch \"$HOME/prepared\" \"$HOME/edited\"\n";
+        let stamp = format!(".cache/fabro/bootstrap/{}", sha(old));
+        fake.save_snapshot("old-stamp", &[
+            (SCRIPT_PATH, new.as_bytes()),
+            (stamp.as_str(), b""),
+        ]);
+
+        let run = run(&fake, Some("old-stamp"), Duration::from_secs(60)).await;
+        assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
+        assert!(!finished(&run.records).skipped);
+        let home = fake
+            .home(&fake.sandbox_ids()[0])
+            .expect("the machine's home");
+        assert!(home.join("edited").exists());
+    }
+
+    #[tokio::test]
+    async fn no_script_means_no_records() {
+        let fake = FakeBoat::start().await;
+        fake.save_snapshot("prepared-by-hand", &[("prepared", b"")]);
+        let run = run(&fake, Some("prepared-by-hand"), Duration::from_secs(60)).await;
+        assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
+        assert!(run.records.is_empty(), "{:?}", run.records);
+    }
+
+    #[tokio::test]
+    async fn a_failing_script_fails_the_run_with_its_last_output() {
+        let fake = FakeBoat::start().await;
+        let script = "echo installing\necho 'E: Unable to locate package nope' >&2\nexit 3\n";
+        fake.save_snapshot("broken", &[(SCRIPT_PATH, script.as_bytes())]);
+
+        let run = run(&fake, Some("broken"), Duration::from_secs(60)).await;
+        assert_eq!(run.outcome.status, RunStatus::Failed, "{:?}", run.outcome);
+        let finish = finished(&run.records);
+        assert_eq!(finish.exit_code, Some(3));
+        let failure = finish.failure.as_deref().unwrap_or_default();
+        assert!(failure.contains("exited with 3"), "{failure}");
+        assert!(
+            failure.contains("Unable to locate package nope"),
+            "{failure}"
+        );
+        let home = fake
+            .home(&fake.sandbox_ids()[0])
+            .expect("the machine's home");
+        assert!(
+            !home
+                .join(format!(".cache/fabro/bootstrap/{}", sha(script)))
+                .exists(),
+            "a failed script leaves no stamp"
+        );
+        assert!(!home.join("workspace/ready.txt").exists(), "no stage ran");
+    }
+
+    #[tokio::test]
+    async fn a_script_that_runs_too_long_is_stopped_and_fails_the_run() {
+        let fake = FakeBoat::start().await;
+        let script = "echo started\nsleep 30\n";
+        fake.save_snapshot("slow", &[(SCRIPT_PATH, script.as_bytes())]);
+
+        let run = run(&fake, Some("slow"), Duration::from_secs(2)).await;
+        assert_eq!(run.outcome.status, RunStatus::Failed, "{:?}", run.outcome);
+        let finish = finished(&run.records);
+        assert!(finish.timed_out, "{finish:?}");
+        let failure = finish.failure.as_deref().unwrap_or_default();
+        assert!(failure.contains("did not finish within 2s"), "{failure}");
+        assert!(failure.contains("started"), "{failure}");
+    }
 }

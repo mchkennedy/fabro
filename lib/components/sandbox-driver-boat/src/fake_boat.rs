@@ -201,6 +201,9 @@ struct FakeState {
     requests:    Vec<RecordedRequest>,
     failures:    Vec<InjectedFailure>,
     desktop:     HashMap<String, usize>,
+    /// Saved snapshots by name: the files a machine created `from` one
+    /// starts with in its home, by path relative to the home.
+    snapshots:   HashMap<String, Vec<(PathBuf, Vec<u8>)>>,
 }
 
 struct FakeSandbox {
@@ -401,6 +404,20 @@ impl FakeBoat {
             .sandboxes
             .get(id)
             .map_or(0, |sandbox| sandbox.connections.load(Ordering::SeqCst))
+    }
+
+    /// Saves a snapshot named `name` holding `files` (paths relative to
+    /// the home): a sandbox created `from` it starts with them, as a Boat
+    /// machine from a saved snapshot starts with its disk. A create from an
+    /// unknown snapshot answers `404`.
+    pub fn save_snapshot(&self, name: &str, files: &[(&str, &[u8])]) {
+        self.inner.lock().snapshots.insert(
+            name.to_owned(),
+            files
+                .iter()
+                .map(|(path, bytes)| (PathBuf::from(path), bytes.to_vec()))
+                .collect(),
+        );
     }
 
     /// The sandbox's `$HOME` on this computer.
@@ -783,6 +800,10 @@ fn with_sandbox(
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the fake seeds a new home from a saved snapshot synchronously, under its state lock"
+)]
 fn create(
     options: &FakeOptions,
     state: &mut FakeState,
@@ -802,6 +823,21 @@ fn create(
     if body.get("network").is_some() && !options.network_controls {
         return plan_required();
     }
+    let seed = match body.get("from").and_then(Value::as_str) {
+        None => Vec::new(),
+        Some(name) => match state.snapshots.get(name) {
+            Some(files) => files.clone(),
+            None => {
+                return error(
+                    404,
+                    "snapshot_not_found",
+                    "no saved snapshot with that name",
+                    None,
+                    Value::Null,
+                );
+            }
+        },
+    };
     let ttl = match body.get("ttlSeconds") {
         Some(Value::Number(ttl)) => ttl.as_u64().unwrap_or(0),
         Some(Value::Null) => 0,
@@ -823,6 +859,13 @@ fn create(
         .prefix("fake-boat-home-")
         .tempdir()
         .expect("making a fake Boat home");
+    for (path, bytes) in seed {
+        let path = home.path().join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("seeding a fake Boat home");
+        }
+        std::fs::write(path, bytes).expect("seeding a fake Boat home");
+    }
     let network = body.get("network").map(|network| {
         (
             network

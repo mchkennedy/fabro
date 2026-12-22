@@ -8,6 +8,95 @@ use serde::{Deserialize, Serialize};
 
 use crate::profile::{Command, CommandSource, Commands, Confidence, Ecosystem, EcosystemKind};
 
+/// The commands `.fabro/sandbox/bootstrap.sh` runs to give a Boat machine an
+/// ecosystem's toolchain, one per line.
+///
+/// Unlike [`Commands::toolchain`], which a setup node runs in every sandbox,
+/// these prepare the machine and nothing else: a pinned Rust channel is
+/// installed even where a Rust already is (Boat machines have one), and
+/// nothing is written into the workspace (no `.venv`; dependencies stay with
+/// the setup node). Each line is safe to run twice. The script defines `$s`
+/// as `sudo` when there is one.
+#[must_use]
+pub fn bootstrap_toolchain(ecosystem: &Ecosystem) -> Vec<String> {
+    let pinned = ecosystem
+        .toolchain
+        .as_deref()
+        .filter(|version| is_safe_name(version));
+    let manager = ecosystem.package_manager.as_deref().unwrap_or_default();
+    match ecosystem.kind {
+        EcosystemKind::Rust => {
+            let mut lines = match pinned {
+                Some(version) => vec![
+                    "command -v rustup >/dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none && $s ln -sf \"$HOME\"/.cargo/bin/* /usr/local/bin/; }".to_string(),
+                    format!(
+                        "rustup toolchain list | grep -q '^{version}-' || rustup toolchain install {version} --profile minimal --component rustfmt,clippy"
+                    ),
+                ],
+                None => vec![
+                    "command -v cargo >/dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && $s ln -sf \"$HOME\"/.cargo/bin/* /usr/local/bin/; }".to_string(),
+                ],
+            };
+            let nextest = ecosystem
+                .commands
+                .test
+                .as_ref()
+                .is_some_and(|test| test.run.contains("nextest"));
+            if nextest {
+                lines.push(
+                    "cargo nextest --version >/dev/null 2>&1 || cargo install cargo-nextest --locked"
+                        .to_string(),
+                );
+            }
+            lines
+        }
+        EcosystemKind::Node => {
+            let mut lines = vec![
+                "command -v node >/dev/null || { curl -fsSL https://deb.nodesource.com/setup_22.x | $s bash - && $s apt-get install -y nodejs; }".to_string(),
+            ];
+            match manager {
+                "pnpm" | "yarn" => {
+                    lines.push(format!("command -v {manager} >/dev/null || $s corepack enable"));
+                }
+                "bun" => lines.push(
+                    "command -v bun >/dev/null || { curl -fsSL https://bun.sh/install | bash && $s ln -sf \"$HOME\"/.bun/bin/bun /usr/local/bin/bun; }".to_string(),
+                ),
+                _ => {}
+            }
+            lines
+        }
+        EcosystemKind::Python => match manager {
+            "uv" => vec![
+                "command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh && $s ln -sf \"$HOME\"/.local/bin/uv /usr/local/bin/uv; }".to_string(),
+            ],
+            "poetry" => vec![
+                "command -v poetry >/dev/null || { curl -sSL https://install.python-poetry.org | python3 - && $s ln -sf \"$HOME\"/.local/bin/poetry /usr/local/bin/poetry; }".to_string(),
+            ],
+            _ => vec![
+                "command -v python3 >/dev/null || $s apt-get install -y python3 python3-venv python3-pip".to_string(),
+            ],
+        },
+        EcosystemKind::Go => {
+            let install = |version: &str| {
+                format!(
+                    "{{ $s rm -rf /usr/local/go && curl -fsSL https://go.dev/dl/go{version}.linux-$(dpkg --print-architecture).tar.gz | $s tar -C /usr/local -xz && $s ln -sf /usr/local/go/bin/* /usr/local/bin/; }}"
+                )
+            };
+            match pinned {
+                Some(version) => vec![format!(
+                    "{{ command -v go >/dev/null && go version | grep -q 'go{version} '; }} || {}",
+                    install(version)
+                )],
+                None => vec![format!("command -v go >/dev/null || {}", install("1.23.0"))],
+            }
+        }
+        EcosystemKind::TaskRunner => match manager {
+            "just" => vec!["command -v just >/dev/null || $s apt-get install -y just".to_string()],
+            _ => Vec::new(),
+        },
+    }
+}
+
 /// Links freshly installed tools into `/usr/local/bin`. Sandbox commands run
 /// in a non-login shell, so an installer's edits to a shell profile never
 /// reach `PATH`.

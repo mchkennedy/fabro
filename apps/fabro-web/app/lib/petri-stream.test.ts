@@ -6,6 +6,7 @@ import type { RunStreamItem } from "@qltysh/fabro-api-client";
 import { makePebbleItem, makePetriItem } from "./test-utils";
 import type { UnknownRecord } from "./unknown";
 import {
+  BOOTSTRAP_LOG_LABEL,
   acpTranscriptOf,
   agentEnvelopesOf,
   commandOutcomeOf,
@@ -267,6 +268,89 @@ describe("run phases", () => {
     const terminal = parallel.stream.filter(isTerminalLifecycleItem);
     expect(terminal).toHaveLength(1);
     expect(terminal[0]).toBe(parallel.stream[parallel.stream.length - 1]);
+  });
+});
+
+function platformItem(seq: number, recordedAt: number, record: UnknownRecord): RunStreamItem {
+  return {
+    run_id: "run", stream_seq: seq, kind: "platform", id: String(seq), recorded_at: recordedAt,
+    item: { seq, recorded_at: recordedAt, record, position: { execution: 0, firing: 1 } },
+  };
+}
+
+const WORKSPACE = "ws-1";
+
+function bootstrapStream(finished: UnknownRecord | null): RunStreamItem[] {
+  const items = [
+    platformItem(1, 1_000, { kind: "run.lifecycle", transition: "starting" }),
+    platformItem(2, 2_000, {
+      kind: "sandbox.bootstrap.started",
+      workspace: WORKSPACE,
+      path: ".fabro/sandbox/bootstrap.sh",
+      script_sha: "a".repeat(64),
+    }),
+    platformItem(3, 3_000, { kind: "sandbox.bootstrap.output", workspace: WORKSPACE, chunk: "installing rust\ninstalling node\n" }),
+    platformItem(4, 4_000, { kind: "sandbox.bootstrap.output", workspace: WORKSPACE, chunk: "done\n" }),
+  ];
+  if (finished) {
+    items.push(platformItem(5, 9_000, { kind: "sandbox.bootstrap.finished", workspace: WORKSPACE, ...finished }));
+  }
+  return items;
+}
+
+describe("sandbox bootstrap", () => {
+  test("the bootstrap is a phase after the run starts, with its duration and output", () => {
+    const phases = deriveRunPhasesFromStream(
+      bootstrapStream({ exit_code: 0, duration_ms: 7_000, skipped: false, timed_out: false }),
+      new Date(0).toISOString(),
+    );
+    expect(phases.map((phase) => phase.kind)).toEqual(["submitted", "initializing", "bootstrap"]);
+    const bootstrap = phases[2];
+    expect(bootstrap.label).toBe("Bootstrap");
+    expect(bootstrap.startMs).toBe(2_000);
+    expect(bootstrap.endMs).toBe(9_000);
+    expect(bootstrap.outcome).toBe("succeeded");
+    expect(bootstrap.output).toBe("installing rust\ninstalling node\ndone");
+  });
+
+  test("a running bootstrap is open and shows the output so far", () => {
+    const [bootstrap] = deriveRunPhasesFromStream(bootstrapStream(null), new Date(0).toISOString())
+      .filter((phase) => phase.kind === "bootstrap");
+    expect(bootstrap.endMs).toBeNull();
+    expect(bootstrap.outcome).toBeUndefined();
+    expect(bootstrap.output).toContain("done");
+  });
+
+  test("a failed bootstrap shows its failure", () => {
+    const [bootstrap] = deriveRunPhasesFromStream(
+      bootstrapStream({ exit_code: 2, duration_ms: 7_000, skipped: false, timed_out: false, failure: "bootstrap.sh exited with 2: done" }),
+      new Date(0).toISOString(),
+    ).filter((phase) => phase.kind === "bootstrap");
+    expect(bootstrap.outcome).toBe("failed");
+    expect(bootstrap.output).toBe("bootstrap.sh exited with 2: done");
+  });
+
+  test("a skipped bootstrap says so", () => {
+    const stream = [
+      platformItem(1, 1_000, { kind: "sandbox.bootstrap.started", workspace: WORKSPACE, path: "p", script_sha: "b".repeat(64) }),
+      platformItem(2, 1_010, { kind: "sandbox.bootstrap.finished", workspace: WORKSPACE, duration_ms: 0, skipped: true, timed_out: false }),
+    ];
+    const [bootstrap] = deriveRunPhasesFromStream(stream, new Date(0).toISOString())
+      .filter((phase) => phase.kind === "bootstrap");
+    expect(bootstrap.outcome).toBe("skipped");
+    expect(bootstrap.output).toBeUndefined();
+  });
+
+  test("a run with no script has no bootstrap phase", () => {
+    const phases = deriveRunPhasesFromStream(parallel.stream, new Date(parallel.stream[0].recorded_at).toISOString());
+    expect(phases.some((phase) => phase.kind === "bootstrap")).toBe(false);
+  });
+
+  test("the script's output is in the log, one line per row, under the bootstrap label", () => {
+    const lines = stepLogLinesOf(bootstrapStream(null));
+    expect(lines.map((line) => line.line)).toEqual(["installing rust", "installing node", "done"]);
+    expect(lines.every((line) => line.stageLabel === BOOTSTRAP_LOG_LABEL)).toBe(true);
+    expect(lines.map((line) => `${line.seq}:${line.part}`)).toEqual(["3:0", "3:1", "4:0"]);
   });
 });
 

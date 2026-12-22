@@ -231,7 +231,7 @@ export function buildLogRows(
     if (takeStep) {
       out.push({
         source: "stage",
-        key: `s:${step.seq}`,
+        key: `s:${step.seq}:${step.part ?? 0}`,
         tsMs: step.recordedAt,
         entry: step,
         text: stageLogText(step),

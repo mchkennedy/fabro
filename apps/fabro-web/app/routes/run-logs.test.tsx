@@ -71,6 +71,19 @@ describe("buildLogRows", () => {
     expect(buildLogRows("", [])).toEqual([]);
   });
 
+  test("gives each line of one bootstrap chunk its own row", () => {
+    const lines = [0, 1].map((part) => ({
+      seq: 9,
+      recordedAt: 1_000,
+      stageLabel: "bootstrap",
+      stream: "stdout" as const,
+      line: `line ${part}`,
+      part,
+    }));
+    const keys = buildLogRows(null, lines).map((row) => row.key);
+    expect(new Set(keys).size).toBe(2);
+  });
+
   test("tags a step line with its timestamp, stream and stage", () => {
     expect(stageLogText(STEP_LINES[1])).toBe(
       "2026-04-09T12:00:03.000Z  stderr  build@1: error[E0308]: mismatched types",

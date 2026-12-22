@@ -56,12 +56,17 @@ fn repo_init_creates_project_toml_and_hello_workflow() {
     ----- stdout -----
     ----- stderr -----
       ✔ .fabro/project.toml
+      ✔ .fabro/sandbox/bootstrap.sh
       ✔ .fabro/workflows/hello/workflow.fabro
       ✔ .fabro/workflows/hello/workflow.toml
 
     Project initialized! Run a workflow with:
 
       fabro run hello
+
+    To run on Boat, create a Boat environment in Settings → Environments and run with
+      --environment <id>
+    .fabro/sandbox/bootstrap.sh prepares each new Boat machine.
 
       ! No git remote found — skipping GitHub check
       Run `git remote add origin <url>`, then `gh auth login` or `fabro install` to configure GitHub access
@@ -112,7 +117,7 @@ fn repo_init_creates_project_toml_and_hello_workflow() {
 }
 
 #[test]
-fn repo_init_rejects_already_initialized_repo() {
+fn repo_init_adds_the_missing_files_to_an_initialized_repo() {
     let context = test_context!();
     context.git_init();
     std::fs::create_dir_all(context.temp_dir.join(".fabro")).unwrap();
@@ -121,6 +126,44 @@ fn repo_init_rejects_already_initialized_repo() {
         "_version = 1\n",
     )
     .unwrap();
+
+    let mut cmd = context.command();
+    cmd.args(["repo", "init"]);
+
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ----- stderr -----
+      ✔ .fabro/sandbox/bootstrap.sh
+      ✔ .fabro/workflows/hello/workflow.fabro
+      ✔ .fabro/workflows/hello/workflow.toml
+      - .fabro/project.toml (exists, kept)
+
+    Project initialized! Run a workflow with:
+
+      fabro run hello
+
+    To run on Boat, create a Boat environment in Settings → Environments and run with
+      --environment <id>
+    .fabro/sandbox/bootstrap.sh prepares each new Boat machine.
+
+      ! No git remote found — skipping GitHub check
+      Run `git remote add origin <url>`, then `gh auth login` or `fabro install` to configure GitHub access
+    ");
+}
+
+#[test]
+fn repo_init_rejects_a_repo_with_every_file() {
+    let context = test_context!();
+    context.git_init();
+    let mut first = context.command();
+    first.args(["repo", "init"]);
+    first.assert().success();
+    assert!(
+        read(&context, ".fabro/sandbox/bootstrap.sh").contains("set -euo pipefail"),
+        "the first init writes the bootstrap script"
+    );
 
     let mut cmd = context.command();
     cmd.args(["repo", "init"]);
@@ -179,6 +222,7 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
       ✔ docs/specs/TEMPLATE.md
       ✔ .fabro/README.md
       ✔ .fabro/project.toml
+      ✔ .fabro/sandbox/bootstrap.sh
       ✔ .fabro/workflows/_shared/checks.fabro
       ✔ .fabro/workflows/_shared/setup.fabro
       ✔ .fabro/workflows/architecture/workflow.fabro
@@ -213,6 +257,10 @@ fn init_creates_a_new_project_with_the_sdlc_workflows() {
       fabro run deliver -I slug=<name> -I request="<what you want>"
 
     See .fabro/README.md for each workflow and the review gates.
+
+    To run on Boat, create a Boat environment in Settings → Environments and run with
+      --environment <id>
+    .fabro/sandbox/bootstrap.sh prepares each new Boat machine.
     "#);
 
     assert!(context.temp_dir.join("demo/.git").is_dir());

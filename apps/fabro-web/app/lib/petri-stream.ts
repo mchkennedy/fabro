@@ -341,6 +341,7 @@ const PHASE_LABEL: Record<RunPhaseKind, string> = {
   pending: "Pending",
   runnable: "Runnable",
   initializing: "Initializing",
+  bootstrap: "Bootstrap",
 };
 
 const TERMINAL_TRANSITIONS: ReadonlySet<string> = new Set(["succeeded", "failed", "dead"]);
@@ -431,7 +432,50 @@ export function deriveRunPhasesFromStream(
       endMs: runningMs ?? terminalMs,
     });
   }
+  const bootstrap = bootstrapPhaseOf(stream);
+  if (bootstrap) phases.push(bootstrap);
   return phases;
+}
+
+/** How many of the bootstrap script's last lines the timeline keeps. */
+const BOOTSTRAP_TAIL_LINES = 20;
+
+/**
+ * The run's bootstrap phase, from the `sandbox.bootstrap.*` records Fabro
+ * writes when it prepares a Boat machine with the repository's script: the
+ * first script's start, its end, how it ended and the tail of its output.
+ */
+export function bootstrapPhaseOf(stream: PetriStream): RunPhase | null {
+  let startMs: number | null = null;
+  let endMs: number | null = null;
+  let outcome: RunPhase["outcome"];
+  let failure: string | undefined;
+  let output = "";
+  for (const item of stream) {
+    const kind = platformRecordKind(item);
+    if (kind === "sandbox.bootstrap.started") {
+      startMs ??= item.recorded_at;
+    } else if (kind === "sandbox.bootstrap.output" && startMs != null && endMs == null) {
+      output += getString(record(item), "chunk") ?? "";
+    } else if (kind === "sandbox.bootstrap.finished" && startMs != null && endMs == null) {
+      const rec = record(item);
+      endMs = item.recorded_at;
+      failure = getString(rec, "failure");
+      outcome = failure ? "failed" : rec?.skipped === true ? "skipped" : "succeeded";
+    }
+  }
+  if (startMs == null) return null;
+  const tail = output.replace(/\n$/, "").split("\n").slice(-BOOTSTRAP_TAIL_LINES).join("\n");
+  const phase: RunPhase = {
+    kind: "bootstrap",
+    label: PHASE_LABEL.bootstrap,
+    startMs,
+    endMs,
+  };
+  if (outcome) phase.outcome = outcome;
+  const shown = failure ?? tail;
+  if (shown) phase.output = shown;
+  return phase;
 }
 
 // ── Debug rows ──────────────────────────────────────────────────────────
@@ -1008,12 +1052,38 @@ export interface StepLogLine {
   stageLabel: string | null;
   stream: "stdout" | "stderr";
   line: string;
+  /** The line's place in its item, when one item holds several lines. */
+  part?: number;
 }
 
-/** The step log lines of a run's stream, in stream order. */
+/** The stage label the log gives a sandbox's bootstrap script. */
+export const BOOTSTRAP_LOG_LABEL = "bootstrap";
+
+/**
+ * The step log lines of a run's stream, in stream order, with the lines of
+ * the sandbox's bootstrap script (`sandbox.bootstrap.output`).
+ */
 export function stepLogLinesOf(stream: PetriStream): StepLogLine[] {
   const out: StepLogLine[] = [];
   for (const item of stream) {
+    if (platformRecordKind(item) === "sandbox.bootstrap.output") {
+      const chunk = getString(record(item), "chunk");
+      if (!chunk) continue;
+      chunk
+        .replace(/\n$/, "")
+        .split("\n")
+        .forEach((line, part) => {
+          out.push({
+            seq: item.stream_seq,
+            recordedAt: item.recorded_at,
+            stageLabel: BOOTSTRAP_LOG_LABEL,
+            stream: "stdout",
+            line,
+            part,
+          });
+        });
+      continue;
+    }
     if (petriEventName(item) !== "step.progress.recorded") continue;
     const log = getObject(getObject(petriBody(item), "ev"), "log");
     if (!log) continue;

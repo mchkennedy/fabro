@@ -24,4 +24,5 @@ toml.workspace = true
 
 [dev-dependencies]
 fabro-dot = { path = "../fabro-dot" }
+insta.workspace = true
 tempfile = "3"

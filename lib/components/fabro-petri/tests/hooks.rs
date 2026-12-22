@@ -153,6 +153,7 @@ impl Harness {
             artifact_writer: Arc::new(StoreArtifactWriter::new(self.artifact_store.clone())),
             source:          self.source.clone(),
             publisher:       self.publisher.clone(),
+            bootstrap:       None,
         }
     }
 

@@ -80,5 +80,7 @@ fabro-test.workspace = true
 fabro-types = { path = "../../foundation/fabro-types", features = ["test-support"] }
 petri_testkit.workspace = true
 tempfile = "3"
+sha2 = { workspace = true }
+hex = { workspace = true }
 lithos-llm = { workspace = true, features = ["runtime"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -2765,6 +2765,7 @@ dependencies = [
  "fabro-vault",
  "fabro-workflow",
  "futures-util",
+ "hex",
  "httpmock",
  "lithos-llm",
  "object_store",
@@ -2784,6 +2785,7 @@ dependencies = [
  "sandbox-driver-host",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "smol_str",
  "sqlx",
  "tempfile",
@@ -2870,6 +2872,7 @@ name = "fabro-scaffold"
 version = "0.449.0-nightly.0"
 dependencies = [
  "fabro-dot",
+ "insta",
  "minijinja",
  "rust-embed",
  "serde",
