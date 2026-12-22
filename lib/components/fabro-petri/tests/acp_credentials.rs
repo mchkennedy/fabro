@@ -202,7 +202,8 @@ async fn run_as(user: ActingUser) -> Ran {
         .iter()
         .map(|event| serde_json::to_value(event).expect("an event serializes"))
         .collect();
-    let seen = std::fs::read_to_string(&record)
+    let seen = fs::read_to_string(&record)
+        .await
         .ok()
         .map(|text| serde_json::from_str(&text).expect("the record is JSON"));
     Ran {
