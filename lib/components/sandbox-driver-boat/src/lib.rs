@@ -7,8 +7,28 @@
 pub mod client;
 #[expect(
     dead_code,
-    reason = "the provider that maps Boat's errors lands with step 4"
+    reason = "the provider that uses the transport lands with step 4"
 )]
 mod error;
+#[expect(
+    dead_code,
+    reason = "the provider that uses the transport lands with step 4"
+)]
+mod exec;
+#[expect(
+    dead_code,
+    reason = "the provider that uses the transport lands with step 4"
+)]
+mod fs;
+#[expect(
+    dead_code,
+    reason = "the provider that uses the transport lands with step 4"
+)]
+mod pty;
+#[expect(
+    dead_code,
+    reason = "the provider that uses the transport lands with step 4"
+)]
+mod ssh;
 
 pub use client::{BoatClient, BoatConfig, BoatError, DEFAULT_API_URL};
