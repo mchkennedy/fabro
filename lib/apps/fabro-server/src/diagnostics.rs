@@ -648,6 +648,61 @@ fn docker_sandbox_probe_check(probe: Result<(), String>) -> CheckResult {
 }
 
 async fn check_cloud_sandbox(state: &AppState) -> CheckResult {
+    let (daytona, boat) = tokio::join!(check_daytona_sandbox(state), boat_sandbox_probe(state));
+    match boat {
+        Ok(None) => daytona,
+        Ok(Some(probe)) => with_boat_probe(daytona, probe),
+        Err(result) => result,
+    }
+}
+
+/// Boat's answer to the vault's `BOAT_API_KEY`, or `None` when no key is
+/// set: Boat is optional, and a server without it stays as Daytona leaves it.
+async fn boat_sandbox_probe(
+    state: &AppState,
+) -> Result<Option<anyhow::Result<Option<String>>>, CheckResult> {
+    let Some(api_key) = diagnostic_secret(state, "Cloud Sandbox", EnvVars::BOAT_API_KEY).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(state.check_boat_api_key(api_key).await))
+}
+
+/// Daytona's check with Boat's answer folded in: a rejected Boat key fails
+/// the check, and an accepted one passes it when Daytona is not configured.
+fn with_boat_probe(daytona: CheckResult, probe: anyhow::Result<Option<String>>) -> CheckResult {
+    match probe {
+        Err(err) => CheckResult {
+            name:        "Cloud Sandbox".to_string(),
+            status:      CheckStatus::Error,
+            summary:     "Boat credential rejected".to_string(),
+            details:     vec![CheckDetail::new(format!("{err:#}"))],
+            remediation: Some("Verify BOAT_API_KEY value and Boat reachability".to_string()),
+        },
+        Ok(identity) => {
+            let detail = match identity {
+                Some(identity) => format!("Boat configured ({identity})"),
+                None => "Boat configured".to_string(),
+            };
+            match daytona.status {
+                CheckStatus::Warning => CheckResult {
+                    name:        "Cloud Sandbox".to_string(),
+                    status:      CheckStatus::Pass,
+                    summary:     "Boat configured".to_string(),
+                    details:     vec![CheckDetail::new(detail)],
+                    remediation: None,
+                },
+                _ => {
+                    let mut result = daytona;
+                    result.details.push(CheckDetail::new(detail));
+                    result
+                }
+            }
+        }
+    }
+}
+
+async fn check_daytona_sandbox(state: &AppState) -> CheckResult {
     let api_key = match diagnostic_secret(state, "Cloud Sandbox", EnvVars::DAYTONA_API_KEY).await {
         Ok(value) => value,
         Err(result) => return result,

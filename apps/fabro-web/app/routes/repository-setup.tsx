@@ -746,7 +746,7 @@ function OptionsStep({ state, dispatch }: { state: SetupState; dispatch: Dispatc
       <PullRequestsField state={state} dispatch={dispatch} />
       {state.pack === "sdlc" ? <ChangelogField state={state} dispatch={dispatch} /> : null}
       <p className="text-xs/5 text-fg-3">
-        Automatic pull requests need runs in a Docker or Daytona environment.{" "}
+        Automatic pull requests need runs in a Docker, Daytona or Boat environment.{" "}
         <Link to="/settings/environments" className="text-teal-300 hover:text-teal-500">
           Check your environments
         </Link>

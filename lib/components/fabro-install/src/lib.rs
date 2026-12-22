@@ -476,6 +476,10 @@ fn write_sandbox_provider_policy(
             BundledProvider::Local => allow_local,
             BundledProvider::Docker => selection == InstallSandboxSelection::Docker,
             BundledProvider::Daytona => selection == InstallSandboxSelection::Daytona,
+            // The wizard does not offer Boat; it is added from Settings with
+            // its key, so it keeps the resolver's default policy (enabled)
+            // and needs no entry here.
+            BundledProvider::Boat => continue,
         };
         let entry = ensure_table(providers, &provider.to_string())?;
         entry.insert("enabled".to_string(), toml::Value::Boolean(enabled));

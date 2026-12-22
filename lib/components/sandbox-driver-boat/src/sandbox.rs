@@ -14,6 +14,7 @@ use sandbox_driver::{
     Sandbox, SandboxId, SandboxKind, SandboxSpec, SandboxState, SandboxStatus, TransportError, Vnc,
     VncConnection,
 };
+use tokio::task::JoinHandle;
 use tokio::time;
 
 use crate::client::{BoatClient, BoatSandbox, ResumeRequest, UpdateSandboxRequest};
@@ -30,26 +31,29 @@ use crate::ssh::SshPool;
 #[derive(Clone, Debug)]
 pub struct Timing {
     /// Between two reads of a sandbox's state.
-    pub poll_interval:   Duration,
+    pub poll_interval:    Duration,
     /// For a created or resumed sandbox to be ready.
-    pub ready_timeout:   Duration,
+    pub ready_timeout:    Duration,
     /// For a stop to finish.
-    pub stop_timeout:    Duration,
+    pub stop_timeout:     Duration,
     /// For a deletion to finish. The sandbox is gone from every list as soon
     /// as Boat accepts the delete, so running out of time is not an error.
-    pub delete_timeout:  Duration,
+    pub delete_timeout:   Duration,
     /// For the desktop to be provisioned.
-    pub desktop_timeout: Duration,
+    pub desktop_timeout:  Duration,
+    /// The shortest wait between two extensions of the auto-stop.
+    pub keep_alive_floor: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            poll_interval:   Duration::from_secs(2),
-            ready_timeout:   Duration::from_mins(10),
-            stop_timeout:    Duration::from_mins(5),
-            delete_timeout:  Duration::from_mins(2),
-            desktop_timeout: Duration::from_mins(2),
+            poll_interval:    Duration::from_secs(2),
+            ready_timeout:    Duration::from_mins(10),
+            stop_timeout:     Duration::from_mins(5),
+            delete_timeout:   Duration::from_mins(2),
+            desktop_timeout:  Duration::from_mins(2),
+            keep_alive_floor: Duration::from_secs(30),
         }
     }
 }
@@ -58,11 +62,12 @@ impl Timing {
     /// Short waits, for tests against `fake_boat`.
     pub fn fast() -> Self {
         Self {
-            poll_interval:   Duration::from_millis(20),
-            ready_timeout:   Duration::from_secs(30),
-            stop_timeout:    Duration::from_secs(30),
-            delete_timeout:  Duration::from_secs(5),
-            desktop_timeout: Duration::from_secs(5),
+            poll_interval:    Duration::from_millis(20),
+            ready_timeout:    Duration::from_secs(30),
+            stop_timeout:     Duration::from_secs(30),
+            delete_timeout:   Duration::from_secs(5),
+            desktop_timeout:  Duration::from_secs(5),
+            keep_alive_floor: Duration::from_millis(20),
         }
     }
 }
@@ -84,8 +89,13 @@ pub struct BoatSandboxHandle {
     capabilities: Capabilities,
     working_dir:  String,
     labels:       Mutex<BTreeMap<String, String>>,
-    ttl_seconds:  AtomicU64,
+    ttl_seconds:  Arc<AtomicU64>,
     ttl_cap:      u64,
+    /// Moves the auto-stop later while this handle is in use. Boat's
+    /// `ttlSeconds` is a deadline from the start, not an idle timer, so a
+    /// run longer than it would be stopped mid-stage without this; a worker
+    /// that dies drops the handle, and the deadline then stops the machine.
+    keep_alive:   Mutex<Option<JoinHandle<()>>>,
     ssh:          Arc<SshPool>,
     files:        Arc<SftpFiles>,
     exec:         BoatExec,
@@ -137,14 +147,69 @@ impl BoatSandboxHandle {
             capabilities,
             working_dir: facts.working_dir,
             labels: Mutex::new(facts.labels),
-            ttl_seconds: AtomicU64::new(facts.ttl_seconds),
+            ttl_seconds: Arc::new(AtomicU64::new(facts.ttl_seconds)),
             ttl_cap: facts.ttl_cap,
+            keep_alive: Mutex::new(None),
             ssh,
             files,
             exec,
             pty,
             emitter,
             timing,
+        }
+    }
+
+    /// Starts the keep-alive, once: every third of the auto-stop, a
+    /// `PATCH` with `extendOnly` moves the deadline to a full period from
+    /// now. Without a Tokio runtime (never in practice) it does nothing.
+    pub(crate) fn keep_alive(&self) {
+        let mut task = self
+            .keep_alive
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if task.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let client = self.client.clone();
+        let id = self.id.as_str().to_owned();
+        let ttl_seconds = Arc::clone(&self.ttl_seconds);
+        let floor = self.timing.keep_alive_floor;
+        *task = Some(runtime.spawn(async move {
+            loop {
+                let ttl = ttl_seconds.load(Ordering::Relaxed).max(1);
+                time::sleep(keep_alive_interval(ttl, floor)).await;
+                let ttl = ttl_seconds.load(Ordering::Relaxed).max(1);
+                let request = UpdateSandboxRequest {
+                    ttl_seconds: Some(ttl),
+                    extend_only: Some(true),
+                    labels:      None,
+                };
+                if let Err(error) = client.update(&id, &request).await {
+                    if error.is_not_found() {
+                        return;
+                    }
+                    tracing::warn!(
+                        provider_kind = KIND,
+                        sandbox_id = %id,
+                        error = %error,
+                        "could not extend the Boat sandbox's auto-stop"
+                    );
+                }
+            }
+        }));
+    }
+
+    fn stop_keep_alive(&self) {
+        if let Some(task) = self
+            .keep_alive
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            task.abort();
         }
     }
 
@@ -475,6 +540,7 @@ impl Sandbox for BoatSandboxHandle {
                 _ => return Err(failed_state(&sandbox)),
             }
             wait_ready(&self.client, self.id.as_str(), &self.timing).await?;
+            self.keep_alive();
             // Every resume runs on a new machine with a new host key: the
             // next channel registers the key again and pins what Boat
             // answers then.
@@ -487,6 +553,7 @@ impl Sandbox for BoatSandboxHandle {
     #[tracing::instrument(skip_all, fields(provider_kind = KIND, sandbox_id = %self.id), err)]
     async fn stop(&self) -> Result<()> {
         self.lifecycle(Action::Stop, async {
+            self.stop_keep_alive();
             let sandbox = self.get().await?;
             match sandbox.state.as_str() {
                 "archived" => {}
@@ -516,6 +583,7 @@ impl Sandbox for BoatSandboxHandle {
     #[tracing::instrument(skip_all, fields(provider_kind = KIND, sandbox_id = %self.id), err)]
     async fn delete(&self) -> Result<()> {
         self.lifecycle(Action::Delete, async {
+            self.stop_keep_alive();
             delete_sandbox(&self.client, self.id.as_str(), &self.timing).await?;
             self.forget_machine().await;
             Ok(())
@@ -586,6 +654,7 @@ impl Sandbox for BoatSandboxHandle {
     }
 
     fn exec(&self) -> &dyn Exec {
+        self.keep_alive();
         &self.exec
     }
 
@@ -604,6 +673,19 @@ impl Sandbox for BoatSandboxHandle {
     fn vnc(&self) -> Option<&dyn Vnc> {
         Some(self)
     }
+}
+
+impl Drop for BoatSandboxHandle {
+    fn drop(&mut self) {
+        self.stop_keep_alive();
+    }
+}
+
+/// How often the keep-alive extends an auto-stop of `ttl` seconds: a third
+/// of it, so two missed extensions still leave time, and never more often
+/// than `floor` (30 seconds outside tests).
+pub(crate) fn keep_alive_interval(ttl: u64, floor: Duration) -> Duration {
+    Duration::from_secs(ttl / 3).max(floor)
 }
 
 impl BoatSandboxHandle {

@@ -13,6 +13,7 @@ import {
 } from "../components/settings-panel";
 import { plural } from "../lib/plural";
 import {
+  BOAT_PROVIDER,
   DAYTONA_PROVIDER,
   DOCKER_PROVIDER,
   LOCAL_PROVIDER,
@@ -52,6 +53,11 @@ const BUNDLED_PROVIDER_COPY: Record<string, Omit<SandboxProvider, "id" | "enable
     name: "Daytona",
     description: "Run stages in cloud sandboxes managed by Daytona.",
     secretName: "DAYTONA_API_KEY",
+  },
+  [BOAT_PROVIDER]: {
+    name: "Boat",
+    description: "Run stages on cloud machines managed by Boat.",
+    secretName: "BOAT_API_KEY",
   },
 };
 

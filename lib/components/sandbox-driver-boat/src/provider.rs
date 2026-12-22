@@ -35,6 +35,10 @@ pub const DEFAULT_WORKING_DIRECTORY: &str = "/home/user/workspace";
 /// The auto-stop a sandbox gets when the spec sets none and `/limits` cannot
 /// be read: Boat's trial cap, so the create is accepted on every plan.
 const FALLBACK_TTL_SECONDS: u64 = 2 * 60 * 60;
+/// The auto-stop when the spec asks for none: Boat's own default. The
+/// handle's keep-alive extends it while the sandbox is in use, so a lost
+/// sandbox bills for at most this long.
+pub(crate) const DEFAULT_TTL_SECONDS: u64 = 60 * 60;
 /// Boat's limit on labels per sandbox.
 const MAX_LABELS: usize = 20;
 
@@ -146,7 +150,9 @@ impl BoatProvider {
     ) -> Result<Arc<BoatSandboxHandle>> {
         let plan = plan_create(spec)?;
         let ttl_cap = self.ttl_cap().await;
-        let ttl = requested_ttl(spec).unwrap_or(ttl_cap).clamp(1, ttl_cap);
+        let ttl = requested_ttl(spec)
+            .unwrap_or(DEFAULT_TTL_SECONDS)
+            .clamp(1, ttl_cap);
         let mut request = plan.request;
         request.ttl_seconds = ttl;
         let key = self.idempotency_key(&plan.config);
@@ -166,7 +172,10 @@ impl BoatProvider {
         };
         let handle = self.handle(facts, emitter.clone());
         match handle.finish_create(spec, &plan.working_dir).await {
-            Ok(handle) => Ok(Arc::new(handle)),
+            Ok(handle) => {
+                handle.keep_alive();
+                Ok(Arc::new(handle))
+            }
             Err(error) => {
                 // A sandbox that never became usable is not left running on
                 // the owner's bill.

@@ -16,6 +16,9 @@
 // May contain unused imports in some cases
 // @ts-ignore
 import type { EnvironmentApiDockerfileSourceInline } from './environment-api-dockerfile-source-inline';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { EnvironmentBootstrapSettings } from './environment-bootstrap-settings';
 
 /**
  * REST-safe environment image settings. Dockerfile sources are inline-only; local paths are rejected by the REST API.
@@ -23,4 +26,9 @@ import type { EnvironmentApiDockerfileSourceInline } from './environment-api-doc
 export interface EnvironmentApiImageSettings {
     'docker': string | null;
     'dockerfile': EnvironmentApiDockerfileSourceInline | null;
+    /**
+     * Boat only. The snapshot the machine starts from; Boat\'s base image when absent.
+     */
+    'snapshot'?: string | null;
+    'bootstrap'?: EnvironmentBootstrapSettings | null;
 }

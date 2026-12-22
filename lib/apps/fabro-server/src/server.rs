@@ -157,8 +157,8 @@ use crate::project_setup::ProjectSetup;
 use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
 use crate::sandbox_access::{
-    self, DAYTONA_CREDENTIAL_PROBE_TIMEOUT, DaytonaCredentials, DaytonaKeyCheck, ProviderAccess,
-    SandboxInventory, SandboxReadError,
+    self, BoatCredentials, DAYTONA_CREDENTIAL_PROBE_TIMEOUT, DaytonaCredentials, DaytonaKeyCheck,
+    ProviderAccess, SandboxInventory, SandboxReadError,
 };
 use crate::server_secrets::ServerSecrets;
 use crate::slack_threads::SlackThreadStore;
@@ -1965,6 +1965,14 @@ impl AppState {
             .with_http_client(self.http_client().ok())
     }
 
+    /// Boat credentials for `api_key`: the key from the vault, the API URL
+    /// and organization from server configuration, and the server's HTTP
+    /// client.
+    pub(crate) fn boat_credentials(&self, api_key: String) -> BoatCredentials {
+        BoatCredentials::from_api_key(api_key, |name| self.config_env_lookup(name))
+            .with_http_client(self.http_client().ok())
+    }
+
     /// The same provider selection for execution, fork and prune; credentials
     /// arrive from the caller's vault read, never the process environment.
     pub(crate) fn sandbox_provider_config(
@@ -1978,8 +1986,10 @@ impl AppState {
     }
 
     /// [`Self::sandbox_provider_config`] for a server-side prune of
-    /// `provider`'s sandboxes, with the Daytona key read from the vault only
-    /// when `provider` is Daytona.
+    /// `provider`'s sandboxes, with the Daytona or Boat key read from the
+    /// vault only when `provider` needs it. Without Boat's key a run's Boat
+    /// sandboxes could not be deleted with the run, and would bill until
+    /// their TTL.
     pub(crate) async fn load_sandbox_provider_config(
         &self,
         provider: &SandboxProviderKind,
@@ -1989,7 +1999,16 @@ impl AppState {
         } else {
             None
         };
-        Ok(self.sandbox_provider_config(daytona_api_key))
+        let boat = if *provider == SandboxProviderKind::BOAT {
+            self.vault_secret(EnvVars::BOAT_API_KEY)
+                .await?
+                .map(|key| self.boat_credentials(key))
+        } else {
+            None
+        };
+        Ok(self
+            .sandbox_provider_config(daytona_api_key)
+            .with_boat(boat))
     }
 
     /// Everything a reconnect needs to reach a run's provider: the server's
@@ -2002,6 +2021,10 @@ impl AppState {
                 .vault_secret(EnvVars::DAYTONA_API_KEY)
                 .await?
                 .map(|api_key| self.daytona_credentials(api_key)),
+            boat:         self
+                .vault_secret(EnvVars::BOAT_API_KEY)
+                .await?
+                .map(|api_key| self.boat_credentials(api_key)),
             storage_root: Some(self.server_storage_dir()),
         })
     }
@@ -2112,6 +2135,18 @@ impl AppState {
     ) -> anyhow::Result<DaytonaKeyCheck> {
         sandbox_access::check_daytona_api_key(&self.daytona_credentials(api_key), probe_timeout)
             .await
+    }
+
+    /// Whether Boat accepts `api_key`: the account it acts for when it does.
+    pub(crate) async fn check_boat_api_key(
+        &self,
+        api_key: String,
+    ) -> anyhow::Result<Option<String>> {
+        sandbox_access::check_boat_api_key(
+            &self.boat_credentials(api_key),
+            DAYTONA_CREDENTIAL_PROBE_TIMEOUT,
+        )
+        .await
     }
 
     /// Borrow the persistent store so sibling modules can open run readers
@@ -3069,14 +3104,16 @@ fn build_sandbox_inventory(
     daytona_api_key: Option<String>,
     env_lookup: &EnvLookup,
     http_client: Option<fabro_http::HttpClient>,
+    secrets: &Arc<SecretStore>,
 ) -> SandboxInventory {
     let provider_settings = &server_settings.server.sandbox.providers;
     let access = ProviderAccess {
         providers:    provider_settings.clone(),
         daytona:      daytona_api_key.map(|api_key| {
             DaytonaCredentials::from_api_key(api_key, |name| env_lookup(name))
-                .with_http_client(http_client)
+                .with_http_client(http_client.clone())
         }),
+        boat:         None,
         // The inventory lists and looks up by id; no run's host directory is
         // reached through it.
         storage_root: None,
@@ -3090,10 +3127,49 @@ fn build_sandbox_inventory(
         inventory = inventory.with_lazy(SandboxProviderKind::DOCKER, access.clone());
     }
     if provider_settings.is_enabled(&SandboxProviderKind::DAYTONA) && access.daytona.is_some() {
-        inventory = inventory.with_lazy(SandboxProviderKind::DAYTONA, access);
+        inventory = inventory.with_lazy(SandboxProviderKind::DAYTONA, access.clone());
+    }
+    if provider_settings.is_enabled(&SandboxProviderKind::BOAT) {
+        // Boat's key is added from Settings after startup, so the inventory
+        // reads it from the vault on every use instead of once here.
+        let load = boat_inventory_access(
+            access,
+            Arc::clone(secrets),
+            Arc::clone(env_lookup),
+            http_client,
+        );
+        inventory = inventory.with_on_demand(SandboxProviderKind::BOAT, load);
     }
 
     inventory
+}
+
+/// Boat's access for the inventory, read from the vault when asked: `None`
+/// while there is no `BOAT_API_KEY`.
+fn boat_inventory_access(
+    base: ProviderAccess,
+    secrets: Arc<SecretStore>,
+    env_lookup: EnvLookup,
+    http_client: Option<fabro_http::HttpClient>,
+) -> sandbox_access::AccessLoader {
+    Arc::new(move || {
+        let base = base.clone();
+        let secrets = Arc::clone(&secrets);
+        let env_lookup = Arc::clone(&env_lookup);
+        let http_client = http_client.clone();
+        Box::pin(async move {
+            let Some(entry) = secrets.get(EnvVars::BOAT_API_KEY).await? else {
+                return Ok(None);
+            };
+            let credentials =
+                BoatCredentials::from_api_key(entry.value.clone(), |name| env_lookup(name))
+                    .with_http_client(http_client);
+            Ok(Some((entry.value, ProviderAccess {
+                boat: Some(credentials),
+                ..base
+            })))
+        })
+    })
 }
 
 pub(crate) fn automation_dir_for_active_config(active_config_path: &std::path::Path) -> PathBuf {
@@ -3286,6 +3362,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             daytona_api_key,
             &env_lookup,
             http_client.clone(),
+            &secret_store,
         )
     });
     let slack_api_base_url = slack_client::default_api_base();

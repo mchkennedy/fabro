@@ -680,6 +680,11 @@ fn environment_capability_warnings(resolved_run: &RunNamespace) -> Vec<String> {
                 warnings.push("daytona provider ignores cwd".to_string());
             }
         }
+        Some(BundledProvider::Boat) => {
+            if environment.cwd.is_some() {
+                warnings.push("boat provider ignores cwd".to_string());
+            }
+        }
         None => {
             if environment.cwd.is_some() {
                 warnings.push(format!("{} provider ignores cwd", environment.provider));

@@ -38,7 +38,8 @@ use fabro_petri::source::{RunSource, SourceRevision};
 use fabro_petri::test_support::{MemoryBlobs, MemoryPlatformRecords};
 use fabro_store::{ArtifactStore, PlatformRecord, PlatformRecordKind};
 use fabro_types::settings::run::{
-    EnvironmentNetworkSettings, EnvironmentResourcesSettings, RunCheckpointSettings, RunNamespace,
+    EnvironmentImageSettings, EnvironmentNetworkSettings, EnvironmentResourcesSettings,
+    RunCheckpointSettings, RunNamespace,
 };
 use fabro_types::{GitIdentitySource, RunId, SandboxProviderKind};
 use object_store::local::LocalFileSystem;
@@ -203,6 +204,8 @@ impl Harness {
             },
             provider,
             resources: EnvironmentResourcesSettings::default(),
+            image: EnvironmentImageSettings::default(),
+            auto_stop: None,
             network: EnvironmentNetworkSettings::default(),
             cancel: CancellationToken::new(),
             controls: RunControls::new(),
@@ -901,6 +904,8 @@ async fn a_run_hook_blocks_a_tool_effect_through_the_forwarded_service() {
         },
         provider: SandboxProviderKind::LOCAL,
         resources: EnvironmentResourcesSettings::default(),
+        image: EnvironmentImageSettings::default(),
+        auto_stop: None,
         network: EnvironmentNetworkSettings::default(),
         cancel: CancellationToken::new(),
         controls: RunControls::new(),

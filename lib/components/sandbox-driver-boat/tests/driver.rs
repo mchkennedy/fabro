@@ -49,8 +49,9 @@ async fn create_sends_a_bounded_closed_off_request_with_an_idempotency_key() {
     assert_eq!(body["type"], "default");
     assert_eq!(body["labels"]["petri.run"], "run-1");
     assert_eq!(body["noEnv"], true);
-    let ttl = body["ttlSeconds"].as_u64().expect("ttlSeconds is a number");
-    assert!((1..=30 * 24 * 3600).contains(&ttl), "{ttl}");
+    // Boat's own default, not the account's cap: a lost sandbox bills for
+    // an hour at most.
+    assert_eq!(body["ttlSeconds"], 3600);
     assert!(body.get("network").is_none(), "{body}");
     assert!(
         body.get("env").is_none() && body.get("environment").is_none(),
@@ -71,6 +72,56 @@ async fn create_sends_a_bounded_closed_off_request_with_an_idempotency_key() {
     let status = sandbox.describe().await.unwrap();
     assert_eq!(status.labels.get(WORKING_DIRECTORY_LABEL), Some(&expected));
     sandbox.delete().await.unwrap();
+}
+
+fn extensions(fake: &FakeBoat, id: &str) -> usize {
+    fake.requests_to("PATCH", id)
+        .iter()
+        .filter(|request| request.body["extendOnly"] == true)
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_keep_alive_extends_the_auto_stop_until_the_sandbox_is_deleted() {
+    let fake = FakeBoat::start().await;
+    let mut timers = LifecycleTimers::default();
+    timers.ttl = Some(Duration::from_secs(1));
+    let sandbox = fake
+        .provider()
+        .create(&spec().timers(timers), None)
+        .await
+        .unwrap();
+    let id = sandbox.id().as_str().to_owned();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        extensions(&fake, &id) >= 2,
+        "{:?}",
+        fake.requests_to("PATCH", &id)
+    );
+
+    sandbox.delete().await.unwrap();
+    let after_delete = extensions(&fake, &id);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(extensions(&fake, &id), after_delete);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_handle_stops_extending_so_the_deadline_stops_the_machine() {
+    let fake = FakeBoat::start().await;
+    let mut timers = LifecycleTimers::default();
+    timers.ttl = Some(Duration::from_secs(1));
+    let sandbox = fake
+        .provider()
+        .create(&spec().timers(timers), None)
+        .await
+        .unwrap();
+    let sandbox_id = sandbox.id().clone();
+    let id = sandbox_id.as_str().to_owned();
+    drop(sandbox);
+    let dropped = extensions(&fake, &id);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(extensions(&fake, &id), dropped);
+    fake.provider().delete(&sandbox_id, None).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

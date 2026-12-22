@@ -367,7 +367,7 @@ function WorkflowsStep({
           {repository.slug} · {repository.defaultBranch}
         </span>
       </Field>
-      <Field label="Environment" hint="Docker or Daytona">
+      <Field label="Environment" hint="Docker, Daytona or Boat">
         <ProjectEnvironmentSelect
           value={environmentId}
           onChange={(id) => dispatch({ type: "set_environment", id })}

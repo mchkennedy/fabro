@@ -129,6 +129,7 @@ mod tests {
         inventory.with_lazy(kind, ProviderAccess {
             providers,
             daytona: None,
+            boat: None,
             storage_root: None,
         })
     }

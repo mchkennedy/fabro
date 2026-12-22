@@ -31,6 +31,7 @@ sandbox-driver.workspace = true
 sandbox-driver-host.workspace = true
 sandbox-driver-docker.workspace = true
 sandbox-driver-daytona.workspace = true
+sandbox-driver-boat = { path = "../sandbox-driver-boat" }
 fabro-interview = { path = "../fabro-interview" }
 fabro-store = { path = "../fabro-store" }
 fabro-types = { path = "../../foundation/fabro-types" }
@@ -67,6 +68,7 @@ fabro-acp = { path = "../fabro-acp", features = ["test-support"] }
 fabro-github = { path = "../fabro-github", features = ["test-support"] }
 fabro-macros = { path = "../../foundation/fabro-macros" }
 fabro-petri = { path = ".", features = ["test-support"] }
+sandbox-driver-boat = { path = "../sandbox-driver-boat", features = ["test-support"] }
 fabro-tool = { path = "../fabro-tool" }
 httpmock = "0.8"
 object_store.workspace = true

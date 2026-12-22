@@ -154,6 +154,9 @@ fn settings_layer_toml(state: &AppState) -> Option<String> {
 /// stays with the server's own resolution; handing it to Petri here would
 /// only warn `ignored.workflow_toml.environments.<id>.<key>` on every admit.
 /// The resolved network policy reaches Petri through `RunRequest` instead.
+/// A Boat environment hands Petri its provider and `env` only: its snapshot,
+/// size and resources reach the sandbox through `RunRequest` as a linked
+/// spec, which Petri's frontend has no keys for.
 fn petri_environments(catalog: &MergeMap<EnvironmentLayer>) -> MergeMap<EnvironmentLayer> {
     MergeMap(
         catalog
@@ -547,7 +550,13 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
         &state,
         &eligible,
         dry_run,
-        state.sandbox_provider_config(vault.get(EnvVars::DAYTONA_API_KEY).map(str::to_owned)),
+        state
+            .sandbox_provider_config(vault.get(EnvVars::DAYTONA_API_KEY).map(str::to_owned))
+            .with_boat(
+                vault
+                    .get(EnvVars::BOAT_API_KEY)
+                    .map(|key| state.boat_credentials(key.to_owned())),
+            ),
     );
     let request = RunRequest {
         run_id: run_id.to_string(),
@@ -564,6 +573,15 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
         runtime,
         provider: run_state.spec.settings.run.environment.provider.clone(),
         resources: run_state.spec.settings.run.environment.resources.clone(),
+        image: run_state.spec.settings.run.environment.image.clone(),
+        auto_stop: run_state
+            .spec
+            .settings
+            .run
+            .environment
+            .lifecycle
+            .auto_stop
+            .map(Into::into),
         network: run_state.spec.settings.run.environment.network.clone(),
         cancel,
         // The in-process test path drives no pause: the server's transport

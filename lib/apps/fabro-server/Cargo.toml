@@ -133,6 +133,7 @@ tokio-tungstenite.workspace = true
 fabro-macros = { path = "../../foundation/fabro-macros" }
 pebble-coding-agent = { workspace = true, features = ["sandbox-driver-test-util"] }
 sandbox-driver-testing.workspace = true
+sandbox-driver-boat = { path = "../../components/sandbox-driver-boat", features = ["test-support"] }
 fabro-store = { path = "../../components/fabro-store", features = ["test-support"] }
 fabro-test = { workspace = true }
 fabro-types = { path = "../../foundation/fabro-types", features = ["test-support"] }

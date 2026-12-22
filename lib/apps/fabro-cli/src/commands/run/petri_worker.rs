@@ -89,7 +89,7 @@ use fabro_petri::hooks::{HooksSpec, RunPublisher};
 use fabro_petri::interview::{Approval, FabroInterviewer};
 use fabro_petri::petri::OwnerId;
 use fabro_petri::platform_records::{HttpPlatformRecords, PlatformRecords};
-use fabro_petri::providers::{DaytonaCredentials, SandboxProviderConfig};
+use fabro_petri::providers::{BoatCredentials, DaytonaCredentials, SandboxProviderConfig};
 use fabro_petri::run_mcp::RunMcp;
 use fabro_petri::runtime::{self, RuntimeSpec};
 use fabro_petri::secrets::VaultSecrets;
@@ -271,6 +271,8 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
         runtime,
         provider: environment.provider.clone(),
         resources: environment.resources.clone(),
+        image: environment.image.clone(),
+        auto_stop: environment.lifecycle.auto_stop.map(Into::into),
         network: environment.network.clone(),
         cancel: cancel_token.clone(),
         controls: controls.clone(),
@@ -755,9 +757,14 @@ async fn runtime_spec(
         DaytonaCredentials::from_api_key(key.to_owned(), crate::process_env_var)
             .with_http_client(fabro_http::http_client().ok())
     });
+    let boat = vault.read().await.get(EnvVars::BOAT_API_KEY).map(|key| {
+        BoatCredentials::from_api_key(key.to_owned(), crate::process_env_var)
+            .with_http_client(fabro_http::http_client().ok())
+    });
     Ok(RuntimeSpec {
         stage_credentials: None,
-        sandbox: SandboxProviderConfig::from_lookup(daytona, crate::process_env_var),
+        sandbox: SandboxProviderConfig::from_lookup(daytona, crate::process_env_var)
+            .with_boat(boat),
         settings_toml: None,
         mcp_catalog_toml: None,
         // The run executes the graphs admitted at create, where the server

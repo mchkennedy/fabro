@@ -25,6 +25,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
 const MAX_RETRY_WAIT: Duration = Duration::from_mins(1);
 /// How many times a start that Boat refused for a start window is retried.
 const MAX_START_RETRIES: u32 = 3;
+/// The wait before sending a start again whose answer was lost.
+const LOST_ANSWER_WAIT: Duration = Duration::from_millis(500);
 
 /// Where the client finds Boat and which account it acts for.
 #[derive(Clone)]
@@ -115,6 +117,17 @@ impl BoatError {
 
     pub fn is_not_found(&self) -> bool {
         self.status() == Some(404)
+    }
+
+    /// Whether the request may have been carried out with its answer lost:
+    /// no answer, an unreadable one, or a gateway error.
+    pub fn answer_may_be_lost(&self) -> bool {
+        match self {
+            Self::Transport { .. } => true,
+            Self::Api { status, code, .. } => {
+                matches!(status, 502 | 504) || (*status == 503 && code != "no_ready_machine")
+            }
+        }
     }
 
     /// Whether waiting for `Retry-After` and sending the same start again can
@@ -646,6 +659,19 @@ impl BoatClient {
                         "Boat refused a start for now; waiting before trying again"
                     );
                     time::sleep(wait).await;
+                }
+                // The start may have been accepted with its answer lost:
+                // sending it again under the same idempotency key returns
+                // the machine it made rather than a second one.
+                Err(error) if error.answer_may_be_lost() && attempt < MAX_START_RETRIES => {
+                    attempt += 1;
+                    tracing::info!(
+                        provider_kind = "boat",
+                        error = %error,
+                        attempt,
+                        "a Boat start got no usable answer; sending it again"
+                    );
+                    time::sleep(LOST_ANSWER_WAIT).await;
                 }
                 other => return other,
             }

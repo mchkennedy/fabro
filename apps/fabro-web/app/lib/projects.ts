@@ -11,7 +11,7 @@ export const ACTIVE_RUN_COLUMNS: BoardColumn[] = [
   "blocked",
 ];
 
-/** The environments a project may run in: Docker or Daytona, by id. */
+/** The environments a project may run in: Docker, Daytona or Boat, by id. */
 export function projectEnvironments(environments: Environment[] | undefined): Environment[] {
   return (environments ?? [])
     .filter(isCloneBasedEnvironment)

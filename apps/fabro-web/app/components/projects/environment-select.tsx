@@ -5,7 +5,7 @@ import { providerLabel } from "../../lib/environment-providers";
 import { projectEnvironments } from "../../lib/projects";
 import { INPUT_CLASS } from "../ui";
 
-/** The Docker or Daytona environment a project's runs use. */
+/** The Docker, Daytona or Boat environment a project's runs use. */
 export function ProjectEnvironmentSelect({
   value,
   onChange,
@@ -49,7 +49,7 @@ export function ProjectEnvironmentSelect({
         </p>
       ) : !loading && compatible.length === 0 ? (
         <p className="text-xs leading-relaxed text-fg-muted">
-          No Docker or Daytona environments are available.{" "}
+          No Docker, Daytona or Boat environments are available.{" "}
           <Link to="/settings/environments" className="text-mint hover:text-fg">
             Create an environment
           </Link>{" "}

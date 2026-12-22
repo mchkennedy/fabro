@@ -1065,11 +1065,11 @@ async fn validate_intent_environment(
     let (target_incompatible, detail) = match target {
         RunTarget::Git(_) => (
             configured_provider == SandboxProviderKind::LOCAL || !settings.run.clone.enabled,
-            "Git targets require a compatible clone-enabled Docker or Daytona environment",
+            "Git targets require a compatible clone-enabled Docker, Daytona or Boat environment",
         ),
         RunTarget::None {} => (
             configured_provider == SandboxProviderKind::LOCAL,
-            "none targets require a compatible Docker or Daytona environment",
+            "none targets require a compatible Docker, Daytona or Boat environment",
         ),
         RunTarget::Folder { .. } => (
             configured_provider != SandboxProviderKind::LOCAL,
@@ -1092,20 +1092,24 @@ async fn validate_intent_environment(
             detail,
         });
     }
-    if effective_provider == SandboxProviderKind::DAYTONA {
-        match state.vault_secret(EnvVars::DAYTONA_API_KEY).await {
+    let credential = if effective_provider == SandboxProviderKind::DAYTONA {
+        Some(EnvVars::DAYTONA_API_KEY)
+    } else if effective_provider == SandboxProviderKind::BOAT {
+        Some(EnvVars::BOAT_API_KEY)
+    } else {
+        None
+    };
+    if let Some(name) = credential {
+        match state.vault_secret(name).await {
             Ok(Some(key)) if !key.trim().is_empty() => {}
             Ok(_) => {
                 return Err(EnvironmentSelectionError::MissingCredential {
                     provider: effective_provider,
-                    name:     EnvVars::DAYTONA_API_KEY,
+                    name,
                 });
             }
             Err(source) => {
-                return Err(EnvironmentSelectionError::CredentialStore {
-                    name: EnvVars::DAYTONA_API_KEY,
-                    source,
-                });
+                return Err(EnvironmentSelectionError::CredentialStore { name, source });
             }
         }
     }

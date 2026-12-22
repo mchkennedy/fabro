@@ -10,7 +10,8 @@ use crate::settings::run::RunMode;
 
 /// Identity of a sandbox provider.
 ///
-/// Open by design: the bundled providers (`local`, `docker`, `daytona`) run
+/// Open by design: the bundled providers (`local`, `docker`, `daytona`,
+/// `boat`) run
 /// in-process, and any other kind names a sandbox-driver plugin executable
 /// configured under `server.sandbox.providers.<kind>`. Run records,
 /// inventory, and the API carry this type so a plugin sandbox persists and
@@ -35,6 +36,8 @@ pub enum BundledProvider {
     Docker,
     /// Run tools inside a Daytona cloud sandbox.
     Daytona,
+    /// Run tools on a Boat cloud machine.
+    Boat,
 }
 
 impl BundledProvider {
@@ -44,6 +47,7 @@ impl BundledProvider {
             Self::Local => SandboxProviderKind::LOCAL,
             Self::Docker => SandboxProviderKind::DOCKER,
             Self::Daytona => SandboxProviderKind::DAYTONA,
+            Self::Boat => SandboxProviderKind::BOAT,
         }
     }
 }
@@ -254,6 +258,7 @@ mod tests {
             BundledProvider::Local,
             BundledProvider::Docker,
             BundledProvider::Daytona,
+            BundledProvider::Boat,
         ] {
             let kind = SandboxProviderKind::from(bundled);
             assert_eq!(kind.bundled(), Some(bundled));

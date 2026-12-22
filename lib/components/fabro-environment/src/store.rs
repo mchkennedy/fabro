@@ -772,7 +772,8 @@ pub async fn seed_default_environment(
         Some(BundledProvider::Docker) => DEFAULT_ENVIRONMENT_TOML,
         Some(BundledProvider::Daytona) => DAYTONA_DEFAULT_ENVIRONMENT_TOML,
         Some(BundledProvider::Local) => LOCAL_ENVIRONMENT_TOML,
-        None => {
+        // Boat environments are created from Settings, never seeded.
+        Some(BundledProvider::Boat) | None => {
             return Err(EnvironmentValidationError::InvalidSettings {
                 errors: vec![format!(
                     "no built-in default environment exists for sandbox provider `{provider}`"

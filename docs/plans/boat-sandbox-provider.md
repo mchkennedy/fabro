@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 in progress: step 6 done. The plan text below
+live tests are written and not run. Phase 2 in progress: steps 6 to 8 done. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1040,3 +1040,81 @@ live):
   `EnvironmentResourcesSettings` optional `size`.
 - **Variables.** `{{ vars.* }}` is substituted in `image.snapshot` and the
   bootstrap path, as it is in `image.docker`.
+- **Step 7, how the host declares kinds.** The Fabro frontend reads the
+  host's extra kinds from the compile input `fabro.sandbox_provider_kinds`
+  (a JSON array, or a comma- or space-separated string), which
+  `fabro-petri/src/check.rs` sets to `["boat"]`. Any declared kind lowers to
+  the `linked` backend (`attractor/frontend` `lower/settings.rs` maps every
+  kind but `local`, `docker` and `daytona` to `"linked"`). A Docker image on
+  a linked kind warns as ignored; resources are read for Daytona and linked
+  kinds.
+- **Step 7, the kind is checked when a scope is acquired**, not when the
+  router is built: `ProviderRegistrations::get` refuses a `Linked` backend
+  with no `SandboxOptions::linked` and an unregistered kind with the
+  existing "no provider registered" error. The router has no options at
+  build time to check against.
+- **Step 7, the identity rule.** `ProviderFactory::requires_verified_identity()`
+  defaults to the old rule (Daytona only) so plugin factories are unchanged;
+  `BoatFactory` answers `true`. `fingerprint::verified` takes the answer as
+  a parameter.
+- **Step 7, the fork commit.** Petri's change is commit `5d657f1e` on
+  `fabro/boat-sandbox-provider` in the worktree
+  `/Users/matt/Projects/DC/petri-boat-sandbox-provider`, not pushed. Fabro
+  builds against it through a `[patch."https://github.com/mchkennedy/petri.git"]`
+  section with local paths, in its own commit marked "Temporary:". Bumping
+  the pin needs the branch pushed and merged into the fork's `main`, then the
+  patch section removed.
+- **Step 8, `prune.rs` needed no change.** Petri prunes a run's leases by
+  the kind each lease recorded, so a Boat run is pruned with only the Boat
+  credentials in `SandboxProviderConfig`.
+  `fabro-petri/tests/boat.rs::deleting_a_boat_run_deletes_its_machine_with_the_vaults_key`
+  runs a run on the fake and prunes it.
+- **Step 8, the auto-stop.** Boat's `ttlSeconds` is a deadline counted from
+  the start, not an idle timer, and nothing in Petri calls
+  `refresh_activity` during a run. So: the create sends the environment's
+  `lifecycle.auto_stop` (passed as `RunRequest.auto_stop` into the linked
+  spec's `timers.ttl`), else Boat's default hour, never the account's cap
+  (30 days on a paid plan); and the driver's handle runs its own keep-alive
+  from create, `start` and the first `exec()`, sending `PATCH` with
+  `extendOnly` every third of the auto-stop (at least 30 seconds apart). It
+  stops on `stop`, `delete` and drop, so a worker that dies leaves the
+  deadline to stop the machine. The plan's "the run's timeout plus a
+  margin" is not used: the run has no timeout that reaches `fabro-petri`,
+  and the keep-alive makes it unnecessary. `run_manifest.rs` no longer warns
+  that Boat ignores `lifecycle.auto_stop`.
+- **Step 8, the idempotency key is per create call, not per run and scope.**
+  Petri builds the linked spec per scope and Fabro cannot name the scope in
+  `provider_config`. The driver makes one key per `create` and keeps it
+  across its own retries, and it now also retries a start whose answer was
+  lost (no answer, an unreadable one, `502`, `504`, or a `503` other than
+  `no_ready_machine`) under that key. A Petri-level retry of a whole acquire
+  would make a second machine; Petri records a lease for each, so deleting
+  the run deletes both.
+- **Step 8, the inventory reads the vault when asked.** `SandboxInventory`
+  gained `Connection::OnDemand`: a loader reads `BOAT_API_KEY` on every
+  listing, connects again when the key changes, and lists nothing (with no
+  error) while there is none. Boat comes after Daytona in the inventory, in
+  the bundled order.
+- **Step 8, Boat is enabled by default** like the other bundled kinds; with
+  no key it lists nothing and a run on it is refused at admission with
+  "add BOAT_API_KEY". The install wizard does not offer it; `fabro-install`
+  skips it.
+- **Step 8, setting `BOAT_API_KEY` calls Boat.** `POST /api/v1/secrets`
+  checks the key through the driver's health report (`/limits` and `/me`)
+  and answers `422 boat credential validation failed: ...` when Boat
+  refuses it or cannot be reached, as it does for Daytona.
+- **Step 8, diagnostics.** The "Cloud Sandbox" check probes Boat when a key
+  is set: a refused key fails the check; an accepted one passes it when
+  Daytona is not configured and adds a line when it is.
+- **Step 8, the REST request type.** `EnvironmentApiImageSettings` (what
+  create and replace accept) gained the optional `snapshot` and `bootstrap`
+  that the handler already read; step 6 had added them only to the response
+  type.
+- **Step 8, web.** `BOAT_PROVIDER` is a bundled kind; Settings > Sandboxes
+  shows Boat with `BOAT_API_KEY`. The environment form shows a Snapshot
+  field instead of the image source for Boat, sends no image, and keeps a
+  loaded environment's bootstrap settings and size when saving; the size
+  picker and bootstrap fields are phase 4. "Docker or Daytona" reads
+  "Docker, Daytona or Boat" except in the install wizard. The terminal's
+  SSH button stays hidden for Boat. The sandbox tab ("Open in Boat", the
+  desktop tab) is step 11.

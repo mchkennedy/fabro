@@ -61,6 +61,15 @@ async fn create_secret(
             }
         }
     }
+    if secret_type == SecretType::Token && name == EnvVars::BOAT_API_KEY {
+        if let Err(err) = state.check_boat_api_key(value.clone()).await {
+            return ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("boat credential validation failed: {err}"),
+            )
+            .into_response();
+        }
+    }
     match state
         .stores
         .vault

@@ -56,6 +56,39 @@ describe("environment image source", () => {
   });
 });
 
+describe("boat environments", () => {
+  test("a Boat environment needs no image and sends only its snapshot", () => {
+    const values = form({ provider: "boat", dockerRef: "leftover", snapshot: " team-snap " });
+    expect(isEnvironmentFormValid(values)).toBe(true);
+    const request = createRequestFromForm(values);
+    expect(request.image.docker).toBeNull();
+    expect(request.image.dockerfile).toBeNull();
+    expect(request.image.snapshot).toBe("team-snap");
+  });
+
+  test("an empty snapshot starts from Boat's base image", () => {
+    const request = createRequestFromForm(form({ provider: "boat" }));
+    expect(request.image.snapshot).toBeNull();
+  });
+
+  test("saving a loaded Boat environment keeps its bootstrap and size", () => {
+    const bootstrap = { enabled: false, path: "scripts/setup.sh", timeout: "5m" };
+    const values = environmentToFormValues({
+      ...environment({ cpu: null, memory: null, disk: null, size: "large" }),
+      provider: "boat",
+      image: { docker: null, dockerfile: null, snapshot: "team-snap", bootstrap },
+    });
+    const request = replaceRequestFromForm(values);
+    expect(request.image).toEqual({
+      docker: null,
+      dockerfile: null,
+      snapshot: "team-snap",
+      bootstrap,
+    });
+    expect(request.resources.size).toBe("large");
+  });
+});
+
 function environment(resources: EnvironmentResourcesSettings): Environment {
   return {
     id: "roundtrip",

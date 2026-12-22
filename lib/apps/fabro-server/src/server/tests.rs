@@ -11302,3 +11302,138 @@ mod artifact_storage;
 mod deletion;
 
 mod run_mcp;
+
+fn boat_test_state(fake: &sandbox_driver_boat::fake_boat::FakeBoat) -> Arc<AppState> {
+    let url = fake.api_url();
+    let settings = fabro_config::ServerSettingsBuilder::from_toml(
+        r#"
+_version = 1
+
+[server.auth]
+methods = ["dev-token"]
+
+[server.sandbox.providers.docker]
+enabled = false
+"#,
+    )
+    .expect("settings should parse");
+    test_app_state_with_env_lookup(settings, RunLayer::default(), 5, move |name| match name {
+        EnvVars::BOAT_API_URL => Some(url.clone()),
+        _ => None,
+    })
+}
+
+fn create_secret_request(name: &str, value: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(api("/secrets"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_string(&json!({"name": name, "value": value, "type": "token"})).unwrap(),
+        ))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn create_secret_rejects_a_boat_key_boat_refuses_and_leaves_the_vault_unchanged() {
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let state = boat_test_state(&fake);
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+
+    let response = app
+        .oneshot(create_secret_request(
+            EnvVars::BOAT_API_KEY,
+            "boat_not_the_fake_key",
+        ))
+        .await
+        .unwrap();
+    let body = response_json!(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.starts_with("boat credential validation failed: Boat refused the key"),
+        "{body}"
+    );
+    assert!(
+        state
+            .stores
+            .vault
+            .get(EnvVars::BOAT_API_KEY)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_boat_key_added_in_settings_lists_boat_sandboxes_without_a_restart() {
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let created = sandbox_driver::SandboxProvider::create(
+        &fake.provider(),
+        &sandbox_driver::SandboxSpec::new(sandbox_driver::SandboxSource::Snapshot {
+            id: sandbox_driver::SnapshotId::try_new(sandbox_driver_boat::BASE_SNAPSHOT.to_owned())
+                .unwrap(),
+        })
+        .label("petri.run", "run-1"),
+        None,
+    )
+    .await
+    .expect("the fake creates a sandbox");
+    let state = boat_test_state(&fake);
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let list = || {
+        Request::builder()
+            .method("GET")
+            .uri(api("/sandboxes"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let before = app.clone().oneshot(list()).await.unwrap();
+    let before = response_json!(before, StatusCode::OK).await;
+    assert_eq!(before["data"], json!([]), "{before}");
+
+    let stored = app
+        .clone()
+        .oneshot(create_secret_request(
+            EnvVars::BOAT_API_KEY,
+            sandbox_driver_boat::fake_boat::FAKE_API_KEY,
+        ))
+        .await
+        .unwrap();
+    assert!(stored.status().is_success(), "{}", stored.status());
+
+    let after = app.oneshot(list()).await.unwrap();
+    let after = response_json!(after, StatusCode::OK).await;
+    let listed = after["data"].as_array().expect("a list");
+    assert_eq!(listed.len(), 1, "{after}");
+    assert_eq!(listed[0]["provider"], "boat");
+    assert_eq!(listed[0]["status"]["id"], created.id().as_str());
+    created.delete().await.unwrap();
+}
+
+#[tokio::test]
+async fn diagnostics_passes_the_cloud_sandbox_check_with_only_a_boat_key() {
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let state = boat_test_state(&fake);
+    state
+        .stores
+        .vault
+        .set(
+            EnvVars::BOAT_API_KEY,
+            sandbox_driver_boat::fake_boat::FAKE_API_KEY,
+            SecretType::Token,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let report = crate::diagnostics::run_all(&state).await;
+    let cloud_sandbox = report
+        .sections
+        .iter()
+        .flat_map(|section| &section.checks)
+        .find(|check| check.name == "Cloud Sandbox")
+        .expect("cloud sandbox check should be present");
+    assert_eq!(cloud_sandbox.status, CheckStatus::Pass);
+    assert_eq!(cloud_sandbox.summary, "Boat configured");
+}

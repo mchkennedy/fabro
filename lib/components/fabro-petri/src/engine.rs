@@ -58,7 +58,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use fabro_types::settings::run::{
-    EnvironmentNetworkMode, EnvironmentNetworkSettings, EnvironmentResourcesSettings,
+    EnvironmentImageSettings, EnvironmentNetworkMode, EnvironmentNetworkSettings,
+    EnvironmentResourcesSettings,
 };
 use fabro_types::settings::size::Size;
 use fabro_types::{FailureReason, RunId, SandboxProviderKind};
@@ -75,8 +76,10 @@ use petri_runtime::driver::ExecutionReport;
 use petri_runtime::driver::lifecycle::ExecutionHooks;
 pub use petri_runtime::executor::Retention;
 use petri_runtime::executor::SecretProvider;
-use petri_runtime::{DaytonaResources, LostSandbox, RunOptions, Runtime, SandboxBackend};
-use sandbox_driver::NetworkPolicy;
+use petri_runtime::{
+    DaytonaResources, LinkedSandbox, LostSandbox, RunOptions, Runtime, SandboxBackend,
+};
+use sandbox_driver::{NetworkPolicy, Resources, SandboxSource, SnapshotId};
 use tokio::fs;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -115,8 +118,15 @@ pub struct RunRequest {
     pub runtime:     RuntimeSpec,
     /// The sandbox provider Fabro resolved for the run's environment.
     pub provider:    SandboxProviderKind,
-    /// Resolved environment resources for the Daytona runner snapshot.
+    /// Resolved environment resources for the Daytona runner snapshot, or
+    /// a Boat machine's size.
     pub resources:   EnvironmentResourcesSettings,
+    /// Resolved environment image: a Boat machine's snapshot. Docker and
+    /// Daytona images reach Petri through the admitted graph.
+    pub image:       EnvironmentImageSettings,
+    /// Resolved `lifecycle.auto_stop`: a Boat machine's auto-stop, which
+    /// its driver extends while the run uses it. `None` is Boat's hour.
+    pub auto_stop:   Option<std::time::Duration>,
     /// Resolved run policy, applied to every sandbox at execution.
     pub network:     EnvironmentNetworkSettings,
     /// Fires to cancel the run.
@@ -174,6 +184,8 @@ pub enum RunError {
     UnsupportedProvider { provider: SandboxProviderKind },
     #[error("the Daytona CPU allocation must be a non-negative integer: {cpu}")]
     InvalidCpu { cpu: i32 },
+    #[error("the Boat snapshot id {snapshot:?} is not a valid snapshot id")]
+    InvalidSnapshot { snapshot: String },
     #[error("the run's record could not be opened")]
     Open(#[source] petri_store::StoreError),
     #[error("the run's record could not be read")]
@@ -268,6 +280,13 @@ pub async fn run(mut request: RunRequest) -> Result<RunOutcome, RunError> {
     }
     if backend == SandboxBackend::Daytona {
         options.sandbox.daytona_resources = daytona_resources(&request.resources)?;
+    }
+    if backend == SandboxBackend::Linked {
+        options.sandbox.linked = Some(boat_sandbox(
+            &request.image,
+            &request.resources,
+            request.auto_stop,
+        )?);
     }
     // A normal resume requires its original sandbox to survive.
     options.sandbox.lost_sandbox = LostSandbox::Refuse;
@@ -533,6 +552,42 @@ fn mebibytes(size: Size) -> u64 {
     size.as_bytes().div_ceil(1024 * 1024)
 }
 
+/// The sandbox a Boat run asks Petri for: the environment's snapshot or
+/// Boat's base machine, its size by name (`provider_config.type`) when it
+/// has one, and CPU, memory and disk for the driver to fit a size to when it
+/// does not. Boat's own default workspace and TTL apply; the driver bounds
+/// the TTL by the account's cap.
+fn boat_sandbox(
+    image: &EnvironmentImageSettings,
+    settings: &EnvironmentResourcesSettings,
+    auto_stop: Option<std::time::Duration>,
+) -> Result<LinkedSandbox, RunError> {
+    let snapshot = image
+        .snapshot
+        .as_deref()
+        .unwrap_or(sandbox_driver_boat::BASE_SNAPSHOT);
+    let id = SnapshotId::try_new(snapshot).map_err(|_| RunError::InvalidSnapshot {
+        snapshot: snapshot.to_owned(),
+    })?;
+    let mut linked = LinkedSandbox::new(
+        SandboxProviderKind::BOAT.as_str(),
+        SandboxSource::Snapshot { id },
+    );
+    let mut resources = Resources::default();
+    resources.cpu_cores = settings
+        .cpu
+        .map(|cpu| u32::try_from(cpu).map_err(|_| RunError::InvalidCpu { cpu }))
+        .transpose()?;
+    resources.memory_mb = settings.memory.map(mebibytes);
+    resources.disk_mb = settings.disk.map(mebibytes);
+    linked.resources = resources;
+    linked.timers.ttl = auto_stop;
+    if let Some(size) = &settings.size {
+        linked.provider_config = serde_json::json!({ "type": size });
+    }
+    Ok(linked)
+}
+
 /// The sandbox backend for Fabro's provider kind; `None` for a kind Petri
 /// does not serve.
 pub(crate) fn backend(provider: &SandboxProviderKind) -> Option<SandboxBackend> {
@@ -542,6 +597,10 @@ pub(crate) fn backend(provider: &SandboxProviderKind) -> Option<SandboxBackend> 
         Some(SandboxBackend::Docker)
     } else if *provider == SandboxProviderKind::DAYTONA {
         Some(SandboxBackend::Daytona)
+    } else if *provider == SandboxProviderKind::BOAT {
+        // Boat is linked into Fabro, not into Petri: Petri runs scopes
+        // directly on the machine `BoatFactory` creates.
+        Some(SandboxBackend::Linked)
     } else {
         None
     }

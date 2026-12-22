@@ -13399,6 +13399,14 @@ components:
           oneOf:
             - $ref: "#/components/schemas/EnvironmentApiDockerfileSourceInline"
             - type: "null"
+        snapshot:
+          description: Boat only. The snapshot the machine starts from; Boat's base image when absent.
+          type: ["string", "null"]
+        bootstrap:
+          description: Boat only. The repository script Fabro runs once on each new machine; on by default.
+          oneOf:
+            - $ref: "#/components/schemas/EnvironmentBootstrapSettings"
+            - type: "null"
 
     EnvironmentApiDockerfileSourceInline:
       type: object
