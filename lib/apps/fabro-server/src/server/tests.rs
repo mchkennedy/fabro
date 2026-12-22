@@ -10061,6 +10061,143 @@ async fn repeated_cancel_request_arms_one_watchdog_and_persists_one_intent() {
     assert_eq!(runtime.forced_refs(), vec![worker_ref]);
 }
 
+/// A run with a worker, recorded as waiting for a person.
+async fn run_waiting_for_a_person(
+    state: &Arc<AppState>,
+    app: &Router,
+    worker_ref: &WorkerRef,
+) -> RunId {
+    let run_id = create_and_start_run(app, MINIMAL_DOT)
+        .await
+        .parse::<RunId>()
+        .unwrap();
+    seed_lifecycle(state, run_id, vec![
+        run_records::transition(RunLifecycleKind::Starting, RunStatus::Starting),
+        run_records::transition(RunLifecycleKind::Running, RunStatus::Running),
+        run_records::transition(RunLifecycleKind::Blocked, RunStatus::Blocked {
+            blocked_reason: BlockedReason::HumanInputRequired,
+        }),
+    ])
+    .await;
+    let mut runs = state.runs.lock().expect("runs lock poisoned");
+    let managed_run = runs.get_mut(&run_id).expect("run should exist");
+    managed_run.status = RunStatus::Blocked {
+        blocked_reason: BlockedReason::HumanInputRequired,
+    };
+    managed_run.worker_ref = Some(worker_ref.clone());
+    run_id
+}
+
+fn recording_runtime_state() -> (StdArc<RecordingWorkerRuntime>, Arc<AppState>) {
+    let runtime = StdArc::new(RecordingWorkerRuntime::default());
+    runtime.set_alive(true);
+    let state = TestAppStateBuilder::new()
+        .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+        .worker_runtime(runtime.clone())
+        .build();
+    (runtime, state)
+}
+
+/// A stopping server does not end a run that waits for a person: its worker
+/// is killed as a crash kills it, never asked to stop (which would cancel
+/// the run), and the run stays one the next server resumes.
+#[tokio::test]
+async fn stopping_the_server_leaves_a_run_that_waits_for_a_person_in_flight() {
+    let (runtime, state) = recording_runtime_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let worker_ref = test_worker_ref(u32::MAX);
+    let run_id = run_waiting_for_a_person(&state, &app, &worker_ref).await;
+
+    let stopped = shutdown_active_workers_with_grace(
+        &state,
+        Duration::from_millis(50),
+        Duration::from_millis(5),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(stopped, 1);
+    assert!(
+        runtime.requested_refs().is_empty(),
+        "a worker asked to stop cancels its run"
+    );
+    assert_eq!(runtime.forced_refs(), vec![worker_ref]);
+
+    let summary = state
+        .stores
+        .run_summaries
+        .get(&run_id, Utc::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.lifecycle.status, RunStatus::Blocked {
+        blocked_reason: BlockedReason::HumanInputRequired,
+    });
+    assert!(
+        petri_run_resumes_on_restart(&summary),
+        "the next server resumes the run"
+    );
+}
+
+/// A run in the middle of a stage still ends with the server: its worker is
+/// asked to stop, so that it ends the stage's processes, and the run is
+/// recorded failed.
+#[tokio::test]
+async fn stopping_the_server_ends_a_run_in_the_middle_of_a_stage() {
+    let (runtime, state) = recording_runtime_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = create_and_start_run(&app, MINIMAL_DOT)
+        .await
+        .parse::<RunId>()
+        .unwrap();
+    seed_lifecycle(&state, run_id, vec![
+        run_records::transition(RunLifecycleKind::Starting, RunStatus::Starting),
+        run_records::transition(RunLifecycleKind::Running, RunStatus::Running),
+    ])
+    .await;
+    let worker_ref = test_worker_ref(u32::MAX);
+    {
+        let mut runs = state.runs.lock().expect("runs lock poisoned");
+        let managed_run = runs.get_mut(&run_id).expect("run should exist");
+        managed_run.status = RunStatus::Running;
+        managed_run.worker_ref = Some(worker_ref.clone());
+    }
+
+    shutdown_active_workers_with_grace(&state, Duration::from_millis(20), Duration::from_millis(5))
+        .await
+        .unwrap();
+
+    assert_eq!(runtime.requested_refs(), vec![worker_ref.clone()]);
+    assert_eq!(runtime.forced_refs(), vec![worker_ref]);
+    let status = state.load_run_projection(&run_id).await.unwrap().status;
+    assert_eq!(status, RunStatus::Failed {
+        reason: FailureReason::Terminated,
+    });
+}
+
+/// A cancel that was pending wins over the wait: the run ends cancelled.
+#[tokio::test]
+async fn stopping_the_server_ends_a_waiting_run_with_a_cancel_pending() {
+    let (runtime, state) = recording_runtime_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let worker_ref = test_worker_ref(u32::MAX);
+    let run_id = run_waiting_for_a_person(&state, &app, &worker_ref).await;
+    append_control_request(state.as_ref(), run_id, RunControlAction::Cancel, None)
+        .await
+        .unwrap();
+
+    shutdown_active_workers_with_grace(&state, Duration::from_millis(20), Duration::from_millis(5))
+        .await
+        .unwrap();
+
+    assert_eq!(runtime.requested_refs(), vec![worker_ref.clone()]);
+    assert_eq!(runtime.forced_refs(), vec![worker_ref]);
+    let status = state.load_run_projection(&run_id).await.unwrap().status;
+    assert_eq!(status, RunStatus::Failed {
+        reason: FailureReason::Cancelled,
+    });
+}
+
 #[tokio::test]
 async fn pause_run_rejects_when_control_is_already_pending() {
     let state = test_app_state();

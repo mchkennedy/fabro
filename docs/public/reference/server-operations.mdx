@@ -125,6 +125,16 @@ The server returns immediately with a run ID. After a start request, a backgroun
 5. **Execute** — The engine walks the graph, streaming events to all subscribers.
 6. **Complete** — The run transitions to `succeeded`, `failed`, or `dead`.
 
+### Stopping and restarting the server
+
+`fabro server stop` ends the server, and what happens to a run depends on what it was doing:
+
+- **A run waiting for a person** stays in flight. When the server starts again it resumes the run in a new worker and the question is asked again, so a run can wait at a human gate across an upgrade. Its sandbox keeps running while the server is down.
+- **A run in the middle of a stage** is cancelled and recorded as `failed`. Start it again with `fabro retry`, or wait for it to reach a gate or finish before stopping the server.
+- **A run with a cancel pending** ends cancelled.
+
+A crash is different: the server had no chance to stop its workers, so the next start resumes every run that was in flight, including one in the middle of a stage.
+
 ## Web UI
 
 The web UI connects to the API server and provides:
