@@ -82,6 +82,7 @@ mod tests {
             agent_id: "claude".to_string(),
             credentials: AcpCredentialMode::PerUser,
             display_name: "Claude Code".to_string(),
+            shared_value_discarded: false,
             slots: Vec::new(),
             status,
         }

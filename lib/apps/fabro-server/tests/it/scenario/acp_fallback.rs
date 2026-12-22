@@ -113,13 +113,13 @@ async fn alices_run_on(dot: &str, acp: Option<AcpAgentSettings>, line: u32) -> V
     state
         .test_user_store()
         .record_sign_in(
-            &IdpIdentity::new("https://github.com", ALICE.1).unwrap(),
+            &IdpIdentity::new("https://github.com", ALICE.1).expect("alice's identity"),
             ALICE.0,
             chrono::Utc::now(),
             false,
         )
         .await
-        .unwrap();
+        .expect("record alice's sign-in");
     let app = test_app_with_scheduler(Arc::clone(&state));
 
     // The catalog agent needs each user's own account; it is never started,
@@ -139,13 +139,13 @@ async fn alices_run_on(dot: &str, acp: Option<AcpAgentSettings>, line: u32) -> V
     .await;
     assert_eq!(status_of(&response), StatusCode::CREATED);
 
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
     let mut intent = minimal_intent_json(&app, dot, workspace.path()).await;
     intent["title"] = Value::String("ACP fallback".to_string());
     let alice = bearer(ALICE);
     let response = send(&app, "POST", "/api/v1/runs", Some(&alice), Some(intent)).await;
     let created = response_json(response, StatusCode::CREATED, "POST /runs").await;
-    let run_id = created["id"].as_str().unwrap().to_string();
+    let run_id = created["id"].as_str().expect("run id").to_string();
     let response = send(
         &app,
         "POST",
@@ -169,7 +169,7 @@ async fn alices_run_on(dot: &str, acp: Option<AcpAgentSettings>, line: u32) -> V
     assert_eq!(status, "succeeded", "{stages}");
     let work = stages["data"]
         .as_array()
-        .unwrap()
+        .expect("stages list")
         .iter()
         .find(|stage| {
             stage["id"]
@@ -183,7 +183,7 @@ async fn alices_run_on(dot: &str, acp: Option<AcpAgentSettings>, line: u32) -> V
     assert!(
         logs["requests"]
             .as_array()
-            .unwrap()
+            .expect("twin request log")
             .iter()
             .any(|request| request["model"] == MODEL),
         "the stage reached the API twin on the run's model: {logs}"

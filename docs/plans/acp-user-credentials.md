@@ -1326,3 +1326,8 @@ owner must push that branch and pin it before merging.
   in the `[server.acp.agents.<id>]` table.
 - The changelog page is `2026-12-22.mdx`, added to the December group of
   `docs.json`.
+- The phase 6 clippy run found two slips of earlier commits, fixed in a
+  separate commit: step 17 added `shared_value_discarded` without updating
+  the `fabro-cli` test fixture in `run/start.rs` (so `fabro-cli`'s tests did
+  not compile between `2d13a86d2` and the fix), and the fallback scenario
+  test used `unwrap()`.
