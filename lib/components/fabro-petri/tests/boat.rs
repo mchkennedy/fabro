@@ -524,3 +524,77 @@ mod bootstrap {
         assert!(failure.contains("started"), "{failure}");
     }
 }
+
+/// A workflow's ACP agent node on a Boat machine: the agent's program runs
+/// over the machine's SSH, in its workspace, and answers the node's prompt.
+#[tokio::test]
+async fn an_acp_agent_stage_runs_on_a_boat_machine() {
+    use fabro_acp::test_support::ScriptedAcpAgent;
+
+    let fake = FakeBoat::start().await;
+    let agent = ScriptedAcpAgent::new();
+    let config = agent.settings().config.expect("a stdio config");
+    let settings_toml = format!(
+        "_version = 1\n\n[run.agent]\nbackend = \"acp\"\n\n[run.agent.acp.config]\ncommand = {}\nargs = {}\n",
+        serde_json::json!(config.command),
+        serde_json::json!(config.args)
+    );
+    let runtime = RuntimeSpec {
+        sandbox: boat_config(&fake),
+        settings_toml: Some(settings_toml),
+        ..RuntimeSpec::default()
+    };
+    let graphs = support::admit(
+        &[
+            ("workflow.toml", support::SETTINGS),
+            (
+                "workflow.fabro",
+                r#"digraph Acp {
+                    graph [goal="Check the machine"]
+                    start [shape=Mdiamond]
+                    check [shape=box, prompt="Check the machine."]
+                    exit [shape=Msquare]
+                    start -> check -> exit
+                }"#,
+            ),
+        ],
+        Launch::default(),
+        &runtime,
+    );
+    let root = tempfile::tempdir().expect("a temporary run directory");
+    let store = Arc::new(MemoryRunStore::new());
+    let mut request = support::run_request(
+        "boat-acp",
+        root.path(),
+        graphs,
+        Arc::clone(&store) as Arc<dyn petri_store::RunStore>,
+        runtime,
+        support::no_questions(Arc::new(support::Silent)),
+    );
+    request.provider = SandboxProviderKind::BOAT;
+    let outcome = engine::run(request).await.expect("the run finishes");
+    assert_eq!(outcome.status, RunStatus::Success, "{outcome:?}");
+
+    assert_eq!(
+        agent.prompts().len(),
+        1,
+        "the node's prompt reached the agent"
+    );
+    let ids = fake.sandbox_ids();
+    assert_eq!(ids.len(), 1, "one machine for the run");
+    let home = fake.home(&ids[0]).expect("the machine's home");
+    let cwd = agent.cwd().expect("the agent recorded where it ran");
+    // `/var` is `/private/var` on macOS; compare what the paths name.
+    let canonical = |path: &std::path::Path| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "resolves the fake machine's home on the test's own disk"
+        )]
+        std::fs::canonicalize(path).expect("the path exists")
+    };
+    assert!(
+        canonical(&cwd).starts_with(canonical(&home.join("workspace"))),
+        "the agent ran in the machine's workspace: {}",
+        cwd.display()
+    );
+}

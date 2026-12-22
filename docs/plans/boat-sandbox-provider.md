@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. The plan text below
+live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1206,3 +1206,27 @@ live):
 - **Step 11, web.** The VNC tab and panel read `vnc_supported` from the
   sandbox details (the tab shows while they load, the panel asks nothing
   until they do).
+
+### Phase 3
+
+- **Step 12, detection on Boat** uses the environment's snapshot or
+  `boat-base`, `type: "small"` whatever the environment's size, a
+  5-minute `ttlSeconds`, and the `fabro.purpose` label. Tested against
+  `fake_boat` with the scripted agent: it answers over the machine's SSH
+  and the machine is deleted afterwards, on success and on failure.
+  `fabro-server` gained `sandbox-driver-boat` as a normal dependency for
+  `BASE_SNAPSHOT`, beside the existing `test-support` dev-dependency.
+- **Step 12, the ACP agent stage** is tested in `fabro-petri/tests/boat.rs`
+  with the scripted agent as `[run.agent.acp]`: the node's prompt reaches
+  it and it runs in the machine's workspace. Ask Fabro has no
+  provider-specific code; it reaches the run's sandbox through
+  `sandbox_access` and the same `SandboxTransport` the detection test
+  drives over Boat, so no separate Ask Fabro handler test on Boat was
+  written.
+- **Step 12, the preflight warning** about the run tools: a Boat run whose
+  default backend is ACP with `fabro_tools` on, on a server with no
+  `server.api.sandbox_url`, gets an "Environment Capabilities" warning. A
+  workflow that names ACP only on some nodes is not detected; the stage's
+  own MCP report still says the server was not offered.
+- **Step 12, no real agent.** The check with a real adapter installed by
+  the bootstrap script needs a Boat account; not run.

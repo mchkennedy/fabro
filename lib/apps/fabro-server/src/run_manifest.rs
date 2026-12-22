@@ -27,8 +27,8 @@ use fabro_types::settings::run::{
     AcpAgentCatalogEntry, McpServerSettings, RunGoal, RunMode, RunNamespace,
 };
 use fabro_types::{
-    BundledProvider, ManifestPath, RunGraph, RunId, SandboxProviderKind, ServerSettings,
-    WorkflowSettings,
+    AgentBackend, BundledProvider, ManifestPath, RunGraph, RunId, SandboxProviderKind,
+    ServerSettings, WorkflowSettings,
 };
 use fabro_util::check_report::{CheckDetail, CheckReport, CheckResult, CheckSection, CheckStatus};
 use fabro_workflow::Error as WorkflowError;
@@ -483,7 +483,12 @@ async fn build_preflight_report(
             false,
         ));
     }
-    run_environment_capability_check(&mut checks, &resolved_run, prepared.git.is_some());
+    run_environment_capability_check(
+        &mut checks,
+        &resolved_run,
+        prepared.git.is_some(),
+        server_settings.server.api.sandbox_url.is_some(),
+    );
     let needs_github_credentials = sandbox_provider.clones_workspace()
         || resolved_run.integrations.github.is_token_requested();
     let github_app = if needs_github_credentials {
@@ -627,9 +632,11 @@ fn run_environment_capability_check(
     checks: &mut Vec<CheckResult>,
     resolved_run: &RunNamespace,
     has_repository: bool,
+    has_sandbox_url: bool,
 ) {
     let mut warnings = environment_capability_warnings(resolved_run);
     warnings.extend(bootstrap_checkout_warning(resolved_run, has_repository));
+    warnings.extend(acp_run_tools_warning(resolved_run, has_sandbox_url));
     if warnings.is_empty() {
         return;
     }
@@ -710,6 +717,19 @@ fn bootstrap_checkout_warning(resolved_run: &RunNamespace, has_repository: bool)
         "{} provider runs {} from the run's checkout, and this run has none, so the machine is not bootstrapped",
         resolved_run.environment.provider, bootstrap.path
     ))
+}
+
+/// A Boat machine has no route to the server's host, so an ACP agent there
+/// gets Fabro's run tools only through `server.api.sandbox_url`.
+fn acp_run_tools_warning(resolved_run: &RunNamespace, has_sandbox_url: bool) -> Option<String> {
+    let agent = &resolved_run.agent;
+    let boat = resolved_run.environment.provider == SandboxProviderKind::BOAT;
+    (boat && agent.backend == Some(AgentBackend::Acp) && agent.fabro_tools && !has_sandbox_url)
+        .then(|| {
+            "boat provider has no route to the server's host, so ACP agents get Fabro's run \
+             tools only when server.api.sandbox_url is a public address"
+                .to_string()
+        })
 }
 
 fn repository_access_details(request: &GitRemoteRefCheck) -> Vec<CheckDetail> {
@@ -1870,6 +1890,23 @@ enabled = {clone_enabled}
         assert!(bootstrap_checkout_warning(&resolved, true).is_some());
         resolved.clone.enabled = true;
         assert_eq!(bootstrap_checkout_warning(&resolved, true), None);
+    }
+
+    #[test]
+    fn an_acp_run_on_boat_without_a_sandbox_url_is_warned_its_run_tools_are_missing() {
+        let mut resolved = RunNamespace::default();
+        resolved.environment.provider = SandboxProviderKind::BOAT;
+        resolved.agent.backend = Some(AgentBackend::Acp);
+        resolved.agent.fabro_tools = true;
+
+        let warning = acp_run_tools_warning(&resolved, false).unwrap();
+        assert!(warning.contains("server.api.sandbox_url"), "{warning}");
+        assert_eq!(acp_run_tools_warning(&resolved, true), None);
+        resolved.agent.fabro_tools = false;
+        assert_eq!(acp_run_tools_warning(&resolved, false), None);
+        resolved.agent.fabro_tools = true;
+        resolved.environment.provider = SandboxProviderKind::DOCKER;
+        assert_eq!(acp_run_tools_warning(&resolved, false), None);
     }
 
     #[test]

@@ -21,9 +21,9 @@ use fabro_acp::{
 };
 use fabro_environment::EnvironmentId;
 use fabro_types::settings::run::{DockerfileSource, EnvironmentSettings};
-use fabro_types::{AcpAgentDefinition, AcpAgentOptionValue, AcpAgentOptions};
+use fabro_types::{AcpAgentDefinition, AcpAgentOptionValue, AcpAgentOptions, SandboxProviderKind};
 use fabro_util::error;
-use sandbox_driver::{SandboxProvider, SandboxSource, SandboxSpec};
+use sandbox_driver::{LifecycleTimers, SandboxProvider, SandboxSource, SandboxSpec, SnapshotId};
 use tokio::time;
 use tracing::{debug, warn};
 
@@ -169,6 +169,8 @@ fn sandbox_spec(id: &str, environment: &EnvironmentSettings) -> Result<SandboxSp
     let source = if environment.provider.is_local() {
         // A managed temporary directory on the server's host.
         return Ok(SandboxSpec::new(SandboxSource::HostDirectory).label(PURPOSE_LABEL, PURPOSE));
+    } else if environment.provider == SandboxProviderKind::BOAT {
+        return boat_spec(environment).map_err(|reason| unusable(&reason));
     } else if let Some(dockerfile) = &environment.image.dockerfile {
         match dockerfile {
             DockerfileSource::Inline(content) => SandboxSource::Dockerfile {
@@ -192,6 +194,30 @@ fn sandbox_spec(id: &str, environment: &EnvironmentSettings) -> Result<SandboxSp
         spec = spec.working_directory(cwd.clone());
     }
     Ok(spec)
+}
+
+/// How long a Boat detection machine may live: an abandoned detection bills
+/// for minutes, not Boat's default hour.
+const BOAT_DETECTION_TTL: Duration = Duration::from_mins(5);
+
+/// A Boat detection machine: the environment's snapshot or Boat's base, the
+/// `small` size whatever the environment's, and a 5-minute auto-stop. It has
+/// no checkout, so no bootstrap script runs; an adapter the script would
+/// install is not there (`npx -y <package>` as the agent's command works).
+fn boat_spec(environment: &EnvironmentSettings) -> Result<SandboxSpec, String> {
+    let snapshot = environment
+        .image
+        .snapshot
+        .as_deref()
+        .unwrap_or(sandbox_driver_boat::BASE_SNAPSHOT);
+    let id = SnapshotId::try_new(snapshot.to_owned())
+        .map_err(|_| format!("its snapshot `{snapshot}` is not a snapshot id"))?;
+    let mut timers = LifecycleTimers::default();
+    timers.ttl = Some(BOAT_DETECTION_TTL);
+    Ok(SandboxSpec::new(SandboxSource::Snapshot { id })
+        .label(PURPOSE_LABEL, PURPOSE)
+        .timers(timers)
+        .provider_config(serde_json::json!({ "type": "small" })))
 }
 
 /// Create a sandbox from `spec`, detect what the agent offers in it, and
@@ -379,6 +405,83 @@ mod tests {
         assert!(agent.prompts().is_empty());
         assert!(agent.requests("session/set_config_option").is_empty());
         assert!(!workspace_exists(&agent));
+    }
+
+    fn boat_environment(snapshot: Option<&str>) -> EnvironmentSettings {
+        EnvironmentSettings {
+            provider: SandboxProviderKind::BOAT,
+            image: EnvironmentImageSettings {
+                snapshot: snapshot.map(str::to_string),
+                ..EnvironmentImageSettings::default()
+            },
+            ..EnvironmentSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_boat_detection_is_a_small_machine_that_stops_within_minutes() {
+        let spec = sandbox_spec("boat", &boat_environment(None)).expect("a Boat spec");
+        assert!(matches!(
+            &spec.source,
+            SandboxSource::Snapshot { id } if id.as_str() == sandbox_driver_boat::BASE_SNAPSHOT
+        ));
+        assert_eq!(spec.provider_config["type"], "small");
+        assert_eq!(spec.timers.ttl, Some(Duration::from_mins(5)));
+        assert_eq!(
+            spec.labels.get(PURPOSE_LABEL).map(String::as_str),
+            Some(PURPOSE)
+        );
+
+        let spec = sandbox_spec("boat", &boat_environment(Some("team-snapshot"))).unwrap();
+        assert!(matches!(
+            &spec.source,
+            SandboxSource::Snapshot { id } if id.as_str() == "team-snapshot"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_boat_detection_creates_one_bounded_machine_and_deletes_it() {
+        let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+        let spec = sandbox_spec("boat", &boat_environment(None)).unwrap();
+        // No agent program on the fake's machine: the detection fails at the
+        // agent's start, after the machine was made, and still deletes it.
+        let command = AcpCommand {
+            program: "fabro-no-such-acp-agent".to_string(),
+            ..AcpCommand::default()
+        };
+        let error = detect_with_provider(&fake.provider(), &spec, &command, "boat", timeouts())
+            .await
+            .expect_err("there is no agent to start");
+        assert!(matches!(error, DetectError::Agent { .. }), "{error}");
+
+        let created = fake.requests_to("POST", "/sandboxes");
+        assert_eq!(created.len(), 1, "{created:?}");
+        let body = &created[0].body;
+        assert_eq!(body["type"], "small");
+        assert_eq!(body["ttlSeconds"], 300);
+        assert!(fake.sandbox_ids().is_empty(), "the machine was deleted");
+    }
+
+    #[tokio::test]
+    async fn the_scripted_agent_is_detected_on_a_boat_machine() {
+        let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+        let agent = ScriptedAcpAgent::new()
+            .grouped_models(&[("Anthropic", &[("sonnet", "Sonnet 5")])], "sonnet")
+            .efforts(&["low", "high"], "high");
+        let spec = sandbox_spec("boat", &boat_environment(None)).unwrap();
+        let options = detect_with_provider(
+            &fake.provider(),
+            &spec,
+            &agent.command(),
+            "boat",
+            timeouts(),
+        )
+        .await
+        .expect("the agent answers over the machine's SSH");
+        assert_eq!(options.environment_id, "boat");
+        assert_eq!(options.current_model.as_deref(), Some("sonnet"));
+        assert_eq!(options.reasoning_efforts.len(), 2);
+        assert!(fake.sandbox_ids().is_empty(), "the machine was deleted");
     }
 
     #[tokio::test]
