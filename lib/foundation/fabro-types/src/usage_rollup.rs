@@ -129,13 +129,21 @@ pub fn usage_rollup_from_projection(projection: &RunProjection) -> ProjectionUsa
             run_timing = run_timing.saturating_add(&RunTiming::from(timing));
         }
 
-        if !usage_is_empty(&usage) {
+        let model = stage.usage_model();
+        if usage_is_empty(&usage) {
+            // A visit that reported nothing (an ACP agent that sends no
+            // usage) still names the row's model, but only while no visit
+            // with usage has: a retry that got less far keeps the real one.
+            if usage_is_empty(&row.usage) && model.is_some() {
+                row.model = model;
+            }
+        } else {
             usage_visit_count += 1;
             row.usage = row.usage.saturating_add(usage);
             totals = totals.saturating_add(usage);
 
-            if let Some(model) = &stage.model {
-                row.model = Some(model.clone());
+            if model.is_some() {
+                row.model = model;
             }
             // A completed agent stage says which model used which tokens:
             // the root's route and each subagent's own. Until then, and for
@@ -168,13 +176,14 @@ pub fn usage_rollup_from_projection(projection: &RunProjection) -> ProjectionUsa
 }
 
 /// The stage's usage by model: its `usage_by_model` rows when the stage
-/// completed with them, else its `usage` under its `model`.
+/// completed with them, else its `usage` under its
+/// [`usage_model`](StageProjection::usage_model).
 fn model_rows(stage: &StageProjection) -> Vec<(ModelRef, Usage)> {
     if stage.usage_by_model.is_empty() {
         return stage
-            .model
-            .iter()
-            .map(|model| (model.clone(), stage.usage))
+            .usage_model()
+            .into_iter()
+            .map(|model| (model, stage.usage))
             .collect();
     }
     stage
@@ -435,6 +444,131 @@ mod tests {
             rollup.usage_if_present().map(|usage| usage.cost),
             Some(None)
         );
+    }
+
+    fn succeeded() -> Option<StageCompletion> {
+        Some(StageCompletion {
+            outcome:        StageOutcome::Succeeded,
+            notes:          None,
+            failure_reason: None,
+            timestamp:      chrono::Utc::now(),
+        })
+    }
+
+    fn acp_used(model: &str) -> crate::StageModelUsage {
+        crate::StageModelUsage::new(
+            crate::StageModelUsage::MODE_ACP,
+            Some("acp".to_string()),
+            Some(model.to_string()),
+        )
+    }
+
+    /// A finished ACP stage whose agent reported nothing still has a row,
+    /// under its model, and adds no empty "By model" row.
+    #[test]
+    fn a_finished_acp_stage_with_no_usage_has_a_row_with_its_model() {
+        let mut projection = test_projection();
+        let stage = projection.stage_entry("review", 1, first_event_seq(1));
+        stage.timing = Some(crate::StageTiming::wall_only(100));
+        stage.model = Some(ModelRef::acp("claude-sonnet-5-5"));
+        stage.completion = succeeded();
+
+        let rollup = usage_rollup_from_projection(&projection);
+
+        assert_eq!(rollup.stages.len(), 1);
+        assert_eq!(
+            rollup.stages[0].model,
+            Some(ModelRef::acp("claude-sonnet-5-5"))
+        );
+        assert!(rollup.by_model.is_empty(), "{:?}", rollup.by_model);
+        assert_eq!(rollup.usage_visit_count, 0);
+    }
+
+    /// A run stored before ACP stages carried a `model` shows its ACP rows:
+    /// the rollup falls back to the identity `provider_used` names.
+    #[test]
+    fn a_stored_acp_stage_without_a_model_goes_under_its_acp_identity() {
+        let mut projection = test_projection();
+        let stage = projection.stage_entry("review", 1, first_event_seq(1));
+        stage.timing = Some(crate::StageTiming::wall_only(100));
+        stage.provider_used = Some(acp_used("claude-sonnet-5-5"));
+        stage.usage = Usage::from(TokenCounts {
+            input: 40,
+            output: 4,
+            ..TokenCounts::default()
+        });
+        stage.completion = succeeded();
+
+        let rollup = usage_rollup_from_projection(&projection);
+
+        let model = ModelRef::acp("claude-sonnet-5-5");
+        assert_eq!(rollup.stages[0].model.as_ref(), Some(&model));
+        assert_eq!(rollup.by_model.len(), 1);
+        assert_eq!(rollup.by_model[0].model, model);
+        assert_eq!(rollup.by_model[0].usage.tokens.input, 40);
+    }
+
+    /// The same model name through an API key and through an agent are two
+    /// "By model" rows, and both stages' usage is in them.
+    #[test]
+    fn api_and_acp_usage_of_one_model_name_stay_apart() {
+        let mut projection = test_projection();
+        let api = test_usage("claude-x", 100, 10);
+        let first = projection.stage_entry("plan", 1, first_event_seq(1));
+        first.timing = Some(crate::StageTiming::wall_only(100));
+        first.usage = api.usage;
+        first.model = Some(api.model().clone());
+        first.completion = succeeded();
+        let second = projection.stage_entry("review", 1, first_event_seq(2));
+        second.timing = Some(crate::StageTiming::wall_only(100));
+        second.usage = Usage::from(TokenCounts {
+            input: 30,
+            output: 3,
+            ..TokenCounts::default()
+        });
+        second.model = Some(ModelRef::acp("claude-x"));
+        second.completion = succeeded();
+
+        let rollup = usage_rollup_from_projection(&projection);
+
+        assert_eq!(rollup.by_model.len(), 2, "{:?}", rollup.by_model);
+        let providers: Vec<_> = rollup
+            .by_model
+            .iter()
+            .map(|entry| (entry.model.provider.as_str(), entry.model.model_id.as_str()))
+            .collect();
+        assert_eq!(providers, [("acp", "claude-x"), ("openai", "claude-x")]);
+        assert_eq!(rollup.totals.tokens.input, 130);
+    }
+
+    /// A retried node keeps the model its first visit really ran on when a
+    /// later visit reported nothing and named only the agent's program.
+    #[test]
+    fn a_retry_that_reported_nothing_keeps_the_real_model() {
+        let mut projection = test_projection();
+        let first = projection.stage_entry("review", 1, first_event_seq(1));
+        first.timing = Some(crate::StageTiming::wall_only(100));
+        first.usage = Usage::from(TokenCounts {
+            input: 10,
+            ..TokenCounts::default()
+        });
+        first.model = Some(ModelRef::acp("m"));
+        first.completion = Some(StageCompletion {
+            outcome:        StageOutcome::Failed {
+                retry_requested: true,
+            },
+            notes:          None,
+            failure_reason: Some("try again".to_string()),
+            timestamp:      chrono::Utc::now(),
+        });
+        let second = projection.stage_entry("review", 2, first_event_seq(2));
+        second.timing = Some(crate::StageTiming::wall_only(100));
+        second.model = Some(ModelRef::acp("program"));
+        second.completion = succeeded();
+
+        let rollup = usage_rollup_from_projection(&projection);
+
+        assert_eq!(rollup.stages[0].model, Some(ModelRef::acp("m")));
     }
 
     fn run_spec_with_boundary_nodes() -> RunSpec {
