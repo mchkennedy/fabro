@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::Utc;
-use fabro_store::platform_records::{PlatformRecord, RunLifecycleKind, RunLifecycleRecord};
+use fabro_store::platform_records::{
+    ActingUserChange, PlatformRecord, RunLifecycleKind, RunLifecycleRecord,
+};
 use tokio::time::{Instant, sleep_until};
 
 use super::super::{
@@ -57,7 +59,8 @@ async fn start_run(
     }
     let resume = body.is_some_and(|Json(req)| req.resume);
 
-    match queue_run_start(state.as_ref(), id, resume, actor).await {
+    let acting_user = acting_user::start_change(state.as_ref(), &actor).await;
+    match queue_run_start(state.as_ref(), id, resume, actor, acting_user).await {
         Ok(()) => run_response(state.as_ref(), id, StatusCode::OK).await,
         Err(err) => err.into_response(),
     }
@@ -68,6 +71,7 @@ pub(in crate::server) async fn queue_run_start(
     id: RunId,
     resume: bool,
     actor: Principal,
+    acting_user: ActingUserChange,
 ) -> Result<(), ApiError> {
     {
         let runs = state.runs.lock().expect("runs lock poisoned");
@@ -116,20 +120,23 @@ pub(in crate::server) async fn queue_run_start(
             ));
         }
     }
-    queue_run(state, id, &run_state, resume, actor).await
+    queue_run(state, id, &run_state, resume, actor, acting_user).await
 }
 
 /// Queue the run for the scheduler: record that its start was requested
 /// and that it is runnable (or pending approval), and register it as a
 /// managed run in start or resume mode. The caller has checked that the run
 /// may be queued; a fork, seeded to resume, is queued here without the
-/// checkpoint check a resume of an interrupted run makes.
+/// checkpoint check a resume of an interrupted run makes. `acting_user` is
+/// who the start acts for, which the caller resolves
+/// ([`acting_user::start_change`] for a principal on its own).
 pub(super) async fn queue_run(
     state: &AppState,
     id: RunId,
     run_state: &fabro_store::RunProjection,
     resume: bool,
     actor: Principal,
+    acting_user: ActingUserChange,
 ) -> Result<(), ApiError> {
     let run_dir = Storage::new(state.server_storage_dir())
         .run_scratch(&id)
@@ -143,7 +150,7 @@ pub(super) async fn queue_run(
         );
     let mut start_requested = RunLifecycleRecord::new(RunLifecycleKind::StartRequested);
     start_requested.source = Some(if resume { "resume" } else { "start" }.to_string());
-    start_requested.acting_user = Some(acting_user::start_change(state, &actor).await);
+    start_requested.acting_user = Some(acting_user);
     let next_status = if approval_required {
         RunStatus::Pending {
             reason: PendingReason::ApprovalRequired,

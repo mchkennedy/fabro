@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0 to 3 done (steps 0 to 10).
+phases 0 to 3 done (steps 0 to 10); step 11 done.
 
 ## Problem
 
@@ -1120,3 +1120,25 @@ owner must push that branch and pin it before merging.
   `GET /settings/run-agent` and `GET /user/acp-credentials`; a server that
   cannot answer gets no line. It names the default agent only: a workflow or
   node that names another agent is not checked before the run.
+
+### Step 11: automation owners
+
+- The owner is `Automation.owner: Option<ActingUser>`, the same type as a
+  run's acting user, stored in three nullable columns
+  (`2026122301_automation_owners.sql`) and outside the revision.
+- `queue_run` and `queue_run_start` now take the `ActingUserChange` from
+  their caller, as section 4 says, instead of resolving it from the
+  principal themselves (step 6's shortcut): the scheduler passes the owner,
+  every other caller `acting_user::start_change` of its principal.
+- `AutomationStore::replace` takes the editor's identity and keeps the owner
+  in the same `UPDATE` only when they match, then reads it back in the same
+  transaction. The environment-selector migration replaces as the owner, so
+  it keeps the owner; it is not an edit by someone else.
+- `dev` is made the owner of unowned automations by the settings
+  reconciliation on a dev-token-only server, at startup and on reload. On
+  such a server a cleared owner therefore returns to `dev` at the next
+  reconciliation; `dev` is the only user there.
+- "Run as me" in the edit form takes the owner with a second request after
+  the replace, not in the same request. The detail page shows "Runs as"
+  with "Run as me" or "Clear". The warning checks the viewer's own
+  credentials only: another owner's are not readable.

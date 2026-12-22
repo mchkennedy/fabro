@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
+use axum::routing::put;
 use axum_extra::extract::Query as ExtraQuery;
 use fabro_api::types::CreateAutomationRunRequest;
 use fabro_automation::{
@@ -8,7 +9,7 @@ use fabro_automation::{
 };
 use fabro_environment::EnvironmentId;
 use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
-use fabro_types::{AutomationRef, RunId, RunIntentArgs};
+use fabro_types::{ActingUser, AutomationRef, RunId, RunIntentArgs};
 use fabro_util::error as error_util;
 use serde::Serialize;
 
@@ -17,9 +18,11 @@ use super::super::{
     State, StatusCode, clamp_page_limit, clamp_page_offset, get,
 };
 use super::{json_with_etag_response, lifecycle, parse_required_if_match, runs};
+use crate::auth::permissions;
 use crate::automation_materializer::AutomationRunMaterializeInput;
 use crate::principal_middleware::RequiredRunToolActor;
 use crate::run_manifest;
+use crate::server::acting_user;
 
 #[derive(Serialize)]
 struct AutomationListResponse {
@@ -41,6 +44,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route(
             "/automations/{id}/runs",
             get(list_automation_runs).post(create_automation_run),
+        )
+        .route(
+            "/automations/{id}/owner",
+            put(take_automation_owner).delete(clear_automation_owner),
         )
         .route(
             "/automations/{id}",
@@ -184,7 +191,10 @@ async fn create_automation_run(
     // the run sits in `Submitted` forever because the scheduler only claims
     // `Runnable`. Mirror what the UI does for a manual create-then-start flow.
     if response.status().is_success() {
-        if let Err(err) = lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await {
+        let acting_user = acting_user::start_change(state.as_ref(), &actor).await;
+        if let Err(err) =
+            lifecycle::queue_run_start(state.as_ref(), run_id, false, actor, acting_user).await
+        {
             tracing::warn!(
                 %run_id,
                 automation_id = %automation.id,
@@ -198,7 +208,7 @@ async fn create_automation_run(
 }
 
 async fn create_automation(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(mut draft): Json<AutomationDraft>,
 ) -> Result<Response, ApiError> {
@@ -207,7 +217,9 @@ async fn create_automation(
         draft.environment_id.as_deref(),
         StatusCode::UNPROCESSABLE_ENTITY,
     )?);
-    let automation = state.automation_store().create(draft).await?;
+    // Creating an automation makes the creator its owner.
+    let owner = ActingUser::new(user.identity.clone(), user.login.clone());
+    let automation = state.automation_store().create(draft, Some(owner)).await?;
     state.notify_automation_scheduler();
     Ok((StatusCode::CREATED, Json(automation)).into_response())
 }
@@ -225,7 +237,7 @@ async fn get_automation(
 }
 
 async fn replace_automation(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -240,9 +252,51 @@ async fn replace_automation(
     )?);
     let automation = state
         .automation_store()
-        .replace(&id, &expected, replacement)
+        .replace(&id, &expected, replacement, Some(&user.identity))
         .await?;
     state.notify_automation_scheduler();
+    Ok(automation_with_etag_response(StatusCode::OK, automation))
+}
+
+/// "Run as me": the caller becomes the owner its scheduled runs act for.
+/// Nobody can make someone else the owner.
+async fn take_automation_owner(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_path_id(id)?;
+    let owner = ActingUser::new(user.identity.clone(), user.login.clone());
+    let automation = state
+        .automation_store()
+        .set_owner(&id, Some(&owner))
+        .await?;
+    Ok(automation_with_etag_response(StatusCode::OK, automation))
+}
+
+/// Clear the owner, for the owner or an admin. The automation's scheduled
+/// runs then act for nobody and run their ACP stages on the API agent.
+async fn clear_automation_owner(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_path_id(id)?;
+    let Some(current) = state.automation_store().get(&id).await? else {
+        return Err(ApiError::not_found(format!("automation not found: {id}")));
+    };
+    let is_owner = current
+        .owner
+        .as_ref()
+        .is_none_or(|owner| owner.identity == user.identity);
+    if !is_owner && !permissions::is_admin(&state, &user).await? {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "only the automation's owner or an admin can clear its owner",
+            "automation_owner_forbidden",
+        ));
+    }
+    let automation = state.automation_store().set_owner(&id, None).await?;
     Ok(automation_with_etag_response(StatusCode::OK, automation))
 }
 

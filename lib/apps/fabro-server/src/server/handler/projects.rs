@@ -30,6 +30,7 @@ use super::project_setup::github_host;
 use super::{json_with_etag_response, lifecycle, parse_required_if_match, planned_items, runs};
 use crate::automation_materializer::{AutomationRunMaterializeInput, RunMaterializeError};
 use crate::principal_middleware::RequiredRunManagementActor;
+use crate::server::acting_user;
 use crate::{project_attention, project_catalog};
 
 #[derive(Serialize)]
@@ -430,8 +431,10 @@ pub(in crate::server) async fn launch_project_run(
             ))
             .await;
             if response.status().is_success() {
+                let acting_user = acting_user::start_change(state.as_ref(), &actor).await;
                 if let Err(err) =
-                    lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await
+                    lifecycle::queue_run_start(state.as_ref(), run_id, false, actor, acting_user)
+                        .await
                 {
                     tracing::warn!(
                         %run_id,

@@ -43,6 +43,46 @@ import type { Run } from '../models';
 export const AutomationsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
+         * Clears the automation\'s owner, for the owner or an admin. Its scheduled runs then act for nobody and run their ACP stages on the API agent. Not an edit: the revision does not change.
+         * @summary Clear an automation\'s owner
+         * @param {string} id Unique automation identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        clearAutomationOwner: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('clearAutomationOwner', 'id', id)
+            const localVarPath = `/api/v1/automations/{id}/owner`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Creates a new automation definition.
          * @summary Create automation
          * @param {CreateAutomationRequest} createAutomationRequest
@@ -349,6 +389,46 @@ export const AutomationsApiAxiosParamCreator = function (configuration?: Configu
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * Makes the caller the automation\'s owner, the user its scheduled runs act for: their ACP stages use the owner\'s own credentials. Nobody can make someone else the owner. Not an edit: the revision does not change.
+         * @summary Run an automation as me
+         * @param {string} id Unique automation identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        takeAutomationOwner: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('takeAutomationOwner', 'id', id)
+            const localVarPath = `/api/v1/automations/{id}/owner`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -358,6 +438,19 @@ export const AutomationsApiAxiosParamCreator = function (configuration?: Configu
 export const AutomationsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = AutomationsApiAxiosParamCreator(configuration)
     return {
+        /**
+         * Clears the automation\'s owner, for the owner or an admin. Its scheduled runs then act for nobody and run their ACP stages on the API agent. Not an edit: the revision does not change.
+         * @summary Clear an automation\'s owner
+         * @param {string} id Unique automation identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async clearAutomationOwner(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Automation>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.clearAutomationOwner(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AutomationsApi.clearAutomationOwner']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
         /**
          * Creates a new automation definition.
          * @summary Create automation
@@ -454,6 +547,19 @@ export const AutomationsApiFp = function(configuration?: Configuration) {
             const localVarOperationServerBasePath = operationServerMap['AutomationsApi.retrieveAutomation']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
+        /**
+         * Makes the caller the automation\'s owner, the user its scheduled runs act for: their ACP stages use the owner\'s own credentials. Nobody can make someone else the owner. Not an edit: the revision does not change.
+         * @summary Run an automation as me
+         * @param {string} id Unique automation identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async takeAutomationOwner(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Automation>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.takeAutomationOwner(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AutomationsApi.takeAutomationOwner']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
     }
 };
 
@@ -463,6 +569,16 @@ export const AutomationsApiFp = function(configuration?: Configuration) {
 export const AutomationsApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
     const localVarFp = AutomationsApiFp(configuration)
     return {
+        /**
+         * Clears the automation\'s owner, for the owner or an admin. Its scheduled runs then act for nobody and run their ACP stages on the API agent. Not an edit: the revision does not change.
+         * @summary Clear an automation\'s owner
+         * @param {string} id Unique automation identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        clearAutomationOwner(id: string, options?: RawAxiosRequestConfig): AxiosPromise<Automation> {
+            return localVarFp.clearAutomationOwner(id, options).then((request) => request(axios, basePath));
+        },
         /**
          * Creates a new automation definition.
          * @summary Create automation
@@ -538,6 +654,16 @@ export const AutomationsApiFactory = function (configuration?: Configuration, ba
         retrieveAutomation(id: string, options?: RawAxiosRequestConfig): AxiosPromise<Automation> {
             return localVarFp.retrieveAutomation(id, options).then((request) => request(axios, basePath));
         },
+        /**
+         * Makes the caller the automation\'s owner, the user its scheduled runs act for: their ACP stages use the owner\'s own credentials. Nobody can make someone else the owner. Not an edit: the revision does not change.
+         * @summary Run an automation as me
+         * @param {string} id Unique automation identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        takeAutomationOwner(id: string, options?: RawAxiosRequestConfig): AxiosPromise<Automation> {
+            return localVarFp.takeAutomationOwner(id, options).then((request) => request(axios, basePath));
+        },
     };
 };
 
@@ -545,6 +671,17 @@ export const AutomationsApiFactory = function (configuration?: Configuration, ba
  * AutomationsApi - object-oriented interface
  */
 export class AutomationsApi extends BaseAPI {
+    /**
+     * Clears the automation\'s owner, for the owner or an admin. Its scheduled runs then act for nobody and run their ACP stages on the API agent. Not an edit: the revision does not change.
+     * @summary Clear an automation\'s owner
+     * @param {string} id Unique automation identifier.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public clearAutomationOwner(id: string, options?: RawAxiosRequestConfig) {
+        return AutomationsApiFp(this.configuration).clearAutomationOwner(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * Creates a new automation definition.
      * @summary Create automation
@@ -625,5 +762,16 @@ export class AutomationsApi extends BaseAPI {
      */
     public retrieveAutomation(id: string, options?: RawAxiosRequestConfig) {
         return AutomationsApiFp(this.configuration).retrieveAutomation(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Makes the caller the automation\'s owner, the user its scheduled runs act for: their ACP stages use the owner\'s own credentials. Nobody can make someone else the owner. Not an edit: the revision does not change.
+     * @summary Run an automation as me
+     * @param {string} id Unique automation identifier.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public takeAutomationOwner(id: string, options?: RawAxiosRequestConfig) {
+        return AutomationsApiFp(this.configuration).takeAutomationOwner(id, options).then((request) => request(this.axios, this.basePath));
     }
 }

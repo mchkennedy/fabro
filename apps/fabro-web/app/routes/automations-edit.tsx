@@ -16,6 +16,7 @@ import {
   workflowSourceFromFormValues,
   type AutomationFormValues,
 } from "../components/automation-form";
+import { AutomationEditOwnerNotice } from "../components/automation-owner";
 import { Panel, PanelSkeleton } from "../components/settings-panel";
 import {
   ErrorMessage,
@@ -90,6 +91,7 @@ function EditAutomationForm({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [runAsMe, setRunAsMe] = useState(false);
 
   const canSubmit = isFormValid(values)
     && !environmentsLoading
@@ -114,6 +116,9 @@ function EditAutomationForm({
           triggers: triggersFromFormValues(values),
         }),
       );
+      if (runAsMe) {
+        await apiData(() => automationsApi.takeAutomationOwner(automation.id));
+      }
       await mutate(queryKeys.automations.list());
       await mutate(queryKeys.automations.detail(automation.id));
       toast.push({ message: `Automation “${trimmedName}” updated.` });
@@ -137,6 +142,12 @@ function EditAutomationForm({
         environments={environments}
         environmentsLoading={environmentsLoading}
         environmentsError={environmentsError}
+      />
+
+      <AutomationEditOwnerNotice
+        automation={automation}
+        runAsMe={runAsMe}
+        onRunAsMeChange={setRunAsMe}
       />
 
       {error ? <ErrorMessage message={error} /> : null}

@@ -2,6 +2,7 @@ mod acp_agents;
 mod acting_user;
 mod admin_settings;
 mod auth_sessions;
+mod automation_owners;
 mod automations;
 mod cli_auth_token;
 mod compression;

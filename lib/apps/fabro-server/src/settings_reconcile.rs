@@ -26,6 +26,7 @@ use std::str::FromStr as _;
 use chrono::Utc;
 use fabro_acp::AcpCommand;
 use fabro_acp_agent_store::{AcpAgentStore, UserAcpCredentialStore, migrations};
+use fabro_automation::AutomationStore;
 use fabro_config::{EnvironmentLayer, McpEntryLayer, MergeMap, RunLayer, ServerAcpAgentLayer};
 use fabro_db::DbPool;
 use fabro_environment::{
@@ -37,8 +38,8 @@ use fabro_types::settings::run::{
     McpTransport,
 };
 use fabro_types::{
-    AcpAgentDraft, AcpAgentId, AcpAgentRevision, AgentBackend, IdpIdentity, McpServerDraft,
-    McpServerId, McpServerRevision, ServerSettings, take_shared_credentials,
+    AcpAgentDraft, AcpAgentId, AcpAgentRevision, ActingUser, AgentBackend, IdpIdentity,
+    McpServerDraft, McpServerId, McpServerRevision, ServerSettings, take_shared_credentials,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -90,6 +91,27 @@ pub(crate) struct ReconciliationStores<'a> {
     pub(crate) integration_settings: &'a IntegrationSettingsStore,
 }
 
+/// On a server whose only sign-in is the dev token, the `dev` user owns
+/// every automation that has no owner, so its scheduled runs keep using the
+/// credentials the upgrade gave `dev` (`docs/plans/acp-user-credentials.md`,
+/// section 11). Changes nothing the second time.
+async fn adopt_unowned_automations(pool: &DbPool, dev: Option<&IdpIdentity>) -> anyhow::Result<()> {
+    let Some(dev) = dev else {
+        return Ok(());
+    };
+    let owner = ActingUser::new(dev.clone(), "dev");
+    let adopted = AutomationStore::new(pool.clone())
+        .adopt_unowned(&owner)
+        .await?;
+    if adopted > 0 {
+        info!(
+            count = adopted,
+            "Made the dev user the owner of automations that had none"
+        );
+    }
+    Ok(())
+}
+
 /// Reconcile `settings.toml`-derived layers into SQLite-backed stores.
 pub(crate) async fn reconcile_settings_file(
     stores: &ReconciliationStores<'_>,
@@ -129,6 +151,7 @@ pub(crate) async fn reconcile_settings_file(
     )
     .await?;
     move_stored_shared_credentials(stores.acp_agents, &seeding).await?;
+    adopt_unowned_automations(stores.pool, seeding.seed_for.as_ref()).await?;
     let mcp_server_ids =
         reconcile_mcp_servers(stores.pool, stores.mcp_servers, run_layer, now_ms).await?;
     reconcile_environments(stores.pool, stores.environments, environments_layer, now_ms).await?;
@@ -1541,6 +1564,65 @@ config = { command = "claude-agent-acp", env = { ANTHROPIC_API_KEY = "sk-file", 
             .await
             .unwrap();
         assert_eq!(slot_value(&values, &claude), None);
+    }
+
+    /// An automation with no owner, as one from before owners existed.
+    async fn unowned_automation(h: &TestHarness) -> AutomationStore {
+        sqlx::query(
+            "INSERT INTO environments (id, revision, provider, network_mode, \
+             lifecycle_preserve, lifecycle_stop_on_terminal) \
+             VALUES ('default', ?, 'docker', 'allow_all', 0, 1)",
+        )
+        .bind("b".repeat(64))
+        .execute(&h.pool)
+        .await
+        .unwrap();
+        let store = AutomationStore::new(h.pool.clone());
+        store
+            .create(
+                fabro_automation::AutomationDraft {
+                    id:              fabro_automation::AutomationId::new("nightly").unwrap(),
+                    name:            "Nightly".to_string(),
+                    description:     None,
+                    environment_id:  Some("default".to_string()),
+                    target:          fabro_types::RunTarget::Git(fabro_types::GitRunTarget {
+                        repo:   "fabro-sh/fabro".to_string(),
+                        branch: "main".to_string(),
+                        tag:    None,
+                        sha:    None,
+                    }),
+                    workflow:        "release".to_string(),
+                    workflow_source: None,
+                    triggers:        Vec::new(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        store
+    }
+
+    #[tokio::test]
+    async fn the_dev_user_owns_unowned_automations_on_a_dev_token_only_server() {
+        let h = TestHarness::new().await;
+        let store = unowned_automation(&h).await;
+        h.reconcile_toml("").await;
+        let id = fabro_automation::AutomationId::new("nightly").unwrap();
+        let owner = store.get(&id).await.unwrap().unwrap().owner;
+        assert_eq!(owner, Some(ActingUser::new(IdpIdentity::dev(), "dev")));
+    }
+
+    #[tokio::test]
+    async fn unowned_automations_stay_unowned_on_a_server_with_github_sign_in() {
+        let h = TestHarness::new().await;
+        let store = unowned_automation(&h).await;
+        h.reconcile_toml_with_auth(
+            "methods = [\"dev-token\", \"github\"]\n[server.auth.github]\nallowed_usernames = [\"alice\"]",
+            "",
+        )
+        .await;
+        let id = fabro_automation::AutomationId::new("nightly").unwrap();
+        assert_eq!(store.get(&id).await.unwrap().unwrap().owner, None);
     }
 
     #[tokio::test]

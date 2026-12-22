@@ -1,7 +1,8 @@
 use std::str::FromStr as _;
 
 use fabro_db::DbPool;
-use fabro_types::{GitRunTarget, RunTarget};
+use fabro_types::auth::IdpIdentity;
+use fabro_types::{ActingUser, GitRunTarget, RunTarget};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, Sqlite, Transaction};
 
@@ -23,6 +24,9 @@ macro_rules! select_automations_sql {
                 a.description,
                 a.environment_id,
                 a.last_error,
+                a.owner_issuer,
+                a.owner_subject,
+                a.owner_login,
                 a.api_enabled,
                 a.target_repository,
                 a.target_branch,
@@ -111,9 +115,16 @@ impl AutomationStore {
         Ok(())
     }
 
-    pub async fn create(&self, draft: AutomationDraft) -> Result<Automation, AutomationStoreError> {
+    /// Create an automation owned by `owner`: its creator, when a user
+    /// created it.
+    pub async fn create(
+        &self,
+        draft: AutomationDraft,
+        owner: Option<ActingUser>,
+    ) -> Result<Automation, AutomationStoreError> {
         let (id, replace) = draft.into();
-        let (automation, _) = Automation::from_replace(id.clone(), replace)?;
+        let (mut automation, _) = Automation::from_replace(id.clone(), replace)?;
+        automation.owner = owner;
         let mut transaction = self.pool.begin().await?;
         if !insert_automation_ignoring_conflict(&mut transaction, &automation).await? {
             return Err(AutomationStoreError::AlreadyExists { id });
@@ -122,13 +133,17 @@ impl AutomationStore {
         Ok(automation)
     }
 
+    /// Replace an automation's definition as `editor`. An edit by anyone but
+    /// the owner clears the owner, so that nobody can point another user's
+    /// automation somewhere else and have it run on that user's account.
     pub async fn replace(
         &self,
         id: &AutomationId,
         expected: &AutomationRevision,
         draft: AutomationReplace,
+        editor: Option<&IdpIdentity>,
     ) -> Result<Automation, AutomationStoreError> {
-        let (automation, _) = Automation::from_replace(id.clone(), draft)?;
+        let (mut automation, _) = Automation::from_replace(id.clone(), draft)?;
         let target = stored_git_target(&automation);
         let workflow_source = automation.workflow_source.as_ref();
         let mut transaction = self.pool.begin().await?;
@@ -149,7 +164,13 @@ impl AutomationStore {
                 workflow_source_repository = ?,
                 workflow_source_branch = ?,
                 workflow_source_tag = ?,
-                workflow_source_sha = ?
+                workflow_source_sha = ?,
+                owner_issuer = CASE WHEN owner_issuer = ? AND owner_subject = ?
+                    THEN owner_issuer END,
+                owner_login = CASE WHEN owner_issuer = ? AND owner_subject = ?
+                    THEN owner_login END,
+                owner_subject = CASE WHEN owner_issuer = ? AND owner_subject = ?
+                    THEN owner_subject END
             WHERE id = ? AND revision = ?
             ",
         )
@@ -167,6 +188,12 @@ impl AutomationStore {
         .bind(workflow_source.map(|source| source.branch.as_str()))
         .bind(workflow_source.and_then(|source| source.tag.as_deref()))
         .bind(workflow_source.and_then(|source| source.sha.as_deref()))
+        .bind(editor.map(IdpIdentity::issuer))
+        .bind(editor.map(IdpIdentity::subject))
+        .bind(editor.map(IdpIdentity::issuer))
+        .bind(editor.map(IdpIdentity::subject))
+        .bind(editor.map(IdpIdentity::issuer))
+        .bind(editor.map(IdpIdentity::subject))
         .bind(id.as_str())
         .bind(expected.as_str())
         .execute(&mut *transaction)
@@ -180,8 +207,49 @@ impl AutomationStore {
             .execute(&mut *transaction)
             .await?;
         insert_schedule_triggers(&mut transaction, &automation).await?;
+        automation.owner = stored_owner(&mut transaction, id).await?;
         transaction.commit().await?;
         Ok(automation)
+    }
+
+    /// Set or clear the user an automation's scheduled runs act for. Not an
+    /// edit: the revision does not change.
+    pub async fn set_owner(
+        &self,
+        id: &AutomationId,
+        owner: Option<&ActingUser>,
+    ) -> Result<Automation, AutomationStoreError> {
+        let result = sqlx::query(
+            "UPDATE automations SET owner_issuer = ?, owner_subject = ?, owner_login = ? \
+             WHERE id = ?",
+        )
+        .bind(owner.map(|owner| owner.identity.issuer()))
+        .bind(owner.map(|owner| owner.identity.subject()))
+        .bind(owner.map(|owner| owner.login.as_str()))
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AutomationStoreError::NotFound { id: id.clone() });
+        }
+        self.get(id)
+            .await?
+            .ok_or_else(|| AutomationStoreError::NotFound { id: id.clone() })
+    }
+
+    /// Make `owner` the owner of every automation that has none, and return
+    /// how many changed. For a server whose only user is the dev-token user.
+    pub async fn adopt_unowned(&self, owner: &ActingUser) -> Result<u64, AutomationStoreError> {
+        let result = sqlx::query(
+            "UPDATE automations SET owner_issuer = ?, owner_subject = ?, owner_login = ? \
+             WHERE owner_issuer IS NULL",
+        )
+        .bind(owner.identity.issuer())
+        .bind(owner.identity.subject())
+        .bind(owner.login.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     pub async fn delete(
@@ -210,6 +278,7 @@ struct StoredAutomation {
     description:       Option<String>,
     environment_id:    Option<String>,
     last_error:        Option<String>,
+    owner:             Option<ActingUser>,
     api_enabled:       bool,
     target:            RunTarget,
     workflow:          String,
@@ -239,6 +308,11 @@ impl StoredAutomation {
             description: row.try_get("description")?,
             environment_id: row.try_get("environment_id")?,
             last_error: row.try_get("last_error")?,
+            owner: owner_from_columns(
+                row.try_get("owner_issuer")?,
+                row.try_get("owner_subject")?,
+                row.try_get("owner_login")?,
+            ),
             api_enabled: row.try_get("api_enabled")?,
             target: RunTarget::Git(GitRunTarget {
                 repo:   row.try_get("target_repository")?,
@@ -301,6 +375,7 @@ impl StoredAutomation {
             })
             .map_err(|source| AutomationStoreError::StoredValidation { id, source })?;
         automation.last_error = self.last_error;
+        automation.owner = self.owner;
         Ok(automation)
     }
 }
@@ -360,8 +435,11 @@ pub(crate) async fn insert_automation_ignoring_conflict(
             workflow_source_repository,
             workflow_source_branch,
             workflow_source_tag,
-            workflow_source_sha
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            workflow_source_sha,
+            owner_issuer,
+            owner_subject,
+            owner_login
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO NOTHING
         ",
     )
@@ -380,6 +458,19 @@ pub(crate) async fn insert_automation_ignoring_conflict(
     .bind(workflow_source.map(|source| source.branch.as_str()))
     .bind(workflow_source.and_then(|source| source.tag.as_deref()))
     .bind(workflow_source.and_then(|source| source.sha.as_deref()))
+    .bind(
+        automation
+            .owner
+            .as_ref()
+            .map(|owner| owner.identity.issuer()),
+    )
+    .bind(
+        automation
+            .owner
+            .as_ref()
+            .map(|owner| owner.identity.subject()),
+    )
+    .bind(automation.owner.as_ref().map(|owner| owner.login.as_str()))
     .execute(&mut **transaction)
     .await?;
     if result.rows_affected() == 0 {
@@ -407,6 +498,36 @@ fn stored_workflow_source(
         })),
         _ => Err(AutomationStoreError::StoredWorkflowSourceShape { id: id.clone() }),
     }
+}
+
+/// The owner stored in three columns, when all three are set.
+fn owner_from_columns(
+    issuer: Option<String>,
+    subject: Option<String>,
+    login: Option<String>,
+) -> Option<ActingUser> {
+    let identity = IdpIdentity::new(issuer?, subject?).ok()?;
+    Some(ActingUser::new(identity, login?))
+}
+
+async fn stored_owner(
+    transaction: &mut Transaction<'_, Sqlite>,
+    id: &AutomationId,
+) -> Result<Option<ActingUser>, AutomationStoreError> {
+    let row = sqlx::query(
+        "SELECT owner_issuer, owner_subject, owner_login FROM automations WHERE id = ?",
+    )
+    .bind(id.as_str())
+    .fetch_optional(&mut **transaction)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(owner_from_columns(
+        row.try_get("owner_issuer")?,
+        row.try_get("owner_subject")?,
+        row.try_get("owner_login")?,
+    ))
 }
 
 fn stored_git_target(automation: &Automation) -> &GitRunTarget {

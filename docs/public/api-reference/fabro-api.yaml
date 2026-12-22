@@ -4575,6 +4575,75 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/automations/{id}/owner:
+    put:
+      operationId: takeAutomationOwner
+      tags: [Automations]
+      summary: Run an automation as me
+      description: |
+        Makes the caller the automation's owner, the user its scheduled runs
+        act for: their ACP stages use the owner's own credentials. Nobody can
+        make someone else the owner. Not an edit: the revision does not change.
+      parameters:
+        - $ref: "#/components/parameters/AutomationId"
+      responses:
+        "200":
+          description: Automation with the caller as its owner
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        "404":
+          description: Automation not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: clearAutomationOwner
+      tags: [Automations]
+      summary: Clear an automation's owner
+      description: |
+        Clears the automation's owner, for the owner or an admin. Its
+        scheduled runs then act for nobody and run their ACP stages on the API
+        agent. Not an edit: the revision does not change.
+      parameters:
+        - $ref: "#/components/parameters/AutomationId"
+      responses:
+        "200":
+          description: Automation with no owner
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        "403":
+          description: The caller is neither the owner nor an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Automation not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/automations/{id}:
     get:
       operationId: retrieveAutomation
@@ -10847,6 +10916,13 @@ components:
           example: dependency-update
         workflow_source:
           $ref: "#/components/schemas/AutomationGitWorkflowSource"
+        owner:
+          $ref: "#/components/schemas/ActingUser"
+          description: |
+            The user its scheduled runs act for, whose own credentials their
+            ACP stages use. Absent when it has none: those stages run on the
+            API agent. Creating an automation makes the creator its owner; an
+            edit by anyone else clears it.
         triggers:
           type: array
           items:
