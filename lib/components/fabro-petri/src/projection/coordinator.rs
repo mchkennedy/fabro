@@ -303,6 +303,7 @@ mod tests {
         PlatformRecord, RunCreatedRecord, RunLifecycleKind, RunLifecycleRecord,
         SandboxBootstrapFinishedRecord, StoredPlatformRecord,
     };
+    use fabro_types::test_support::test_run_spec;
 
     use super::*;
 
@@ -321,7 +322,7 @@ mod tests {
             &stored(
                 1,
                 PlatformRecord::RunCreated(RunCreatedRecord {
-                    spec:         fabro_types::test_support::test_run_spec(),
+                    spec:         test_run_spec(),
                     title:        Some("bootstrap".to_owned()),
                     parent_id:    None,
                     retried_from: None,

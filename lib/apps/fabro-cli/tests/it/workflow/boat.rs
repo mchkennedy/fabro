@@ -8,6 +8,10 @@
 //! their machines is left.
 
 #![expect(
+    clippy::disallowed_methods,
+    reason = "a live test reads the operator's Boat credentials from its environment"
+)]
+#![expect(
     clippy::print_stderr,
     reason = "a failed setup prints the server log tail on the test's stderr"
 )]

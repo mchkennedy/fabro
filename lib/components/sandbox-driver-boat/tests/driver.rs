@@ -92,7 +92,7 @@ async fn the_keep_alive_extends_the_auto_stop_until_the_sandbox_is_deleted() {
         .await
         .unwrap();
     let id = sandbox.id().as_str().to_owned();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    time::sleep(Duration::from_millis(300)).await;
     assert!(
         extensions(&fake, &id) >= 2,
         "{:?}",
@@ -101,7 +101,7 @@ async fn the_keep_alive_extends_the_auto_stop_until_the_sandbox_is_deleted() {
 
     sandbox.delete().await.unwrap();
     let after_delete = extensions(&fake, &id);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    time::sleep(Duration::from_millis(200)).await;
     assert_eq!(extensions(&fake, &id), after_delete);
 }
 
@@ -119,7 +119,7 @@ async fn a_dropped_handle_stops_extending_so_the_deadline_stops_the_machine() {
     let id = sandbox_id.as_str().to_owned();
     drop(sandbox);
     let dropped = extensions(&fake, &id);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    time::sleep(Duration::from_millis(200)).await;
     assert_eq!(extensions(&fake, &id), dropped);
     fake.provider().delete(&sandbox_id, None).await.unwrap();
 }

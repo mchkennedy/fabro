@@ -153,6 +153,10 @@ async fn a_boat_run_creates_one_bounded_machine_without_account_secrets() {
     let ids = fake.sandbox_ids();
     assert_eq!(ids.len(), 1);
     let home = fake.home(&ids[0]).expect("the machine's home");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "reads the fake machine's home on the test's own disk"
+    )]
     let smoke = std::fs::read_to_string(home.join("workspace/smoke.txt"))
         .expect("the stage ran in $HOME/workspace");
     assert_eq!(smoke.trim(), "smoke");
@@ -188,7 +192,7 @@ async fn the_environments_auto_stop_bounds_the_machine() {
         &fake,
         EnvironmentImageSettings::default(),
         EnvironmentResourcesSettings::default(),
-        Some(Duration::from_secs(20 * 60)),
+        Some(Duration::from_mins(20)),
     )
     .await;
     assert_eq!(outcome.status, RunStatus::Success, "{outcome:?}");
@@ -289,10 +293,12 @@ async fn a_boat_run_without_a_key_fails_with_a_hint() {
 /// the repository's script in the snapshot the machine starts from (a run
 /// with no GitHub source has no checkout to bring it).
 mod bootstrap {
+    use fabro_petri::artifacts::StoreArtifactWriter;
     use fabro_petri::bootstrap::BootstrapSpec;
     use fabro_petri::checkpoint::RunGitSettings;
     use fabro_petri::hooks::HooksSpec;
     use fabro_petri::test_support::MemoryPlatformRecords;
+    use fabro_store::platform_records::SandboxBootstrapFinishedRecord;
     use fabro_store::{ArtifactStore, PlatformRecord};
     use fabro_types::RunId;
     use object_store::memory::InMemory;
@@ -358,9 +364,10 @@ mod bootstrap {
             },
             artifacts:       Vec::new(),
             test_gates:      None,
-            artifact_writer: Arc::new(fabro_petri::artifacts::StoreArtifactWriter::new(
-                ArtifactStore::new(Arc::new(InMemory::new()), "bootstrap-test"),
-            )),
+            artifact_writer: Arc::new(StoreArtifactWriter::new(ArtifactStore::new(
+                Arc::new(InMemory::new()),
+                "bootstrap-test",
+            ))),
             source:          None,
             publisher:       None,
             bootstrap:       Some(BootstrapSpec {
@@ -378,9 +385,7 @@ mod bootstrap {
         Bootstrapped { outcome, records }
     }
 
-    fn finished(
-        records: &[PlatformRecord],
-    ) -> &fabro_store::platform_records::SandboxBootstrapFinishedRecord {
+    fn finished(records: &[PlatformRecord]) -> &SandboxBootstrapFinishedRecord {
         match records.last() {
             Some(PlatformRecord::SandboxBootstrapFinished(record)) => record,
             other => panic!("the last bootstrap record is not a finish: {other:?}"),
@@ -393,7 +398,7 @@ mod bootstrap {
         let script = "set -euo pipefail\necho preparing\ntouch \"$HOME/prepared\"\n";
         fake.save_snapshot("with-script", &[(SCRIPT_PATH, script.as_bytes())]);
 
-        let run = run(&fake, Some("with-script"), Duration::from_secs(60)).await;
+        let run = run(&fake, Some("with-script"), Duration::from_mins(1)).await;
         assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
 
         let PlatformRecord::SandboxBootstrapStarted(started) = &run.records[0] else {
@@ -437,7 +442,7 @@ mod bootstrap {
             ("prepared", b""),
         ]);
 
-        let run = run(&fake, Some("bootstrapped"), Duration::from_secs(60)).await;
+        let run = run(&fake, Some("bootstrapped"), Duration::from_mins(1)).await;
         assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
         assert_eq!(run.records.len(), 2, "{:?}", run.records);
         assert!(finished(&run.records).skipped);
@@ -458,7 +463,7 @@ mod bootstrap {
             (stamp.as_str(), b""),
         ]);
 
-        let run = run(&fake, Some("old-stamp"), Duration::from_secs(60)).await;
+        let run = run(&fake, Some("old-stamp"), Duration::from_mins(1)).await;
         assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
         assert!(!finished(&run.records).skipped);
         let home = fake
@@ -471,7 +476,7 @@ mod bootstrap {
     async fn no_script_means_no_records() {
         let fake = FakeBoat::start().await;
         fake.save_snapshot("prepared-by-hand", &[("prepared", b"")]);
-        let run = run(&fake, Some("prepared-by-hand"), Duration::from_secs(60)).await;
+        let run = run(&fake, Some("prepared-by-hand"), Duration::from_mins(1)).await;
         assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
         assert!(run.records.is_empty(), "{:?}", run.records);
     }
@@ -482,7 +487,7 @@ mod bootstrap {
         let script = "echo installing\necho 'E: Unable to locate package nope' >&2\nexit 3\n";
         fake.save_snapshot("broken", &[(SCRIPT_PATH, script.as_bytes())]);
 
-        let run = run(&fake, Some("broken"), Duration::from_secs(60)).await;
+        let run = run(&fake, Some("broken"), Duration::from_mins(1)).await;
         assert_eq!(run.outcome.status, RunStatus::Failed, "{:?}", run.outcome);
         let finish = finished(&run.records);
         assert_eq!(finish.exit_code, Some(3));

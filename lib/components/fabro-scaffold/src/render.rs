@@ -418,10 +418,12 @@ fn bootstrap_toolchains(profile: &Profile) -> Result<String, ScaffoldError> {
         let kind: &'static str = ecosystem.kind.into();
         let mut heading = format!("# {kind}");
         if let Some(version) = ecosystem.toolchain.as_deref() {
-            heading.push_str(&format!(" {}", oneline(version)));
+            heading.push(' ');
+            heading.push_str(&oneline(version));
         }
         if ecosystem.root != "." {
-            heading.push_str(&format!(", for {}", quote(&oneline(&ecosystem.root))?));
+            heading.push_str(", for ");
+            heading.push_str(&quote(&oneline(&ecosystem.root))?);
         }
         blocks.push(format!("{heading}\n{}", lines.join("\n")));
     }
@@ -978,6 +980,7 @@ mod tests {
 
     mod bootstrap {
         use super::*;
+        use crate::preset::{NodePackageManager, NodeScripts, PythonTool};
         use crate::profile::Commands;
 
         const PATH: &str = ".fabro/sandbox/bootstrap.sh";
@@ -1018,13 +1021,13 @@ mod tests {
 
         fn rust(toolchain: Option<&str>, nextest: bool) -> Ecosystem {
             let commands =
-                crate::preset::rust_commands(nextest, toolchain, CommandSource::EcosystemDefault);
+                preset::rust_commands(nextest, toolchain, CommandSource::EcosystemDefault);
             ecosystem(EcosystemKind::Rust, ".", "cargo", toolchain, commands)
         }
 
-        fn python(tool: crate::preset::PythonTool) -> Ecosystem {
+        fn python(tool: PythonTool) -> Ecosystem {
             let commands =
-                crate::preset::python_commands(tool, true, true, CommandSource::EcosystemDefault);
+                preset::python_commands(tool, true, true, CommandSource::EcosystemDefault);
             ecosystem(
                 EcosystemKind::Python,
                 ".",
@@ -1069,10 +1072,10 @@ mod tests {
 
         #[test]
         fn node_gets_its_package_manager() {
-            let commands = crate::preset::node_commands(
-                crate::preset::NodePackageManager::Pnpm,
+            let commands = preset::node_commands(
+                NodePackageManager::Pnpm,
                 true,
-                &crate::preset::NodeScripts::default(),
+                &NodeScripts::default(),
                 CommandSource::EcosystemDefault,
             );
             let node = ecosystem(EcosystemKind::Node, ".", "pnpm", None, commands);
@@ -1085,7 +1088,7 @@ mod tests {
 
         #[test]
         fn python_with_uv_gets_uv() {
-            let script = script(Pack::Sdlc, vec![python(crate::preset::PythonTool::Uv)]);
+            let script = script(Pack::Sdlc, vec![python(PythonTool::Uv)]);
             insta::assert_snapshot!(toolchains(&script), @r#"
             # python
             command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh && $s ln -sf "$HOME"/.local/bin/uv /usr/local/bin/uv; }
@@ -1094,7 +1097,7 @@ mod tests {
 
         #[test]
         fn python_with_pip_writes_nothing_into_the_workspace() {
-            let script = script(Pack::Sdlc, vec![python(crate::preset::PythonTool::Pip)]);
+            let script = script(Pack::Sdlc, vec![python(PythonTool::Pip)]);
             let part = toolchains(&script);
             insta::assert_snapshot!(part, @r"
             # python

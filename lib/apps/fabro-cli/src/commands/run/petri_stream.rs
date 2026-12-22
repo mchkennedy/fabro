@@ -834,9 +834,7 @@ fn format_platform_record(ts: &str, record: &Value, styles: &Styles) -> Option<S
                 None => format!(
                     "{ts} {} done in {}",
                     styles.bold.apply_to("Bootstrap:"),
-                    styles
-                        .dim
-                        .apply_to(crate::shared::format_duration_ms(duration_ms))
+                    styles.dim.apply_to(format_duration_ms(duration_ms))
                 ),
             })
         }

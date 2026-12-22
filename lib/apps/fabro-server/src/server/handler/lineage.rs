@@ -91,7 +91,7 @@ async fn fork_run(
         Ok(target) => target,
         Err(err) => return err.into_response(),
     };
-    match fork_at(state.as_ref(), id, actor, ForkKind::Fork, target).await {
+    match Box::pin(fork_at(state.as_ref(), id, actor, ForkKind::Fork, target)).await {
         Ok(outcome) => (
             StatusCode::OK,
             Json(api::ForkResponse {
@@ -118,7 +118,15 @@ async fn rewind_run(
         Ok(target) => target,
         Err(err) => return err.into_response(),
     };
-    let outcome = match fork_at(state.as_ref(), id, actor.clone(), ForkKind::Rewind, target).await {
+    let outcome = match Box::pin(fork_at(
+        state.as_ref(),
+        id,
+        actor.clone(),
+        ForkKind::Rewind,
+        target,
+    ))
+    .await
+    {
         Ok(outcome) => outcome,
         Err(err) => return err.into_response(),
     };

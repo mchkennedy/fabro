@@ -99,7 +99,7 @@ pub async fn run_all(state: &AppState) -> DiagnosticsReport {
         check_llm_providers(state),
         check_github_app(state),
         check_docker_sandbox(state),
-        check_cloud_sandbox(state),
+        Box::pin(check_cloud_sandbox(state)),
         check_web_search(state),
         check_crypto(state),
     );
@@ -684,19 +684,18 @@ fn with_boat_probe(daytona: CheckResult, probe: anyhow::Result<Option<String>>) 
                 Some(identity) => format!("Boat configured ({identity})"),
                 None => "Boat configured".to_string(),
             };
-            match daytona.status {
-                CheckStatus::Warning => CheckResult {
+            if daytona.status == CheckStatus::Warning {
+                CheckResult {
                     name:        "Cloud Sandbox".to_string(),
                     status:      CheckStatus::Pass,
                     summary:     "Boat configured".to_string(),
                     details:     vec![CheckDetail::new(detail)],
                     remediation: None,
-                },
-                _ => {
-                    let mut result = daytona;
-                    result.details.push(CheckDetail::new(detail));
-                    result
                 }
+            } else {
+                let mut result = daytona;
+                result.details.push(CheckDetail::new(detail));
+                result
             }
         }
     }

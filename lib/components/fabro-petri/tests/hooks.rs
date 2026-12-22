@@ -1476,12 +1476,12 @@ impl RunPublisher for OriginPublisher {
 /// has gone. No server Git refs or bundles participate.
 #[tokio::test]
 async fn a_shallow_run_pushes_each_checkpoint_and_its_fork_fetches_from_the_origin() {
-    assert_shallow_fork(1).await;
+    Box::pin(assert_shallow_fork(1)).await;
 }
 
 #[tokio::test]
 async fn a_terminal_checkpoint_is_refused_before_creating_a_fork() {
-    assert_shallow_fork(3).await;
+    Box::pin(assert_shallow_fork(3)).await;
 }
 
 async fn assert_shallow_fork(checkpoint_index: usize) {

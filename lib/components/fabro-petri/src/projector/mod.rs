@@ -463,6 +463,12 @@ impl Projector {
 
     /// One view pass for the run. Passes over one run run one at a time.
     pub async fn project_run(&self, run_id: RunId) -> Result<PassReport, ProjectError> {
+        // The pass holds the run's whole fold state across awaits; boxed, it
+        // does not make every caller's future as large.
+        Box::pin(self.project_run_pass(run_id)).await
+    }
+
+    async fn project_run_pass(&self, run_id: RunId) -> Result<PassReport, ProjectError> {
         self.caches.sweep(IDLE);
         let pass = self.caches.pass_of(run_id);
         let mut slot = pass.lock().await;

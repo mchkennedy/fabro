@@ -14,6 +14,7 @@ use sandbox_driver::{
     Sandbox, SandboxId, SandboxKind, SandboxSpec, SandboxState, SandboxStatus, TransportError, Vnc,
     VncConnection,
 };
+use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio::time;
 
@@ -170,7 +171,7 @@ impl BoatSandboxHandle {
         if task.as_ref().is_some_and(|task| !task.is_finished()) {
             return;
         }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        let Ok(runtime) = Handle::try_current() else {
             return;
         };
         let client = self.client.clone();

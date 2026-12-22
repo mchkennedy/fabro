@@ -142,12 +142,12 @@ pub(crate) async fn dispatch(
             )
             .await
         }
-        RunCommands::Diff(args) => diff::run(args, base_ctx).await,
+        RunCommands::Diff(args) => Box::pin(diff::run(args, base_ctx)).await,
         RunCommands::Events(args) => {
             let styles = Styles::detect_stdout();
             Box::pin(events::run(&args, &styles, base_ctx)).await
         }
-        RunCommands::Logs(args) => logs::run(&args, base_ctx).await,
+        RunCommands::Logs(args) => Box::pin(logs::run(&args, base_ctx)).await,
         RunCommands::Resume(args) => {
             let styles: &'static Styles = Box::leak(Box::new(Styles::detect_stderr()));
             #[cfg(feature = "sleep_inhibitor")]
@@ -172,7 +172,7 @@ pub(crate) async fn dispatch(
         }
         RunCommands::Wait(args) => {
             let styles = Styles::detect_stderr();
-            wait::run(&args, &styles, base_ctx).await
+            Box::pin(wait::run(&args, &styles, base_ctx)).await
         }
         RunCommands::Steer(args) => steer::run(args, base_ctx).await,
         RunCommands::Ask(args) => ask::run(args, base_ctx).await,

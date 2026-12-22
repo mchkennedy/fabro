@@ -1,3 +1,4 @@
+use fabro_types::boat_size::choose_boat_size;
 use fabro_types::settings::InterpString;
 use fabro_types::settings::run::{
     ApprovalMode, EnvironmentNetworkMode, FabroMcpMode, HookType, RunGoal, RunMode,
@@ -2559,8 +2560,7 @@ fn boat_bootstraps_by_default_and_can_turn_it_off() {
 fn boat_fits_a_size_to_cpu_and_refuses_what_no_size_fits() {
     let settings = boat_settings("[environments.boat.resources]\ncpu = 6\n")
         .expect("cpu = 6 resolves on Boat");
-    let choice = fabro_types::boat_size::choose_boat_size(&settings.run.environment.resources)
-        .expect("a size fits");
+    let choice = choose_boat_size(&settings.run.environment.resources).expect("a size fits");
     assert_eq!(choice.size.name, "large");
     assert!(choice.fitted, "preflight notes a fitted size");
 

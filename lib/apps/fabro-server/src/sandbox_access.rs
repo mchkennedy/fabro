@@ -44,7 +44,7 @@ use fabro_types::{
     SandboxProviderKind, SandboxProviderLookupError,
 };
 use fabro_vault::SecretStoreError;
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
 use sandbox_driver::{
     Error as DriverError, HealthStatus, OwnedProvider, Ownership, ProviderHealth, ProviderKind,
     Sandbox, SandboxFilter, SandboxId, SandboxProvider, SandboxSource, SandboxSpec, SandboxState,
@@ -52,7 +52,7 @@ use sandbox_driver::{
 };
 use sandbox_driver_host::HostProvider;
 use sandbox_driver_protocol::{PluginConfig, PluginSupervisor};
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell};
 use tokio::time;
 
 use crate::error::ApiError;
@@ -726,16 +726,12 @@ struct LazyConnection {
 /// in the vault), else the access and a value that changes with the
 /// credential, so a new key gets a new connection.
 pub(crate) type AccessLoader = Arc<
-    dyn Fn() -> futures_util::future::BoxFuture<
-            'static,
-            anyhow::Result<Option<(String, ProviderAccess)>>,
-        > + Send
-        + Sync,
+    dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<(String, ProviderAccess)>>> + Send + Sync,
 >;
 
 struct OnDemandConnection {
     load:      AccessLoader,
-    connected: tokio::sync::Mutex<Option<(String, Arc<dyn SandboxProvider>)>>,
+    connected: Mutex<Option<(String, Arc<dyn SandboxProvider>)>>,
 }
 
 impl SandboxInventory {
@@ -797,7 +793,7 @@ impl SandboxInventory {
             kind,
             Connection::OnDemand(Box::new(OnDemandConnection {
                 load,
-                connected: tokio::sync::Mutex::new(None),
+                connected: Mutex::new(None),
             })),
         )
     }

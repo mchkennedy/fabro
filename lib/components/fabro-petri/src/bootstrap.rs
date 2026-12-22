@@ -22,6 +22,7 @@ use fabro_types::RunId;
 use fabro_types::settings::run::EnvironmentBootstrapSettings;
 use petri_runtime::driver::lifecycle::ScopeAcquiredError;
 use petri_runtime::executor::{ExecEnv, OutputMode, ProcessSpec};
+use petri_runtime::ir::LogStream;
 use tokio::time;
 use tracing::{info, warn};
 
@@ -188,11 +189,10 @@ pub(crate) async fn prepare(
             )),
         ),
     };
-    match &failure {
-        Some(failure) => {
-            warn!(run_id = %run_id, workspace, duration_ms, failure, "sandbox bootstrap failed")
-        }
-        None => info!(run_id = %run_id, workspace, duration_ms, "sandbox bootstrapped"),
+    if let Some(failure) = &failure {
+        warn!(run_id = %run_id, workspace, duration_ms, failure, "sandbox bootstrap failed");
+    } else {
+        info!(run_id = %run_id, workspace, duration_ms, "sandbox bootstrapped");
     }
     append(
         records,
@@ -273,7 +273,7 @@ async fn probe(env: &Arc<dyn ExecEnv>, path: &str) -> Result<Probe, ScopeAcquire
     let mut stdout = String::new();
     if let Some(mut lines) = handle.lines() {
         while let Some(line) = lines.recv().await {
-            if matches!(line.stream, petri_runtime::ir::LogStream::Stdout) {
+            if matches!(line.stream, LogStream::Stdout) {
                 stdout.push_str(&line.line);
                 stdout.push('\n');
             }
@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn the_scripts_take_the_path_as_an_argument() {
-        assert!(probe_script().contains(r#"p=$1"#));
+        assert!(probe_script().contains("p=$1"));
         assert!(run_script().contains(r#"bash -- "$1""#));
         assert!(!run_script().contains("bootstrap.sh"));
     }
