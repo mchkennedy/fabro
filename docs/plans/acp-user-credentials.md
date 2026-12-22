@@ -4,7 +4,8 @@ Spec: none. The requirements are in this plan.
 
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
-of 2026-12-22 (see Owner decisions). Not built.
+of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
+phase 0 done.
 
 ## Problem
 
@@ -901,4 +902,44 @@ in Assumptions 2 and 5 to 8.
 
 ## Deviations
 
-Filled in during implementation.
+### Phase 0 (step 0): what the code says
+
+Fabro, section 4:
+
+- `StartRequested` has exactly two writers outside tests, as the plan says:
+  `queue_run` (`handler/lifecycle.rs:143`) and `relaunch`
+  (`server/petri_runs.rs:803`). The other hits are test assertions
+  (`fabro-server/src/petri_runs.rs`) and readers.
+- `queue_run` is called by `queue_run_start` and by the two lineage paths
+  (`lineage.rs:183`, `:344`). `queue_run_start` is called by `start_run`, the
+  automation scheduler, the automation API trigger and `launch_project_run`.
+  `launch_project_run` has one caller the table does not list:
+  **a release rollback** (`releases/rollback.rs:240`), started by a signed-in
+  user through the releases routes. It falls under the table's first row (a
+  signed-in user acts for themselves), so no new rule is needed.
+- Approving a child run (`approve_run`) moves it from pending to runnable and
+  writes no `StartRequested`, so it keeps the acting user its `queue_run`
+  wrote (the parent's), as the plan says.
+
+Petri, section 7:
+
+- The hook kinds that run on ACP are `prompt` and `agent`
+  (`hooks/executors.rs:158`, `:161`); both have an API form
+  (`HookKind::Prompt { model }`, `HookKind::Agent`), so no hook kind needs
+  the `FailedOpen` refusal.
+- Admission freezes a fallback plan only for API nodes
+  (`steps/src/admission.rs:85`). An ACP node that falls back therefore runs
+  with no frozen plan, and the agent and prompt steps build their own from
+  `model`, `provider`, `reasoning_effort` and `fallbacks`
+  (`fallback::plan_for_stage`), which works without admission's catalog.
+  So the fallback route is three values the lowering writes onto an ACP node
+  beside the agent's own, and `fallbacks` (which `fallbacks::write` already
+  writes for every node).
+- Both the agent step (`agent.rs`) and the prompt step (`prompt.rs:309`)
+  take their config by value and choose the backend near the top of `run`.
+  The check is therefore made there, once per stage attempt, before either
+  backend is set up: on `UseApi` the step rewrites its own config to the API
+  backend with the fallback route and carries on down the API path it already
+  has; on `Start` it keeps the environment to apply in `spawn_acp`. This is
+  the same decision at the same moment as "in `spawn_acp`", without threading
+  a second backend through `Session::open`.
