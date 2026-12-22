@@ -626,20 +626,17 @@ mod tests {
             fabro_types::IdpIdentity::new("https://github.com", "1001").unwrap(),
             "alice",
         );
-        let linked = match link.text.split_once("/slack/link?token=") {
-            Some((_, rest)) => {
-                let token = rest.split(['|', '>']).next().unwrap();
-                store.confirm(token, &alice, Utc::now()).await.unwrap()
-            }
+        let linked = if let Some((_, rest)) = link.text.split_once("/slack/link?token=") {
+            let token = rest.split(['|', '>']).next().unwrap();
+            store.confirm(token, &alice, Utc::now()).await.unwrap()
+        } else {
             // A server without its web app cannot hand out a link.
-            None => {
-                assert!(link.text.contains("web app"), "{}", link.text);
-                let token = store
-                    .request("T1", "U1", Some("ada"), Utc::now())
-                    .await
-                    .unwrap();
-                store.confirm(&token, &alice, Utc::now()).await.unwrap()
-            }
+            assert!(link.text.contains("web app"), "{}", link.text);
+            let token = store
+                .request("T1", "U1", Some("ada"), Utc::now())
+                .await
+                .unwrap();
+            store.confirm(&token, &alice, Utc::now()).await.unwrap()
         };
         assert!(linked.is_some());
 
