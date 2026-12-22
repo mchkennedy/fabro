@@ -5520,6 +5520,26 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/settings/acp-shared-credentials:
+    get:
+      operationId: checkAcpSharedCredentials
+      tags: [ACP Agents]
+      summary: Check for shared ACP credentials
+      description: >-
+        On a server with GitHub sign-in, warns about each ACP account
+        credential more than one person can reach: a server secret or an
+        environment's `env` with a known credential name, an agent sign-in
+        in the server account's home (`~/.claude`, `~/.codex`, `~/.gemini`),
+        and the dev token enabled beside GitHub sign-in. The same check is in
+        the server diagnostics. It reads names only, never a value.
+      responses:
+        "200":
+          description: The check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiagnosticsCheck"
+
   /api/v1/settings/run-agent:
     get:
       operationId: retrieveRunAgentDefault
@@ -10431,7 +10451,7 @@ components:
     UserAcpCredentialAgent:
       type: object
       additionalProperties: false
-      required: [agent_id, display_name, credentials, slots, status]
+      required: [agent_id, display_name, credentials, slots, status, shared_value_discarded]
       properties:
         agent_id:
           type: string
@@ -10447,6 +10467,14 @@ components:
             $ref: "#/components/schemas/UserAcpCredentialSlot"
         status:
           $ref: "#/components/schemas/AcpCredentialStatus"
+        shared_value_discarded:
+          type: boolean
+          description: >-
+            Whether the upgrade to per-user credentials discarded a shared
+            account credential this agent had, on a server with GitHub
+            sign-in where nothing said whose account it was. Settings → ACP
+            agents asks a viewer to connect their own while it is true and
+            their status is not `available`.
 
     SlackLink:
       description: A Slack user linked to you. Runs they start from Slack act for you.

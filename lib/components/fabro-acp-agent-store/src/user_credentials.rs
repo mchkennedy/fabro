@@ -5,7 +5,7 @@
 //! values across users. An admin can delete a user's values without reading
 //! them ([`UserAcpCredentialStore::delete_all`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use fabro_db::DbPool;
@@ -192,5 +192,38 @@ WHERE identity_issuer = ? AND identity_subject = ? AND acp_agent_id = ?
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
+    }
+
+    /// Record that the upgrade discarded `agent`'s shared account credential
+    /// (a server with GitHub sign-in, where nothing says whose it was). The
+    /// first time is kept.
+    pub async fn mark_shared_value_discarded(
+        &self,
+        agent: &AcpAgentId,
+        now: DateTime<Utc>,
+    ) -> Result<(), AcpAgentStoreError> {
+        sqlx::query(
+            r"
+INSERT INTO acp_shared_credential_discards (acp_agent_id, discarded_at_ms)
+SELECT ?, ? WHERE EXISTS (SELECT 1 FROM acp_agents WHERE id = ?)
+ON CONFLICT (acp_agent_id) DO NOTHING
+",
+        )
+        .bind(agent.as_str())
+        .bind(now.timestamp_millis())
+        .bind(agent.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The agents whose shared account credential the upgrade discarded.
+    pub async fn shared_value_discarded(&self) -> Result<BTreeSet<AcpAgentId>, AcpAgentStoreError> {
+        let rows = sqlx::query("SELECT acp_agent_id FROM acp_shared_credential_discards")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| Ok(AcpAgentId::new(row.try_get::<String, _>("acp_agent_id")?)?))
+            .collect()
     }
 }

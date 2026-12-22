@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,8 +16,8 @@ use fabro_types::settings::ServerAuthMethod;
 use fabro_types::settings::server::GithubIntegrationStrategy;
 use fabro_util::check_report::{CheckDetail, CheckResult, CheckSection, CheckStatus};
 use fabro_util::dev_token::validate_dev_token_format;
-use fabro_util::session_secret;
 use fabro_util::version::FABRO_VERSION;
+use fabro_util::{path, session_secret};
 use futures_util::future::join_all;
 use lithos_llm::catalog::ProviderId;
 use serde::Serialize;
@@ -115,7 +116,141 @@ pub async fn run_all(state: &AppState) -> DiagnosticsReport {
                 title:  "Configuration".to_string(),
                 checks: vec![crypto, check_storage_dir(state)],
             },
+            CheckSection {
+                title:  "ACP agents".to_string(),
+                checks: vec![check_shared_acp_credentials(state).await],
+            },
         ],
+    }
+}
+
+/// The name of the shared ACP credentials check.
+const SHARED_ACP_CREDENTIALS: &str = "Shared ACP credentials";
+
+/// Whether an ACP account credential more than one person can reach is left
+/// on a server with GitHub sign-in: a vault secret or an environment `env`
+/// with a known credential name, a sign-in in the server account's home, or
+/// the dev token enabled beside GitHub. Each is a warning; Fabro deletes
+/// nothing (a secret may be a real API key a sandbox's tests need).
+pub(crate) async fn check_shared_acp_credentials(state: &AppState) -> CheckResult {
+    let settings = state.server_settings();
+    let methods = &settings.server.auth.methods;
+    if !methods.contains(&ServerAuthMethod::Github) {
+        return CheckResult {
+            name:        SHARED_ACP_CREDENTIALS.to_string(),
+            status:      CheckStatus::Pass,
+            summary:     "no GitHub sign-in: whoever holds the server holds its accounts"
+                .to_string(),
+            details:     Vec::new(),
+            remediation: None,
+        };
+    }
+    let secrets = match state.stores.vault.list().await {
+        Ok(secrets) => secrets.into_iter().map(|secret| secret.name).collect(),
+        Err(err) => {
+            return CheckResult {
+                name:        SHARED_ACP_CREDENTIALS.to_string(),
+                status:      CheckStatus::Error,
+                summary:     "secret store unavailable".to_string(),
+                details:     vec![CheckDetail::new(err.to_string())],
+                remediation: Some("Check the Fabro database and retry".to_string()),
+            };
+        }
+    };
+    let environments = state
+        .environment_store()
+        .list()
+        .into_iter()
+        .map(|environment| {
+            let keys = environment.settings.env.keys().cloned().collect();
+            (environment.id.to_string(), keys)
+        })
+        .collect();
+    let home = path::expand_tilde(Path::new("~"));
+    shared_acp_credentials_check(&SharedCredentialInputs {
+        dev_token: methods.contains(&ServerAuthMethod::DevToken),
+        secrets,
+        environments,
+        home_sign_ins: HOME_SIGN_IN_DIRS
+            .iter()
+            .filter(|dir| home.join(dir).is_dir())
+            .map(|dir| format!("~/{dir}"))
+            .collect(),
+    })
+}
+
+fn warning(text: String) -> CheckDetail {
+    CheckDetail { text, warn: true }
+}
+
+/// The directories an ACP agent's own sign-in leaves in its user's home.
+const HOME_SIGN_IN_DIRS: [&str; 3] = [".claude", ".codex", ".gemini"];
+
+/// What the shared ACP credentials check reads, on a server with GitHub
+/// sign-in.
+struct SharedCredentialInputs {
+    dev_token:     bool,
+    secrets:       Vec<String>,
+    /// Each environment's id and its `env` keys.
+    environments:  Vec<(String, Vec<String>)>,
+    /// The sign-in directories found in the server account's home.
+    home_sign_ins: Vec<String>,
+}
+
+fn shared_acp_credentials_check(inputs: &SharedCredentialInputs) -> CheckResult {
+    let mut details = Vec::new();
+    for name in &inputs.secrets {
+        if fabro_static::is_acp_credential_env_name(name) {
+            details.push(warning(format!(
+                "The server secret {name} is an ACP account credential every run can reach"
+            )));
+        }
+    }
+    for (environment, keys) in &inputs.environments {
+        for key in keys {
+            if fabro_static::is_acp_credential_env_name(key) {
+                details.push(warning(format!(
+                    "Environment `{environment}` sets the ACP account credential {key} in its env"
+                )));
+            }
+        }
+    }
+    for dir in &inputs.home_sign_ins {
+        details.push(warning(format!(
+            "The server account's home holds {dir}: an agent run with that home would use its \
+             sign-in"
+        )));
+    }
+    if inputs.dev_token {
+        details.push(warning(
+            "The dev token is enabled beside GitHub sign-in: whoever holds it is the `dev` user, \
+             with the `dev` user's ACP credentials"
+                .to_string(),
+        ));
+    }
+    if details.is_empty() {
+        return CheckResult {
+            name: SHARED_ACP_CREDENTIALS.to_string(),
+            status: CheckStatus::Pass,
+            summary: "every ACP account credential is a user's own".to_string(),
+            details,
+            remediation: None,
+        };
+    }
+    CheckResult {
+        name: SHARED_ACP_CREDENTIALS.to_string(),
+        status: CheckStatus::Warning,
+        summary: format!(
+            "{} account credential{} more than one person can reach",
+            details.len(),
+            if details.len() == 1 { "" } else { "s" }
+        ),
+        details,
+        remediation: Some(
+            "Have each user connect their own credentials in Profile → ACP credentials, then \
+             remove the shared ones (keep a secret that a sandbox's tests need as an API key)"
+                .to_string(),
+        ),
     }
 }
 
@@ -959,6 +1094,44 @@ async fn diagnostic_secret(
 
 #[cfg(test)]
 mod tests {
+
+    fn shared_inputs() -> super::SharedCredentialInputs {
+        super::SharedCredentialInputs {
+            dev_token:     false,
+            secrets:       vec!["DATABASE_URL".to_string()],
+            environments:  vec![("default".to_string(), vec!["RUST_LOG".to_string()])],
+            home_sign_ins: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn shared_acp_credentials_pass_when_every_credential_is_a_users_own() {
+        let check = super::shared_acp_credentials_check(&shared_inputs());
+        assert_eq!(check.status, CheckStatus::Pass, "{check:?}");
+    }
+
+    #[test]
+    fn shared_acp_credentials_warn_for_a_secret_an_env_a_home_sign_in_and_the_dev_token() {
+        let check = super::shared_acp_credentials_check(&super::SharedCredentialInputs {
+            dev_token:     true,
+            secrets:       vec!["ANTHROPIC_API_KEY".to_string(), "DATABASE_URL".to_string()],
+            environments:  vec![("default".to_string(), vec![
+                "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+            ])],
+            home_sign_ins: vec!["~/.claude".to_string()],
+        });
+        assert_eq!(check.status, CheckStatus::Warning);
+        let texts: Vec<&str> = check
+            .details
+            .iter()
+            .map(|detail| detail.text.as_str())
+            .collect();
+        assert_eq!(texts.len(), 4, "{texts:#?}");
+        assert!(texts[0].contains("ANTHROPIC_API_KEY"));
+        assert!(texts[1].contains("`default`") && texts[1].contains("CLAUDE_CODE_OAUTH_TOKEN"));
+        assert!(texts[2].contains("~/.claude"));
+        assert!(texts[3].contains("dev token"));
+    }
     use std::collections::HashMap;
 
     use fabro_config::RunLayer;

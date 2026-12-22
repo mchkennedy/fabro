@@ -4,7 +4,7 @@
 //! Every route here acts on the caller's own identity, except the admin's
 //! delete, which deletes without reading. No response carries a value.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::routing::{delete, put};
@@ -48,6 +48,7 @@ async fn credential_entry(
     identity: &IdpIdentity,
     agent: &AcpAgentDefinition,
     values: Option<&BTreeMap<String, String>>,
+    discarded: &BTreeSet<AcpAgentId>,
 ) -> Result<UserAcpCredentialAgent, ApiError> {
     let stored = state
         .stores
@@ -76,6 +77,7 @@ async fn credential_entry(
         credentials: agent.fields.credentials,
         slots,
         status: AcpCredentialStatus::from(&availability),
+        shared_value_discarded: discarded.contains(&agent.id),
     })
 }
 
@@ -88,9 +90,23 @@ async fn list_user_acp_credentials(
         .user_acp_credentials
         .values(&user.identity)
         .await?;
+    let discarded = state
+        .stores
+        .user_acp_credentials
+        .shared_value_discarded()
+        .await?;
     let mut data = Vec::new();
     for agent in state.acp_agent_store().list() {
-        data.push(credential_entry(&state, &user.identity, &agent, values.get(&agent.id)).await?);
+        data.push(
+            credential_entry(
+                &state,
+                &user.identity,
+                &agent,
+                values.get(&agent.id),
+                &discarded,
+            )
+            .await?,
+        );
     }
     Ok((StatusCode::OK, Json(UserAcpCredentialListResponse { data })).into_response())
 }
@@ -130,7 +146,8 @@ async fn set_user_acp_credentials(
         "Stored a user's ACP credentials"
     );
     let all = store.values(&user.identity).await?;
-    let entry = credential_entry(&state, &user.identity, &agent, all.get(&id)).await?;
+    let discarded = store.shared_value_discarded().await?;
+    let entry = credential_entry(&state, &user.identity, &agent, all.get(&id), &discarded).await?;
     Ok((StatusCode::OK, Json(entry)).into_response())
 }
 

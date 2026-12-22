@@ -6,7 +6,7 @@ Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
 phases 0 to 3 done (steps 0 to 10); phase 4 done (steps 11 to 13); phase 5 done
-(steps 14 to 16).
+(steps 14 to 16); phase 6 under way (step 17 done).
 
 ## Problem
 
@@ -1264,4 +1264,27 @@ owner must push that branch and pin it before merging.
 - Detection still needs only a signed-in user, not `ServerConfigure`: it
   stores what the agent offers but does not change the agent's revision.
   The plan does not say otherwise.
+
+### Step 17: the banner and the diagnostics
+
+- What the upgrade discarded is remembered in a new table,
+  `acp_shared_credential_discards` (`2026122304_…`), one row per agent with
+  no value, deleted with the agent. Both the stored-agent upgrade and the
+  `settings.toml` pass on a GitHub sign-in server write it. The banner is
+  driven by `shared_value_discarded` on each `GET /user/acp-credentials`
+  entry: Settings → ACP agents names the agents for which it is true and
+  the viewer's status is not `available`, so it goes away per viewer once
+  they connect.
+- The diagnostic is one check, "Shared ACP credentials", in a new "ACP
+  agents" section of the server diagnostics, which `fabro doctor` already
+  shows. "A server secret" is read as a vault secret (Settings → Secrets),
+  which runs can reach; the server's own process secrets are not ACP
+  credentials. The home check looks for `~/.claude`, `~/.codex` and
+  `~/.gemini` directories in the server process's home. On a server without
+  GitHub sign-in the check passes and says why.
+- Settings → ACP agents reads the same check from a new route,
+  `GET /settings/acp-shared-credentials` (a `DiagnosticsCheck`), beside
+  `/settings/run-agent`, rather than running every diagnostic (which probes
+  providers and can be slow). It is under `/settings`, not `/acp-agents`, so
+  it cannot shadow an agent's id.
 

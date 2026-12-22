@@ -205,6 +205,13 @@ impl CredentialSeeding<'_> {
         taken: &BTreeMap<String, String>,
     ) -> anyhow::Result<()> {
         let Some(identity) = &self.seed_for else {
+            // A server with GitHub sign-in ignores the file's value; the
+            // banner on Settings -> ACP agents asks each user for their own.
+            if !taken.is_empty() {
+                self.store
+                    .mark_shared_value_discarded(agent, Utc::now())
+                    .await?;
+            }
             return Ok(());
         };
         for (name, value) in taken {
@@ -238,6 +245,12 @@ async fn move_stored_shared_credentials(
         Utc::now(),
     )
     .await?;
+    for agent in &report.discarded {
+        seeding
+            .store
+            .mark_shared_value_discarded(agent, Utc::now())
+            .await?;
+    }
     for (agent, keys) in &report.moved {
         if report.discarded.contains(agent) {
             warn!(
@@ -1564,6 +1577,14 @@ config = { command = "claude-agent-acp", env = { ANTHROPIC_API_KEY = "sk-file", 
             .await
             .unwrap();
         assert_eq!(slot_value(&values, &claude), None);
+        assert!(
+            h.user_credentials
+                .shared_value_discarded()
+                .await
+                .unwrap()
+                .contains(&claude),
+            "the banner names the agent whose value was ignored"
+        );
     }
 
     /// An automation with no owner, as one from before owners existed.

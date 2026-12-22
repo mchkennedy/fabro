@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type {
   AcpAgentListResponse,
+  DiagnosticsCheck,
   RunAgentDefault,
   UserAcpCredentialListResponse,
   UpdateRunAgentDefaultRequest,
@@ -14,6 +15,7 @@ import { setupReactTestEnv, textContent } from "../lib/test-utils";
 let agents: AcpAgentListResponse | undefined;
 let runDefault: RunAgentDefault | undefined;
 let yourCredentials: UserAcpCredentialListResponse | undefined;
+let sharedCheck: DiagnosticsCheck | undefined;
 let runDefaultMutations: unknown[][] = [];
 let updates: UpdateRunAgentDefaultRequest[] = [];
 let resets = 0;
@@ -25,6 +27,7 @@ let teardown: () => void;
 mock.module("../lib/queries", () => ({
   useAcpAgents: () => ({ data: agents }),
   useUserAcpCredentials: () => ({ data: yourCredentials }),
+  useAcpSharedCredentialsCheck: () => ({ data: sharedCheck }),
   useRunAgentDefault: () => ({
     data:   runDefault,
     mutate: (...args: unknown[]) => {
@@ -142,6 +145,7 @@ describe("SettingsAcpAgents route", () => {
       source:       "settings_file",
     };
     yourCredentials = undefined;
+    sharedCheck = undefined;
     runDefaultMutations = [];
     updates = [];
     resets = 0;
@@ -317,13 +321,21 @@ describe("SettingsAcpAgents route", () => {
     const slot = { name: "CLAUDE_CODE_OAUTH_TOKEN", set: true, updated_at: null };
     yourCredentials = {
       data: [
-        { agent_id: "claude", display_name: "Claude", credentials: "per_user", slots: [slot], status: "available" },
+        {
+          agent_id:               "claude",
+          display_name:           "Claude",
+          credentials:            "per_user",
+          slots:                  [slot],
+          status:                 "available",
+          shared_value_discarded: false,
+        },
         {
           agent_id:     "antigravity",
           display_name: "Antigravity",
           credentials:  "per_user",
           slots:        [{ ...slot, set: false }],
           status:       "no_credentials",
+          shared_value_discarded: false,
         },
       ],
     };
@@ -331,6 +343,40 @@ describe("SettingsAcpAgents route", () => {
 
     expect(text).toContain("Your credentials connected");
     expect(text).toContain("Your credentials missing");
+    expect(text).not.toContain("was removed");
+  });
+
+  test("asks the reader to connect an agent whose shared credential the upgrade removed", () => {
+    yourCredentials = {
+      data: [
+        {
+          agent_id:               "claude",
+          display_name:           "Claude",
+          credentials:            "per_user",
+          slots:                  [{ name: "CLAUDE_CODE_OAUTH_TOKEN", set: false, updated_at: null }],
+          status:                 "no_credentials",
+          shared_value_discarded: true,
+        },
+      ],
+    };
+    const text = render();
+
+    expect(text).toContain("The shared credential of Claude was removed");
+    expect(text).toContain("Connect your own");
+  });
+
+  test("lists the shared credentials the server diagnostics warn about", () => {
+    sharedCheck = {
+      name:        "Shared ACP credentials",
+      status:      "warning",
+      summary:     "1 account credential more than one person can reach",
+      details:     [{ text: "The server secret ANTHROPIC_API_KEY is an ACP account credential every run can reach", warn: true }],
+      remediation: "Have each user connect their own credentials",
+    };
+    const text = render();
+
+    expect(text).toContain("The server secret ANTHROPIC_API_KEY");
+    expect(text).toContain("Have each user connect their own credentials");
   });
 
   test("shows a non-admin the agents read-only", () => {

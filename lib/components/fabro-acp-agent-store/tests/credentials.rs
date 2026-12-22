@@ -257,3 +257,44 @@ async fn with_github_sign_in_the_upgrade_discards_the_value() {
             .unwrap();
     assert_eq!(leaked, 0);
 }
+
+#[tokio::test]
+async fn a_discarded_shared_value_is_remembered_once_per_agent_and_goes_with_it() {
+    let (_dir, database) = test_database().await;
+    let agents = AcpAgentStore::load(database.pool().clone()).await.unwrap();
+    let credentials = UserAcpCredentialStore::new(database.pool().clone());
+    let created = agents
+        .create(draft("claude", &[], &["CLAUDE_CODE_OAUTH_TOKEN"]))
+        .await
+        .unwrap();
+
+    credentials
+        .mark_shared_value_discarded(&id("claude"), Utc::now())
+        .await
+        .unwrap();
+    credentials
+        .mark_shared_value_discarded(&id("claude"), Utc::now())
+        .await
+        .unwrap();
+    // An agent that is not in the catalog is not remembered.
+    credentials
+        .mark_shared_value_discarded(&id("nobody"), Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(
+        credentials.shared_value_discarded().await.unwrap(),
+        [id("claude")].into_iter().collect()
+    );
+
+    agents
+        .delete(&id("claude"), &created.revision)
+        .await
+        .unwrap();
+    assert!(
+        credentials
+            .shared_value_discarded()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

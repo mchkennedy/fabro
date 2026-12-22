@@ -161,5 +161,6 @@ export const queryKeys = {
     list: () => ["acp-agents", "list"] as const,
     detail: (id: string) => ["acp-agents", "detail", id] as const,
     runDefault: () => ["acp-agents", "run-default"] as const,
+    sharedCredentials: () => ["acp-agents", "shared-credentials"] as const,
   },
 };

@@ -29,4 +29,8 @@ export interface UserAcpCredentialAgent {
     'credentials': AcpCredentialMode;
     'slots': Array<UserAcpCredentialSlot>;
     'status': AcpCredentialStatus;
+    /**
+     * Whether the upgrade to per-user credentials discarded a shared account credential this agent had, on a server with GitHub sign-in where nothing said whose account it was. Settings → ACP agents asks a viewer to connect their own while it is true and their status is not `available`.
+     */
+    'shared_value_discarded': boolean;
 }

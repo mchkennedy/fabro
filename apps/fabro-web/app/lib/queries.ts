@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import useSWR, { type SWRConfiguration } from "swr";
 import type {
+  DiagnosticsCheck,
   AcpAgent,
   AcpAgentListResponse,
   ApiQuestion,
@@ -846,6 +847,17 @@ export function useAcpAgent(id: string | undefined) {
   return useSWR<AcpAgent | null>(
     id ? queryKeys.acpAgents.detail(id) : null,
     id ? () => apiNullableData(() => acpAgentsApi.retrieveAcpAgent(id)) : null,
+  );
+}
+
+/**
+ * The shared ACP credentials check: on a server with GitHub sign-in, each
+ * account credential more than one person can reach.
+ */
+export function useAcpSharedCredentialsCheck() {
+  return useSWR<DiagnosticsCheck>(
+    queryKeys.acpAgents.sharedCredentials(),
+    () => apiData(() => acpAgentsApi.checkAcpSharedCredentials()),
   );
 }
 

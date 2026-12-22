@@ -26,7 +26,7 @@ use super::super::{
 use super::{json_with_etag_response, parse_required_if_match};
 use crate::acp_agent_detect::{self, DEFAULT_ENVIRONMENT_ID, DetectError};
 use crate::auth::permissions::{self, Permission};
-use crate::run_agent_default;
+use crate::{diagnostics, run_agent_default};
 
 #[derive(Serialize)]
 struct AcpAgentListResponse {
@@ -49,6 +49,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
                 .delete(delete_acp_agent),
         )
         .route("/acp-agents/{id}/detect", post(detect_acp_agent_options))
+        .route(
+            "/settings/acp-shared-credentials",
+            get(check_acp_shared_credentials),
+        )
         .route(
             "/settings/run-agent",
             get(get_run_agent_default)
@@ -176,6 +180,15 @@ async fn detect_acp_agent_options(
         "Detected ACP agent options"
     );
     Ok(acp_agent_with_etag_response(StatusCode::OK, &definition))
+}
+
+/// The shared ACP credentials check of the server diagnostics, for
+/// Settings → ACP agents.
+async fn check_acp_shared_credentials(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    Json(diagnostics::check_shared_acp_credentials(&state).await).into_response()
 }
 
 async fn get_run_agent_default(

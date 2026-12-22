@@ -30,6 +30,8 @@ import type { CreateAcpAgentRequest } from '../models';
 // @ts-ignore
 import type { DetectAcpAgentOptionsRequest } from '../models';
 // @ts-ignore
+import type { DiagnosticsCheck } from '../models';
+// @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
 import type { ReplaceAcpAgentRequest } from '../models';
@@ -42,6 +44,42 @@ import type { UpdateRunAgentDefaultRequest } from '../models';
  */
 export const ACPAgentsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * On a server with GitHub sign-in, warns about each ACP account credential more than one person can reach: a server secret or an environment\'s `env` with a known credential name, an agent sign-in in the server account\'s home (`~/.claude`, `~/.codex`, `~/.gemini`), and the dev token enabled beside GitHub sign-in. The same check is in the server diagnostics. It reads names only, never a value.
+         * @summary Check for shared ACP credentials
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        checkAcpSharedCredentials: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/settings/acp-shared-credentials`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * Creates a new ACP agent definition. Run settings reference it as `[run.agent.acp] id`.
          * @summary Create ACP agent
@@ -422,6 +460,18 @@ export const ACPAgentsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = ACPAgentsApiAxiosParamCreator(configuration)
     return {
         /**
+         * On a server with GitHub sign-in, warns about each ACP account credential more than one person can reach: a server secret or an environment\'s `env` with a known credential name, an agent sign-in in the server account\'s home (`~/.claude`, `~/.codex`, `~/.gemini`), and the dev token enabled beside GitHub sign-in. The same check is in the server diagnostics. It reads names only, never a value.
+         * @summary Check for shared ACP credentials
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async checkAcpSharedCredentials(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DiagnosticsCheck>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.checkAcpSharedCredentials(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ACPAgentsApi.checkAcpSharedCredentials']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Creates a new ACP agent definition. Run settings reference it as `[run.agent.acp] id`.
          * @summary Create ACP agent
          * @param {CreateAcpAgentRequest} createAcpAgentRequest
@@ -549,6 +599,15 @@ export const ACPAgentsApiFactory = function (configuration?: Configuration, base
     const localVarFp = ACPAgentsApiFp(configuration)
     return {
         /**
+         * On a server with GitHub sign-in, warns about each ACP account credential more than one person can reach: a server secret or an environment\'s `env` with a known credential name, an agent sign-in in the server account\'s home (`~/.claude`, `~/.codex`, `~/.gemini`), and the dev token enabled beside GitHub sign-in. The same check is in the server diagnostics. It reads names only, never a value.
+         * @summary Check for shared ACP credentials
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        checkAcpSharedCredentials(options?: RawAxiosRequestConfig): AxiosPromise<DiagnosticsCheck> {
+            return localVarFp.checkAcpSharedCredentials(options).then((request) => request(axios, basePath));
+        },
+        /**
          * Creates a new ACP agent definition. Run settings reference it as `[run.agent.acp] id`.
          * @summary Create ACP agent
          * @param {CreateAcpAgentRequest} createAcpAgentRequest
@@ -646,6 +705,16 @@ export const ACPAgentsApiFactory = function (configuration?: Configuration, base
  * ACPAgentsApi - object-oriented interface
  */
 export class ACPAgentsApi extends BaseAPI {
+    /**
+     * On a server with GitHub sign-in, warns about each ACP account credential more than one person can reach: a server secret or an environment\'s `env` with a known credential name, an agent sign-in in the server account\'s home (`~/.claude`, `~/.codex`, `~/.gemini`), and the dev token enabled beside GitHub sign-in. The same check is in the server diagnostics. It reads names only, never a value.
+     * @summary Check for shared ACP credentials
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public checkAcpSharedCredentials(options?: RawAxiosRequestConfig) {
+        return ACPAgentsApiFp(this.configuration).checkAcpSharedCredentials(options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * Creates a new ACP agent definition. Run settings reference it as `[run.agent.acp] id`.
      * @summary Create ACP agent

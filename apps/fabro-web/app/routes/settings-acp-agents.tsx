@@ -28,6 +28,7 @@ import {
   PRIMARY_BUTTON_CLASS,
   SECONDARY_BUTTON_CLASS,
 } from "../components/ui";
+import { AcpCredentialNotices } from "../components/acp-credential-notices";
 import { useToast } from "../components/toast";
 import { removeAcpAgentFromList } from "../lib/acp-agent-cache";
 import { ApiError, acpAgentsApi, apiData } from "../lib/api-client";
@@ -61,6 +62,7 @@ export default function SettingsAcpAgents() {
     <div className="space-y-6">
       <SettingsPageIntro description={DESCRIPTION} action={<NewAgentButton />} />
       <AdminManagesNotice what="ACP agents and the default agent for runs" />
+      <AcpCredentialNotices />
       {runDefault.data && (agents.data || agents.error) ? (
         <RunAgentDefaultPanel
           key={runDefaultKey(runDefault.data)}
