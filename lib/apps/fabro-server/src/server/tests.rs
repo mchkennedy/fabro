@@ -11537,3 +11537,40 @@ async fn ask_fabro_readiness_follows_the_default_model_and_falls_back_when_it_is
         Some(in_use.qualified())
     );
 }
+
+/// An Ask Fabro session created with no model uses the default model for
+/// runs, with its provider.
+#[tokio::test]
+async fn a_session_created_with_no_model_uses_the_default_model() {
+    let state = two_provider_app_state();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = create_titled_run(&app, MINIMAL_DOT, None).await;
+
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            &format!("/runs/{run_id}/sessions"),
+            &json!({ "title": "Ask Fabro" }),
+        ))
+        .await
+        .unwrap();
+    let created = response_json!(response, StatusCode::CREATED).await;
+    assert_eq!(created["model"], "claude-sonnet-5.5");
+    assert_eq!(created["provider"], "anthropic");
+
+    // A session that names its model keeps it.
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            &format!("/runs/{run_id}/sessions"),
+            &json!({ "title": "Ask Fabro", "model": "gpt-5.4" }),
+        ))
+        .await
+        .unwrap();
+    let created = response_json!(response, StatusCode::CREATED).await;
+    assert_eq!(created["model"], "gpt-5.4");
+    assert_eq!(created["provider"], "openai");
+}

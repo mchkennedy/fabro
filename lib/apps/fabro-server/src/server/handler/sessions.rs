@@ -180,14 +180,22 @@ async fn create_run_session(
         }
     };
     let eligible = llm_result.provider_ids().into_iter().collect();
-    let (provider, model) = match canonical_session_model(
-        state.catalog().as_ref(),
-        &eligible,
-        request.model.as_deref(),
-        request.provider.as_ref(),
-    ) {
-        Ok(selection) => selection,
-        Err(err) => return err.into_response(),
+    // Given no model and no provider, a session uses the default model for
+    // runs, or the automatic choice when that is not ready.
+    let default = (request.model.is_none() && request.provider.is_none())
+        .then(|| state.default_model_for(&eligible).in_use)
+        .flatten();
+    let (provider, model) = match default {
+        Some(choice) => (choice.provider, choice.model.to_string()),
+        None => match canonical_session_model(
+            state.catalog().as_ref(),
+            &eligible,
+            request.model.as_deref(),
+            request.provider.as_ref(),
+        ) {
+            Ok(selection) => selection,
+            Err(err) => return err.into_response(),
+        },
     };
 
     let session_id = SessionId::new();
@@ -723,7 +731,17 @@ async fn build_agent(
     for issue in &llm_result.build_issues {
         warn!(provider = %issue.provider, error = %issue.cause, "LLM provider unavailable due to build issue");
     }
-    let (provider_id, model) = selected_session_model(&catalog, &llm_result, session)?;
+    let record = &session.record;
+    let default = (record.model.is_none() && record.provider.is_none())
+        .then(|| {
+            let eligible = llm_result.provider_ids().into_iter().collect();
+            state.default_model_for(&eligible).in_use
+        })
+        .flatten();
+    let (provider_id, model) = match default {
+        Some(choice) => (choice.provider, choice.model.to_string()),
+        None => selected_session_model(&catalog, &llm_result, session)?,
+    };
     if !llm_result.has_provider(&provider_id) {
         let message = format!("LLM credentials not configured for provider '{provider_id}'");
         return if session.record.model.is_some() {
