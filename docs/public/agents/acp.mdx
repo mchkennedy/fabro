@@ -72,6 +72,22 @@ These stay API-only and never reach an ACP stage: `[run.model]` (name, provider,
 
 An agent that predates ACP's session options and only lists models (Gemini CLI) takes a model but no reasoning effort.
 
+## Usage reporting
+
+An ACP agent reports its own usage, and Fabro shows what it reports and nothing more: it does not estimate tokens or cost from its model catalog. ACP carries usage in two places: the `usage` on a `session/prompt` response (`inputTokens`, `outputTokens`, `thoughtTokens`, `cachedReadTokens`, `cachedWriteTokens`), which Fabro sums over the stage's turns, and `usage_update` notifications, whose `used` and `size` are the context window and whose `cost`, when it is in US dollars, is the session's cumulative cost.
+
+What each agent has been seen to send:
+
+| Agent | Tokens on the prompt response | Cost on `usage_update` | Model | Verified from |
+|---|---|---|---|---|
+| Claude Code (`@zed-industries/claude-code-acp` 0.16.2) | None | None | `_meta._claude/model` on `usage_update` | A recorded session (`fabro-petri` test fixture `acp_claude_code_stage.jsonl`) and Petri's live product tests |
+| Claude Code (`@agentclientprotocol/claude-agent-acp` 0.118.0) | Not yet recorded | Not yet recorded | Not yet recorded | |
+| Gemini CLI (`@google/gemini-cli` 0.45.2, `gemini --acp`) | Yes | None | The selected model | Petri's live product tests, which check that tokens arrive but do not keep the raw response |
+| Codex (`codex-acp`) | Not yet recorded | Not yet recorded | Not yet recorded | |
+| Antigravity (`agy acp`) | Not yet recorded | Not yet recorded | Not yet recorded | |
+
+Whether an agent's `inputTokens` already includes its cached tokens has not been checked for any agent. Fabro counts the five fields as separate buckets, as ACP defines them.
+
 ## Manage agents in the web UI
 
 **Settings → ACP agents** keeps a catalog of agents on the server. Each agent has an ID, the command that starts it, environment variables for its process, and a default model, reasoning effort and read-only mode. Environment variable values are stored on the server and never shown again.

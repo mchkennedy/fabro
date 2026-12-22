@@ -3,7 +3,8 @@
 Spec: none. The requirements are in this plan.
 
 Status: draft 2, written from `main` at `db504ecab`. Draft 1 was reviewed by
-Gemini 4 Neon; the Review section at the end records what changed. Not built.
+Gemini 4 Neon; the Review section at the end records what changed. Being
+built on `feat/acp-usage-stats`: step 1 (capture) done from recorded data.
 
 ## Problem
 
@@ -446,4 +447,15 @@ API stages too, and is outside this request.
 
 ## Deviations
 
-Filled in during implementation.
+- **Step 0 was done from recorded data, not by running the agents.** No
+  vendor accounts were available. Verified: Claude Code through
+  `@zed-industries/claude-code-acp` 0.16.2, from the recorded session
+  `acp_claude_code_stage.jsonl` (model in `usage_update._meta._claude/model`,
+  no `cost`, no prompt `usage`). Partly verified: Gemini CLI 0.45.2, from
+  Petri's `acp_products.rs`, which asserts that token `usage` arrives on the
+  prompt response but keeps no raw payload, so whether its `inputTokens`
+  overlaps `cachedReadTokens` is unknown. Not verified: `claude-agent-acp`
+  0.118.0, `codex-acp`, `agy acp`. No new fixtures were saved, since there was
+  nothing new to record; the docs table says which rows are unrecorded.
+  Step 7 (the Petri fork) is therefore not triggered: nothing recorded shows
+  overlapping counts or tokens in `_meta`.
