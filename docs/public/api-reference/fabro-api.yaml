@@ -4838,6 +4838,15 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateMcpServerRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "201":
           description: MCP server created
           headers:
@@ -4944,6 +4953,15 @@ paths:
             schema:
               $ref: "#/components/schemas/ReplaceMcpServerRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: MCP server replaced
           headers:
@@ -5016,6 +5034,15 @@ paths:
         - $ref: "#/components/parameters/McpServerId"
         - $ref: "#/components/parameters/IfMatch"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: MCP server deleted
         "400":
@@ -5100,6 +5127,15 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateAcpAgentRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "201":
           description: ACP agent created
           headers:
@@ -5206,6 +5242,15 @@ paths:
             schema:
               $ref: "#/components/schemas/ReplaceAcpAgentRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: ACP agent replaced
           headers:
@@ -5278,6 +5323,15 @@ paths:
         - $ref: "#/components/parameters/AcpAgentId"
         - $ref: "#/components/parameters/IfMatch"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: ACP agent deleted
         "400":
@@ -5425,6 +5479,15 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateRunAgentDefaultRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: Default run agent stored
           content:
@@ -5464,6 +5527,15 @@ paths:
       summary: Reset the default run agent
       description: Removes the stored default so `settings.toml` applies again.
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: Stored default removed
         "500":
@@ -5516,6 +5588,15 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateEnvironmentRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "201":
           description: Environment created
           content:
@@ -5622,6 +5703,15 @@ paths:
             schema:
               $ref: "#/components/schemas/ReplaceEnvironmentRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: Environment replaced
           headers:
@@ -5694,6 +5784,15 @@ paths:
         - $ref: "#/components/parameters/EnvironmentId"
         - $ref: "#/components/parameters/IfMatch"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: Environment deleted
         "400":
@@ -6353,6 +6452,15 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateSecretRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: Secret stored
           content:
@@ -6379,6 +6487,15 @@ paths:
             schema:
               $ref: "#/components/schemas/DeleteSecretRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: Secret deleted
         "400":

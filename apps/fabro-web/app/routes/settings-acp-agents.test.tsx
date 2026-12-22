@@ -71,14 +71,17 @@ mock.module("../components/ui", () => ({
 }));
 
 const { default: SettingsAcpAgents } = await import("./settings-acp-agents");
+const { AdminProvider } = await import("../lib/flags");
 mock.restore();
 
-function render() {
+function render({ admin = true }: { admin?: boolean } = {}) {
   act(() => {
     renderer = TestRenderer.create(
-      <MemoryRouter initialEntries={["/settings/acp-agents"]}>
-        <SettingsAcpAgents />
-      </MemoryRouter>,
+      <AdminProvider value={admin}>
+        <MemoryRouter initialEntries={["/settings/acp-agents"]}>
+          <SettingsAcpAgents />
+        </MemoryRouter>
+      </AdminProvider>,
     );
   });
   return textContent(renderer.root);
@@ -304,5 +307,22 @@ describe("SettingsAcpAgents route", () => {
     expect(textContent(renderer.root)).toContain("unknown ACP agent: claude");
     expect(runDefaultMutations).toHaveLength(0);
     expect(button("Save").props.disabled).toBe(false);
+  });
+
+  test("shows a non-admin the agents read-only", () => {
+    const text = render({ admin: false });
+
+    expect(text).toContain("Claude");
+    expect(text).toContain("An admin of this server manages ACP agents");
+    expect(text).not.toContain("New agent");
+    expect(buttons("Save")).toHaveLength(0);
+    expect(select("Default backend").props.disabled).toBe(true);
+    expect(
+      renderer.root.findAll(
+        (node) =>
+          typeof node.props["aria-label"] === "string" &&
+          node.props["aria-label"].startsWith("Actions for"),
+      ),
+    ).toHaveLength(0);
   });
 });

@@ -15,8 +15,10 @@ import {
   Muted,
   Panel,
   PanelSkeleton,
+  AdminManagesNotice,
   SettingsPageIntro,
 } from "../components/settings-panel";
+import { useMayConfigureServer } from "../lib/flags";
 import { ConfirmDialog } from "../components/ui";
 import { useToast } from "../components/toast";
 
@@ -44,6 +46,7 @@ export default function SettingsEnvironments() {
   return (
     <div className="space-y-6">
       <SettingsPageIntro description={DESCRIPTION} action={<NewEnvironmentMenu />} />
+      <AdminManagesNotice what="environments" />
       {query.data ? (
         <EnvironmentsContent environments={query.data.data} />
       ) : query.error ? (
@@ -67,7 +70,9 @@ const NEW_BUTTON_CLASS =
 // environment's lifetime. `local` is never offered (it's reserved/in-memory).
 function NewEnvironmentMenu() {
   const { data } = useServerSettings();
+  const mayConfigure = useMayConfigureServer();
   const providers = data ? creatableProviders(data.server.sandbox.providers) : [];
+  if (!mayConfigure) return null;
 
   if (providers.length === 0) {
     return (
@@ -275,6 +280,8 @@ function RowMenu({
   disabled: boolean;
   onDelete: () => void;
 }) {
+  const mayConfigure = useMayConfigureServer();
+  if (!mayConfigure) return null;
   return (
     <Menu as="div" className="relative inline-block">
       <MenuButton

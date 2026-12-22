@@ -195,7 +195,7 @@ mod tests {
     use fabro_types::IdpIdentity;
     use tokio::task::JoinSet;
 
-    use super::{SetAdminOutcome, UserStore};
+    use super::SetAdminOutcome;
     use crate::test_support::sqlite_user_store;
 
     fn github(subject: &str) -> IdpIdentity {

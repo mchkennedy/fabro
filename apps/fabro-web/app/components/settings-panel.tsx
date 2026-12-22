@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import type { ObjectStoreSettings } from "@qltysh/fabro-api-client";
 
+import { useMayConfigureServer } from "../lib/flags";
+
 export type SettingsView = "settings" | "json";
 
 export function Panel({ title, children }: { title: string; children: ReactNode }) {
@@ -281,5 +283,19 @@ export function Count({
       {n === 1 ? singular : pluralLabel}
       {suffix ? <span className="ml-1 text-fg-muted">{suffix}</span> : null}
     </span>
+  );
+}
+
+/**
+ * The line a non-admin sees on a settings page they can read but not change.
+ * Renders nothing for an admin.
+ */
+export function AdminManagesNotice({ what }: { what: string }) {
+  const mayConfigure = useMayConfigureServer();
+  if (mayConfigure) return null;
+  return (
+    <p className="rounded-md border border-line bg-panel/60 px-3 py-2 text-sm/6 text-fg-3">
+      An admin of this server manages {what}. You can read them here.
+    </p>
   );
 }

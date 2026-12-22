@@ -19,15 +19,18 @@ use crate::helpers::response_json;
 
 /// A server with the dev token and GitHub sign-in, allowing `alice`, `bob`
 /// and `carol`; `extra` goes under `[server.auth]`.
-pub(crate) fn multi_user_app(extra: &str) -> (axum::Router, Arc<AppState>) {
+pub(crate) fn multi_user_app(extra: &str) -> (axum::Router, Arc<AppState>, tempfile::TempDir) {
+    let temp_dir = tempfile::tempdir().expect("a tempdir");
     let state = TestAppStateBuilder::new()
         .runtime_settings(
             test_multi_user_server_settings(&["alice", "bob", "carol"], extra),
             RunLayer::default(),
         )
+        .active_config_path(temp_dir.path().join("settings.toml"))
+        .vault_path(temp_dir.path().join("secrets.json"))
         .build();
     let app = build_test_router(Arc::clone(&state));
-    (app, state)
+    (app, state, temp_dir)
 }
 
 pub(crate) fn github(subject: &str) -> IdpIdentity {
@@ -53,7 +56,7 @@ pub(crate) async fn sign_in(state: &AppState, user: (&str, &str), may_become_fir
         .expect("the sign-in is recorded");
 }
 
-pub(crate) fn status_of(response: axum::response::Response) -> StatusCode {
+pub(crate) fn status_of(response: &axum::response::Response) -> StatusCode {
     response.status()
 }
 
@@ -80,7 +83,7 @@ pub(crate) async fn send(
 
 #[tokio::test]
 async fn auth_me_says_who_is_an_admin() {
-    let (app, state) = multi_user_app("");
+    let (app, state, _dir) = multi_user_app("");
     sign_in(&state, ALICE, true).await;
     sign_in(&state, BOB, true).await;
 
@@ -109,7 +112,7 @@ async fn auth_me_says_who_is_an_admin() {
 
 #[tokio::test]
 async fn a_login_in_admins_is_an_admin_without_a_row() {
-    let (app, _state) = multi_user_app(r#"admins = ["carol"]"#);
+    let (app, _state, _dir) = multi_user_app(r#"admins = ["carol"]"#);
     let carol = response_json(
         send(&app, "GET", "/api/v1/auth/me", Some(&bearer(CAROL)), None).await,
         StatusCode::OK,
@@ -121,18 +124,18 @@ async fn a_login_in_admins_is_an_admin_without_a_row() {
 
 #[tokio::test]
 async fn only_an_admin_lists_users_and_grants_admin() {
-    let (app, state) = multi_user_app("");
+    let (app, state, _dir) = multi_user_app("");
     sign_in(&state, ALICE, true).await;
     sign_in(&state, BOB, true).await;
 
     assert_eq!(
-        status_of(send(&app, "GET", "/api/v1/users", Some(&bearer(BOB)), None).await),
+        status_of(&send(&app, "GET", "/api/v1/users", Some(&bearer(BOB)), None).await),
         StatusCode::FORBIDDEN
     );
     let grant = json!({ "issuer": "https://github.com", "subject": BOB.1, "admin": true });
     assert_eq!(
         status_of(
-            send(
+            &send(
                 &app,
                 "PUT",
                 "/api/v1/users/admin",
@@ -166,7 +169,7 @@ async fn only_an_admin_lists_users_and_grants_admin() {
         json!({ "issuer": "https://github.com", "subject": ALICE.1, "admin": false });
     assert_eq!(
         status_of(
-            send(
+            &send(
                 &app,
                 "PUT",
                 "/api/v1/users/admin",
@@ -193,7 +196,7 @@ async fn only_an_admin_lists_users_and_grants_admin() {
     assert_eq!(bob["is_admin"], true);
     assert_eq!(
         status_of(
-            send(
+            &send(
                 &app,
                 "PUT",
                 "/api/v1/users/admin",
@@ -207,7 +210,7 @@ async fn only_an_admin_lists_users_and_grants_admin() {
     let unknown = json!({ "issuer": "https://github.com", "subject": "9999", "admin": true });
     assert_eq!(
         status_of(
-            send(
+            &send(
                 &app,
                 "PUT",
                 "/api/v1/users/admin",
@@ -222,7 +225,7 @@ async fn only_an_admin_lists_users_and_grants_admin() {
 
 #[tokio::test]
 async fn the_dev_token_user_is_not_the_first_user() {
-    let (app, state) = multi_user_app("");
+    let (app, state, _dir) = multi_user_app("");
     // The dev user signs in first; it never takes the first-admin row.
     state
         .test_user_store()

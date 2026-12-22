@@ -25,6 +25,7 @@ use super::super::{
 };
 use super::{json_with_etag_response, parse_required_if_match};
 use crate::acp_agent_detect::{self, DEFAULT_ENVIRONMENT_ID, DetectError};
+use crate::auth::permissions::{self, Permission};
 use crate::run_agent_default;
 
 #[derive(Serialize)]
@@ -70,10 +71,11 @@ async fn list_acp_agents(_auth: RequiredUser, State(state): State<Arc<AppState>>
 }
 
 async fn create_acp_agent(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(draft): Json<AcpAgentDraft>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     // Environment values are stored as written: no `{{ secrets.NAME }}`
     // interpolation is applied to an ACP agent's environment anywhere.
     let definition = state.acp_agent_store().create(draft).await?;
@@ -97,12 +99,13 @@ async fn get_acp_agent(
 }
 
 async fn replace_acp_agent(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(replacement): Json<AcpAgentReplace>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let id = parse_path_id(id)?;
     let expected = parse_required_if_match(&headers, "acp agent", &id)?;
     let definition = state
@@ -114,11 +117,12 @@ async fn replace_acp_agent(
 }
 
 async fn delete_acp_agent(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let id = parse_path_id(id)?;
     let expected = parse_required_if_match(&headers, "acp agent", &id)?;
     state.acp_agent_store().delete(&id, &expected).await?;
@@ -176,10 +180,11 @@ async fn get_run_agent_default(
 }
 
 async fn update_run_agent_default(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(request): Json<UpdateRunAgentDefaultRequest>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     // An id the catalog cannot hold is an unknown agent, as a well-formed
     // one it does not hold is: 422 either way.
     let acp_agent_id = request
@@ -209,9 +214,10 @@ async fn update_run_agent_default(
 }
 
 async fn reset_run_agent_default(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     state.acp_agent_store().clear_default_run_agent().await?;
     state.refresh_manifest_run_settings_from_catalogs();
     info!("Default run agent reset to settings.toml");

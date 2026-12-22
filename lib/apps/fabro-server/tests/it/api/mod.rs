@@ -1,4 +1,5 @@
 mod acp_agents;
+mod admin_settings;
 mod auth_sessions;
 mod automations;
 mod cli_auth_token;

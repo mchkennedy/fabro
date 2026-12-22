@@ -17,6 +17,7 @@ import {
   Panel,
   PanelSkeleton,
   Row,
+  AdminManagesNotice,
   SettingsPageIntro,
 } from "../components/settings-panel";
 import {
@@ -29,6 +30,7 @@ import {
 import { useToast } from "../components/toast";
 import { removeAcpAgentFromList } from "../lib/acp-agent-cache";
 import { ApiError, acpAgentsApi, apiData } from "../lib/api-client";
+import { useMayConfigureServer } from "../lib/flags";
 import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
 import { queryKeys } from "../lib/query-keys";
 import { useAcpAgents, useRunAgentDefault } from "../lib/queries";
@@ -57,6 +59,7 @@ export default function SettingsAcpAgents() {
   return (
     <div className="space-y-6">
       <SettingsPageIntro description={DESCRIPTION} action={<NewAgentButton />} />
+      <AdminManagesNotice what="ACP agents and the default agent for runs" />
       {runDefault.data && (agents.data || agents.error) ? (
         <RunAgentDefaultPanel
           key={runDefaultKey(runDefault.data)}
@@ -90,6 +93,8 @@ export default function SettingsAcpAgents() {
 }
 
 function NewAgentButton() {
+  const mayConfigure = useMayConfigureServer();
+  if (!mayConfigure) return null;
   return (
     <Link to="/settings/acp-agents/new" className={NEW_BUTTON_CLASS}>
       <PlusIcon className="size-3.5" aria-hidden="true" />
@@ -126,6 +131,7 @@ function RunAgentDefaultPanel({
   const [pending, setPending] = useState<"save" | "reset" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const mayConfigure = useMayConfigureServer();
   const fromFile = current.source === "settings_file";
   const missingAgent = backend === RunAgentBackend.ACP && agentId === "";
   // When settings.toml already satisfies `backend = "acp"` with an inline
@@ -135,7 +141,7 @@ function RunAgentDefaultPanel({
     fromFile && missingAgent && Boolean(current.acp_command);
   const unchanged = backend === current.backend && agentId === (current.acp_agent_id ?? "");
   // A value from settings.toml can be saved as is: that pins it on the server.
-  const canSave = pending === null && !missingAgent && (fromFile || !unchanged);
+  const canSave = mayConfigure && pending === null && !missingAgent && (fromFile || !unchanged);
   // Keep a stored id selectable even if the catalog no longer lists it.
   const unknownAgentId = agentId !== "" && !agents.some((agent) => agent.id === agentId);
 
@@ -192,7 +198,7 @@ function RunAgentDefaultPanel({
           onChange={(e) =>
             setBackend(e.target.value === RunAgentBackend.ACP ? RunAgentBackend.ACP : RunAgentBackend.API)
           }
-          disabled={pending !== null}
+          disabled={!mayConfigure || pending !== null}
           className={INPUT_CLASS}
         >
           <option value={RunAgentBackend.API}>API</option>
@@ -209,7 +215,7 @@ function RunAgentDefaultPanel({
             aria-label="Default ACP agent"
             value={agentId}
             onChange={(e) => setAgentId(e.target.value)}
-            disabled={pending !== null}
+            disabled={!mayConfigure || pending !== null}
             className={INPUT_CLASS}
           >
             <option value="">None</option>
@@ -263,6 +269,7 @@ function RunAgentDefaultPanel({
           <ErrorMessage message={error} />
         </div>
       ) : null}
+      {mayConfigure ? (
       <div className="flex items-center justify-end gap-3 px-4 py-3.5">
         {fromFile ? null : (
           <button
@@ -278,6 +285,7 @@ function RunAgentDefaultPanel({
           {pending === "save" ? "Saving…" : "Save"}
         </button>
       </div>
+      ) : null}
     </Panel>
   );
 }
@@ -440,6 +448,8 @@ function RowMenu({
   disabled: boolean;
   onDelete: () => void;
 }) {
+  const mayConfigure = useMayConfigureServer();
+  if (!mayConfigure) return null;
   return (
     <Menu as="div" className="relative inline-block">
       <MenuButton
