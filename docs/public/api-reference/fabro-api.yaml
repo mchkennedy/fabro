@@ -6377,6 +6377,104 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/user/acp-credentials:
+    get:
+      operationId: listUserAcpCredentials
+      tags: [Users]
+      summary: List your ACP credentials
+      description: |
+        Every ACP agent in the catalog, the credential slots it names, which
+        of them you have set, and whether the agent can start for you. Never
+        returns a value.
+      responses:
+        "200":
+          description: Your credentials, by agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserAcpCredentialListResponse"
+
+  /api/v1/user/acp-credentials/{id}:
+    put:
+      operationId: setUserAcpCredentials
+      tags: [Users]
+      summary: Set your credentials for an ACP agent
+      description: |
+        Stores your values for some or all of the agent's credential slots,
+        replacing values of the same names and keeping the others. Values are
+        never returned.
+      parameters:
+        - $ref: "#/components/parameters/AcpAgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetUserAcpCredentialsRequest"
+      responses:
+        "200":
+          description: The agent's slots and status after the change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserAcpCredentialAgent"
+        "404":
+          description: No ACP agent has that id
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A name is not one of the agent's slots, or a value is empty
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteUserAcpCredentials
+      tags: [Users]
+      summary: Disconnect an ACP agent
+      description: Deletes every value you stored for the agent.
+      parameters:
+        - $ref: "#/components/parameters/AcpAgentId"
+      responses:
+        "204":
+          description: Deleted (or nothing was stored)
+
+  /api/v1/users/acp-credentials:
+    delete:
+      operationId: deleteUserAcpCredentialsForUser
+      tags: [Users]
+      summary: Delete a user's ACP credentials
+      description: |
+        Deletes every ACP credential the identity stored, without reading any:
+        for someone who has left. The identity is in the body because an
+        issuer is a URL. Admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserIdentityRequest"
+      responses:
+        "204":
+          description: Deleted (or nothing was stored)
+        "403":
+          description: The caller is not an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/users/admin:
     put:
       operationId: setUserAdmin
@@ -10088,6 +10186,89 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ServerUser"
+
+    UserIdentityRequest:
+      type: object
+      additionalProperties: false
+      required: [issuer, subject]
+      properties:
+        issuer:
+          type: string
+        subject:
+          type: string
+
+    AcpCredentialStatus:
+      description: |
+        Whether an ACP agent can start for a user: `available`, or why it
+        cannot, in which case a run's stage uses the API agent instead.
+        `no_acting_user`: nobody acts for the run. `no_credentials`: the user
+        has not set every slot. `agent_has_no_slots`: the agent needs an
+        account but names no slot. `inline_agent`: the agent is an inline
+        command, not a catalog agent.
+      type: string
+      enum:
+        - available
+        - no_acting_user
+        - no_credentials
+        - agent_has_no_slots
+        - inline_agent
+
+    UserAcpCredentialSlot:
+      type: object
+      additionalProperties: false
+      required: [name, set, updated_at]
+      properties:
+        name:
+          type: string
+          example: CLAUDE_CODE_OAUTH_TOKEN
+        set:
+          type: boolean
+          description: Whether you stored a value for this slot.
+        updated_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When you last set it, or null.
+
+    UserAcpCredentialAgent:
+      type: object
+      additionalProperties: false
+      required: [agent_id, display_name, credentials, slots, status]
+      properties:
+        agent_id:
+          type: string
+          example: claude
+        display_name:
+          type: string
+          example: Claude
+        credentials:
+          $ref: "#/components/schemas/AcpCredentialMode"
+        slots:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserAcpCredentialSlot"
+        status:
+          $ref: "#/components/schemas/AcpCredentialStatus"
+
+    UserAcpCredentialListResponse:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserAcpCredentialAgent"
+
+    SetUserAcpCredentialsRequest:
+      type: object
+      additionalProperties: false
+      required: [values]
+      properties:
+        values:
+          type: object
+          description: Values by slot name. Stored and never returned.
+          additionalProperties:
+            type: string
 
     SetUserAdminRequest:
       type: object

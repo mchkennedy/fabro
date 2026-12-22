@@ -19,5 +19,6 @@ mod sessions;
 mod settings;
 mod system;
 mod tcp;
+mod user_acp_credentials;
 mod users;
 mod variables;

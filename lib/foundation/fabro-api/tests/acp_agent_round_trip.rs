@@ -1,13 +1,14 @@
 use fabro_api::types::{
     AcpAgent as ApiAcpAgent, AcpAgentListResponse, AcpAgentOptionValue as ApiAcpAgentOptionValue,
     AcpAgentOptions as ApiAcpAgentOptions, AcpCredentialMode as ApiAcpCredentialMode,
+    AcpCredentialStatus as ApiAcpCredentialStatus,
     CreateAcpAgentRequest as ApiCreateAcpAgentRequest, DetectAcpAgentOptionsRequest,
     ReplaceAcpAgentRequest as ApiReplaceAcpAgentRequest, RunAgentBackend as ApiRunAgentBackend,
     RunAgentDefault, UpdateRunAgentDefaultRequest,
 };
 use fabro_types::{
     AcpAgentDraft, AcpAgentOptionValue, AcpAgentOptions, AcpAgentReplace, AcpAgentView,
-    AcpCredentialMode, AgentBackend,
+    AcpCredentialMode, AcpCredentialStatus, AgentBackend,
 };
 use serde_json::json;
 
@@ -25,6 +26,7 @@ const _: fn(ApiCreateAcpAgentRequest) -> AcpAgentDraft = |value| value;
 const _: fn(ApiReplaceAcpAgentRequest) -> AcpAgentReplace = |value| value;
 const _: fn(ApiRunAgentBackend) -> AgentBackend = |value| value;
 const _: fn(ApiAcpCredentialMode) -> AcpCredentialMode = |value| value;
+const _: fn(ApiAcpCredentialStatus) -> AcpCredentialStatus = |value| value;
 
 const REVISION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -207,4 +209,23 @@ fn acp_credential_mode_matches_the_spec_enum() {
     }
     assert!(serde_json::from_value::<AcpCredentialMode>(json!("shared")).is_err());
     assert_eq!(AcpCredentialMode::default(), AcpCredentialMode::PerUser);
+}
+
+#[test]
+fn acp_credential_status_matches_the_spec_enum() {
+    let spec: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../docs/public/api-reference/fabro-api.yaml"
+    ))
+    .unwrap();
+    let values: Vec<String> = spec["components"]["schemas"]["AcpCredentialStatus"]["enum"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_string())
+        .collect();
+    for wire in &values {
+        let status: AcpCredentialStatus = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(serde_json::to_value(status).unwrap(), json!(wire));
+    }
+    assert_eq!(values.len(), 5);
 }

@@ -39,6 +39,7 @@ models/acp-agent-options.ts
 models/acp-agent-settings.ts
 models/acp-agent.ts
 models/acp-credential-mode.ts
+models/acp-credential-status.ts
 models/acp-stdio-config.ts
 models/admin-source.ts
 models/agent-error-data.ts
@@ -657,6 +658,7 @@ models/session-status.ts
 models/session-summary.ts
 models/session-turn.ts
 models/set-release-carry-over-request.ts
+models/set-user-acp-credentials-request.ts
 models/set-user-admin-request.ts
 models/share-measure.ts
 models/skill-activation-source.ts
@@ -737,6 +739,10 @@ models/usage-by-model.ts
 models/usage-model-ref.ts
 models/usage-stage-ref.ts
 models/usage.ts
+models/user-acp-credential-agent.ts
+models/user-acp-credential-list-response.ts
+models/user-acp-credential-slot.ts
+models/user-identity-request.ts
 models/user-response.ts
 models/validate-response.ts
 models/variable-list-response.ts

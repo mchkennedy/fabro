@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0 and 1 done, step 3 done.
+phases 0 and 1 done, steps 3 and 4 done.
 
 ## Problem
 
@@ -970,4 +970,18 @@ Petri, section 7:
   test changed.
 - The web fixtures keep `ANTHROPIC_API_KEY` as an ordinary env key until the
   agent form moves it to the Credentials section in step 5.
+
+### Step 4: availability and the routes
+
+- `acp_availability` lives in `fabro-types` (`acp_availability.rs`), not in
+  the store crate, so that the worker and the Petri adapters can call it
+  without the store. It is a pure function over the agent's fields, the
+  acting user, that user's stored values for the agent and
+  `dev_token_only`; an inline agent is `None`. A `none` agent is available
+  even with no acting user.
+- The status on the wire is `AcpCredentialStatus` (`available` or a reason),
+  a `fabro-types` enum reused through `with_replacement`.
+- The admin's delete takes `{ issuer, subject }` (`UserIdentityRequest`)
+  and answers 204, without saying how many values it deleted.
+- A value of only whitespace is refused (422), as a name that is not a slot.
 

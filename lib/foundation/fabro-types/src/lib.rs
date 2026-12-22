@@ -1,6 +1,7 @@
 extern crate self as fabro_types;
 
 pub mod acp_agent_store;
+pub mod acp_availability;
 pub mod agent_props;
 mod artifact_source;
 pub mod auth;
@@ -72,6 +73,9 @@ pub use acp_agent_store::{
     AcpAgentOptions, AcpAgentReplace, AcpAgentRevision, AcpAgentRevisionParseError,
     AcpAgentValidationError, AcpAgentView, AcpCredentialMode, RunAgentDefaultSetting,
     take_shared_credentials, validate_acp_agent_credentials, validate_acp_agent_fields,
+};
+pub use acp_availability::{
+    AcpAvailability, AcpCredentialStatus, AcpUnavailableReason, acp_availability,
 };
 pub use agent_props::{
     AgentEventProps, AgentSessionActivatedProps, AgentToolsAvailableProps, CODING_EVENT_NAMES,

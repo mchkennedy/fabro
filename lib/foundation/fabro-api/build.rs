@@ -1014,6 +1014,11 @@ fn main() {
         ("AcpAgentOptions", "fabro_types::AcpAgentOptions", &[]),
         ("AcpCredentialMode", "fabro_types::AcpCredentialMode", &[]),
         (
+            "AcpCredentialStatus",
+            "fabro_types::AcpCredentialStatus",
+            &[],
+        ),
+        (
             "AcpAgentOptionValue",
             "fabro_types::AcpAgentOptionValue",
             &[],

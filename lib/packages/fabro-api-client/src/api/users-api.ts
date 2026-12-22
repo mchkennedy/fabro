@@ -28,12 +28,136 @@ import type { ServerUser } from '../models';
 // @ts-ignore
 import type { ServerUserListResponse } from '../models';
 // @ts-ignore
+import type { SetUserAcpCredentialsRequest } from '../models';
+// @ts-ignore
 import type { SetUserAdminRequest } from '../models';
+// @ts-ignore
+import type { UserAcpCredentialAgent } from '../models';
+// @ts-ignore
+import type { UserAcpCredentialListResponse } from '../models';
+// @ts-ignore
+import type { UserIdentityRequest } from '../models';
 /**
  * UsersApi - axios parameter creator
  */
 export const UsersApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * Deletes every value you stored for the agent.
+         * @summary Disconnect an ACP agent
+         * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteUserAcpCredentials: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('deleteUserAcpCredentials', 'id', id)
+            const localVarPath = `/api/v1/user/acp-credentials/{id}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Deletes every ACP credential the identity stored, without reading any: for someone who has left. The identity is in the body because an issuer is a URL. Admin only.
+         * @summary Delete a user\'s ACP credentials
+         * @param {UserIdentityRequest} userIdentityRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteUserAcpCredentialsForUser: async (userIdentityRequest: UserIdentityRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'userIdentityRequest' is not null or undefined
+            assertParamExists('deleteUserAcpCredentialsForUser', 'userIdentityRequest', userIdentityRequest)
+            const localVarPath = `/api/v1/users/acp-credentials`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(userIdentityRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Every ACP agent in the catalog, the credential slots it names, which of them you have set, and whether the agent can start for you. Never returns a value.
+         * @summary List your ACP credentials
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listUserAcpCredentials: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/user/acp-credentials`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * Every identity that has signed in, and whether it is an admin and why. Admin only.
          * @summary List the server\'s users
@@ -64,6 +188,51 @@ export const UsersApiAxiosParamCreator = function (configuration?: Configuration
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Stores your values for some or all of the agent\'s credential slots, replacing values of the same names and keeping the others. Values are never returned.
+         * @summary Set your credentials for an ACP agent
+         * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
+         * @param {SetUserAcpCredentialsRequest} setUserAcpCredentialsRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        setUserAcpCredentials: async (id: string, setUserAcpCredentialsRequest: SetUserAcpCredentialsRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('setUserAcpCredentials', 'id', id)
+            // verify required parameter 'setUserAcpCredentialsRequest' is not null or undefined
+            assertParamExists('setUserAcpCredentials', 'setUserAcpCredentialsRequest', setUserAcpCredentialsRequest)
+            const localVarPath = `/api/v1/user/acp-credentials/{id}`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(setUserAcpCredentialsRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -121,6 +290,44 @@ export const UsersApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = UsersApiAxiosParamCreator(configuration)
     return {
         /**
+         * Deletes every value you stored for the agent.
+         * @summary Disconnect an ACP agent
+         * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteUserAcpCredentials(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUserAcpCredentials(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UsersApi.deleteUserAcpCredentials']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Deletes every ACP credential the identity stored, without reading any: for someone who has left. The identity is in the body because an issuer is a URL. Admin only.
+         * @summary Delete a user\'s ACP credentials
+         * @param {UserIdentityRequest} userIdentityRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteUserAcpCredentialsForUser(userIdentityRequest: UserIdentityRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUserAcpCredentialsForUser(userIdentityRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UsersApi.deleteUserAcpCredentialsForUser']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Every ACP agent in the catalog, the credential slots it names, which of them you have set, and whether the agent can start for you. Never returns a value.
+         * @summary List your ACP credentials
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listUserAcpCredentials(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<UserAcpCredentialListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listUserAcpCredentials(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UsersApi.listUserAcpCredentials']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Every identity that has signed in, and whether it is an admin and why. Admin only.
          * @summary List the server\'s users
          * @param {*} [options] Override http request option.
@@ -130,6 +337,20 @@ export const UsersApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.listUsers(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UsersApi.listUsers']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Stores your values for some or all of the agent\'s credential slots, replacing values of the same names and keeping the others. Values are never returned.
+         * @summary Set your credentials for an ACP agent
+         * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
+         * @param {SetUserAcpCredentialsRequest} setUserAcpCredentialsRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async setUserAcpCredentials(id: string, setUserAcpCredentialsRequest: SetUserAcpCredentialsRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<UserAcpCredentialAgent>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.setUserAcpCredentials(id, setUserAcpCredentialsRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UsersApi.setUserAcpCredentials']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -155,6 +376,35 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
     const localVarFp = UsersApiFp(configuration)
     return {
         /**
+         * Deletes every value you stored for the agent.
+         * @summary Disconnect an ACP agent
+         * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteUserAcpCredentials(id: string, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteUserAcpCredentials(id, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Deletes every ACP credential the identity stored, without reading any: for someone who has left. The identity is in the body because an issuer is a URL. Admin only.
+         * @summary Delete a user\'s ACP credentials
+         * @param {UserIdentityRequest} userIdentityRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteUserAcpCredentialsForUser(userIdentityRequest: UserIdentityRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteUserAcpCredentialsForUser(userIdentityRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Every ACP agent in the catalog, the credential slots it names, which of them you have set, and whether the agent can start for you. Never returns a value.
+         * @summary List your ACP credentials
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listUserAcpCredentials(options?: RawAxiosRequestConfig): AxiosPromise<UserAcpCredentialListResponse> {
+            return localVarFp.listUserAcpCredentials(options).then((request) => request(axios, basePath));
+        },
+        /**
          * Every identity that has signed in, and whether it is an admin and why. Admin only.
          * @summary List the server\'s users
          * @param {*} [options] Override http request option.
@@ -162,6 +412,17 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
          */
         listUsers(options?: RawAxiosRequestConfig): AxiosPromise<ServerUserListResponse> {
             return localVarFp.listUsers(options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Stores your values for some or all of the agent\'s credential slots, replacing values of the same names and keeping the others. Values are never returned.
+         * @summary Set your credentials for an ACP agent
+         * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
+         * @param {SetUserAcpCredentialsRequest} setUserAcpCredentialsRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        setUserAcpCredentials(id: string, setUserAcpCredentialsRequest: SetUserAcpCredentialsRequest, options?: RawAxiosRequestConfig): AxiosPromise<UserAcpCredentialAgent> {
+            return localVarFp.setUserAcpCredentials(id, setUserAcpCredentialsRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Grants or revokes a user\'s admin row. The identity is in the body because an issuer is a URL. The last admin by row cannot be revoked unless `[server.auth] admins` names someone. Admin only.
@@ -181,6 +442,38 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
  */
 export class UsersApi extends BaseAPI {
     /**
+     * Deletes every value you stored for the agent.
+     * @summary Disconnect an ACP agent
+     * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteUserAcpCredentials(id: string, options?: RawAxiosRequestConfig) {
+        return UsersApiFp(this.configuration).deleteUserAcpCredentials(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Deletes every ACP credential the identity stored, without reading any: for someone who has left. The identity is in the body because an issuer is a URL. Admin only.
+     * @summary Delete a user\'s ACP credentials
+     * @param {UserIdentityRequest} userIdentityRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteUserAcpCredentialsForUser(userIdentityRequest: UserIdentityRequest, options?: RawAxiosRequestConfig) {
+        return UsersApiFp(this.configuration).deleteUserAcpCredentialsForUser(userIdentityRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Every ACP agent in the catalog, the credential slots it names, which of them you have set, and whether the agent can start for you. Never returns a value.
+     * @summary List your ACP credentials
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listUserAcpCredentials(options?: RawAxiosRequestConfig) {
+        return UsersApiFp(this.configuration).listUserAcpCredentials(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Every identity that has signed in, and whether it is an admin and why. Admin only.
      * @summary List the server\'s users
      * @param {*} [options] Override http request option.
@@ -188,6 +481,18 @@ export class UsersApi extends BaseAPI {
      */
     public listUsers(options?: RawAxiosRequestConfig) {
         return UsersApiFp(this.configuration).listUsers(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Stores your values for some or all of the agent\'s credential slots, replacing values of the same names and keeping the others. Values are never returned.
+     * @summary Set your credentials for an ACP agent
+     * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
+     * @param {SetUserAcpCredentialsRequest} setUserAcpCredentialsRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public setUserAcpCredentials(id: string, setUserAcpCredentialsRequest: SetUserAcpCredentialsRequest, options?: RawAxiosRequestConfig) {
+        return UsersApiFp(this.configuration).setUserAcpCredentials(id, setUserAcpCredentialsRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
