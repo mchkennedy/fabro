@@ -18,4 +18,8 @@ export interface EnvironmentResourcesSettings {
     'cpu': number | null;
     'memory': string | null;
     'disk': string | null;
+    /**
+     * A Boat machine size by name (`small`, `default`, `large` or `xlarge`). Boat only.
+     */
+    'size'?: string;
 }

@@ -69,6 +69,21 @@ pub struct EnvironmentImageLayer {
     pub docker:     Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dockerfile: Option<EnvironmentDockerfileLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot:   Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap:  Option<EnvironmentBootstrapLayer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, fabro_macros::Combine)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentBootstrapLayer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path:    Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, fabro_macros::Combine)]
@@ -80,6 +95,8 @@ pub struct EnvironmentResourcesLayer {
     pub memory: Option<Size>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk:   Option<Size>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size:   Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

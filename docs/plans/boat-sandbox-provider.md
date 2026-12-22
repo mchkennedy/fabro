@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 not started. The plan text below
+live tests are written and not run. Phase 2 in progress: step 6 done. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1008,3 +1008,35 @@ live):
   the fake's machines are this computer, and the conformance services
   check, which uses a fixed port and times a process's exit, failed once
   while the driver tests ran beside it.
+
+### Phase 2
+
+- **Step 6, the size table is kept twice.** `fabro-config` validates sizes,
+  and cannot depend on the driver without bringing russh into every crate
+  that reads settings. `fabro_types::boat_size` holds names, shapes and the
+  smallest-fit rule; the driver keeps its own table with prices, and
+  `sandbox-driver-boat/tests/sizes.rs` fails if the two differ. Memory and
+  disk are compared in binary gigabytes on both sides, so `8GB` and `8GiB`
+  both fit `default`.
+- **A fitted size is not written back.** With `cpu = 6` and no `size`, the
+  settings keep `size` empty; `choose_boat_size` says `large` and
+  `fitted: true`, for preflight to report (phase 4). The stored environment
+  stays as the admin wrote it.
+- **`bootstrap` in settings.** An `[image.bootstrap]` table fills the fields
+  it leaves out from the defaults. `EnvironmentSettings::bootstrap()` (and
+  the same on `RunEnvironmentSettings`) gives what Fabro runs: on Boat the
+  table or the defaults, on any other provider nothing, and nothing when
+  `enabled = false`. The path must be relative and stay inside the
+  workspace; the timeout must be above zero.
+- **Every provider but Boat refuses `size`, `snapshot` and `bootstrap`**,
+  plugin providers included: nothing would pass them on.
+- **`BOAT` before `BundledProvider::Boat`.** Step 6 adds the
+  `SandboxProviderKind::BOAT` constant for validation; `boat` is still a
+  plugin kind until step 8 makes it bundled.
+- **Storage.** Migration `2026122201_environment_boat_settings.sql` adds
+  `image_snapshot`, `image_bootstrap_{enabled,path,timeout}` and
+  `resources_size` to `environments`. The API's `EnvironmentImageSettings`
+  gains optional `snapshot` and `bootstrap`, and
+  `EnvironmentResourcesSettings` optional `size`.
+- **Variables.** `{{ vars.* }}` is substituted in `image.snapshot` and the
+  bootstrap path, as it is in `image.docker`.

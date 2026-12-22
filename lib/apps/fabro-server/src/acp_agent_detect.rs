@@ -313,6 +313,7 @@ mod tests {
             image: EnvironmentImageSettings {
                 docker: docker.map(str::to_string),
                 dockerfile,
+                ..EnvironmentImageSettings::default()
             },
             ..EnvironmentSettings::default()
         }

@@ -67,6 +67,7 @@ pub struct InvalidSandboxProviderKind {
 const MAX_KIND_LEN: usize = 64;
 
 impl SandboxProviderKind {
+    pub const BOAT: Self = Self(Cow::Borrowed("boat"));
     pub const DAYTONA: Self = Self(Cow::Borrowed("daytona"));
     pub const DOCKER: Self = Self(Cow::Borrowed("docker"));
     pub const LOCAL: Self = Self(Cow::Borrowed("local"));

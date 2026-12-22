@@ -22098,6 +22098,32 @@ components:
           oneOf:
             - $ref: "#/components/schemas/DockerfileSource"
             - type: "null"
+        snapshot:
+          type: string
+          description: A saved Boat snapshot to start machines from. Boat only; omitted for the plain machine.
+          example: snap_0123
+        bootstrap:
+          $ref: "#/components/schemas/EnvironmentBootstrapSettings"
+
+    EnvironmentBootstrapSettings:
+      type: object
+      description: >-
+        How Fabro prepares a Boat machine: it runs the repository's script at
+        `path` in the workspace once per machine and script version. Boat only;
+        omitted on a Boat environment means enabled, `.fabro/sandbox/bootstrap.sh`
+        and 20 minutes.
+      required: [enabled, path, timeout]
+      properties:
+        enabled:
+          type: boolean
+        path:
+          type: string
+          description: Relative to the workspace.
+          example: .fabro/sandbox/bootstrap.sh
+        timeout:
+          type: string
+          description: A duration such as `20m`.
+          example: 20m
 
     EnvironmentResourcesSettings:
       type: object
@@ -22110,6 +22136,10 @@ components:
           type: ["string", "null"]
         disk:
           type: ["string", "null"]
+        size:
+          type: string
+          description: A Boat machine size by name (`small`, `default`, `large` or `xlarge`). Boat only.
+          example: large
 
     EnvironmentNetworkSettings:
       type: object

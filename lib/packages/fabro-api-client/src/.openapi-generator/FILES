@@ -171,6 +171,7 @@ models/dockerfile-source-path.ts
 models/dockerfile-source.ts
 models/environment-api-dockerfile-source-inline.ts
 models/environment-api-image-settings.ts
+models/environment-bootstrap-settings.ts
 models/environment-image-settings.ts
 models/environment-lifecycle-settings.ts
 models/environment-list-meta.ts

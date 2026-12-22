@@ -48,6 +48,7 @@ tempfile = { version = "3", optional = true }
 axum.workspace = true
 fabro-macros = { path = "../../foundation/fabro-macros" }
 fabro-test.workspace = true
+fabro-types = { path = "../../foundation/fabro-types" }
 sandbox-driver-boat = { path = ".", features = ["test-support"] }
 sandbox-driver-conformance = { git = "https://github.com/lithoscomputer/sandbox-driver", rev = "1da4959f6890a1c80adaef5240d333110d5b89f6" }
 tempfile = "3"

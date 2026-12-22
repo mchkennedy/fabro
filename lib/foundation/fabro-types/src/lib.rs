@@ -6,6 +6,7 @@ mod artifact_source;
 pub mod auth;
 pub mod blob_hash;
 pub mod blob_ref;
+pub mod boat_size;
 pub mod catalog_api;
 pub mod checkpoint;
 pub mod command_output;

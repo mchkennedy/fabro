@@ -139,6 +139,7 @@ export * from './dockerfile-source-path';
 export * from './environment';
 export * from './environment-api-dockerfile-source-inline';
 export * from './environment-api-image-settings';
+export * from './environment-bootstrap-settings';
 export * from './environment-image-settings';
 export * from './environment-lifecycle-settings';
 export * from './environment-list-meta';

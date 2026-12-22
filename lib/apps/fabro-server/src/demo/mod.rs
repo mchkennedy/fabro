@@ -1855,11 +1855,14 @@ pub(crate) mod runs {
             image: EnvironmentImageSettings {
                 docker:     Some("api-server-dev".into()),
                 dockerfile: None,
+                snapshot:   None,
+                bootstrap:  None,
             },
             resources: EnvironmentResourcesSettings {
                 cpu:    Some(4),
                 memory: Some(fabro_types::settings::Size::from_gigabytes(8)),
                 disk:   Some(fabro_types::settings::Size::from_gigabytes(10)),
+                size:   None,
             },
             lifecycle: EnvironmentLifecycleSettings {
                 preserve:         false,

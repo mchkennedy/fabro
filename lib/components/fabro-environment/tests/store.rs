@@ -8,9 +8,9 @@ use fabro_environment::{
 use fabro_types::SandboxProviderKind;
 use fabro_types::settings::InterpString;
 use fabro_types::settings::run::{
-    DockerfileSource, EnvironmentImageSettings, EnvironmentLifecycleSettings,
-    EnvironmentNetworkMode, EnvironmentNetworkSettings, EnvironmentResourcesSettings,
-    EnvironmentSettings,
+    DockerfileSource, EnvironmentBootstrapSettings, EnvironmentImageSettings,
+    EnvironmentLifecycleSettings, EnvironmentNetworkMode, EnvironmentNetworkSettings,
+    EnvironmentResourcesSettings, EnvironmentSettings,
 };
 use tokio::fs;
 
@@ -191,6 +191,58 @@ async fn maps_network_lifecycle_and_inline_dockerfile_round_trip() -> anyhow::Re
         .expect("rich environment should reload");
 
     assert_eq!(reloaded.settings, created.settings);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn boat_snapshot_bootstrap_and_size_round_trip() -> anyhow::Result<()> {
+    let test = test_store(true).await?;
+    let mut settings = settings(SandboxProviderKind::BOAT);
+    settings.image.snapshot = Some("snap_0123".to_string());
+    settings.image.bootstrap = Some(EnvironmentBootstrapSettings {
+        enabled: false,
+        path:    "tools/prepare.sh".to_string(),
+        timeout: "5m".parse()?,
+    });
+    settings.resources.size = Some("large".to_string());
+
+    let created = test
+        .store
+        .create(EnvironmentDraft {
+            id: EnvironmentId::new("boat").expect("valid id"),
+            settings,
+        })
+        .await?;
+    let reloaded = EnvironmentStore::load(test.pool.clone(), true)
+        .await?
+        .get(&created.id)
+        .expect("boat environment should reload");
+
+    assert_eq!(reloaded.settings, created.settings);
+    assert_eq!(reloaded.settings.resources.size.as_deref(), Some("large"));
+    assert_eq!(reloaded.settings.bootstrap(), None, "turned off");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn boat_settings_are_refused_on_docker() -> anyhow::Result<()> {
+    let test = test_store(true).await?;
+    let mut settings = settings(SandboxProviderKind::DOCKER);
+    settings.resources.size = Some("large".to_string());
+
+    let err = test
+        .store
+        .create(EnvironmentDraft {
+            id: EnvironmentId::new("sized").expect("valid id"),
+            settings,
+        })
+        .await
+        .expect_err("a size on Docker should be refused");
+
+    assert!(matches!(err, EnvironmentStoreError::Validation { .. }));
+    assert_eq!(sql_environment_count(&test.pool).await?, 0);
 
     Ok(())
 }

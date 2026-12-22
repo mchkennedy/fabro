@@ -6907,6 +6907,7 @@ dependencies = [
  "axum",
  "fabro-macros",
  "fabro-test",
+ "fabro-types",
  "futures-util",
  "hkdf 0.12.4",
  "reqwest 0.13.4",

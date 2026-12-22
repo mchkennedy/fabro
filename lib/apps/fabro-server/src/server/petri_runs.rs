@@ -172,8 +172,8 @@ fn petri_environment(environment: &EnvironmentLayer) -> EnvironmentLayer {
         .filter(|_| provider != Some("local"))
         .and_then(|image| image.docker.clone())
         .map(|docker| EnvironmentImageLayer {
-            docker:     Some(docker),
-            dockerfile: None,
+            docker: Some(docker),
+            ..EnvironmentImageLayer::default()
         });
     let resources = environment
         .resources

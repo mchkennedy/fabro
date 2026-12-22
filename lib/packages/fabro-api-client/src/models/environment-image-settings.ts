@@ -16,8 +16,16 @@
 // May contain unused imports in some cases
 // @ts-ignore
 import type { DockerfileSource } from './dockerfile-source';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { EnvironmentBootstrapSettings } from './environment-bootstrap-settings';
 
 export interface EnvironmentImageSettings {
     'docker': string | null;
     'dockerfile': DockerfileSource | null;
+    /**
+     * A saved Boat snapshot to start machines from. Boat only; omitted for the plain machine.
+     */
+    'snapshot'?: string;
+    'bootstrap'?: EnvironmentBootstrapSettings;
 }
