@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. Phase 4 (step 13) done against `fake_boat`. The plan text below
+live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. Phase 4 (step 13) done against `fake_boat`. Phase 5 (steps 14 to 16) done against `fake_boat`; no live usage figures were read. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1312,3 +1312,20 @@ live):
   a run carrying a Boat sandbox record. Each point carries CPU, memory and
   disk percentages and memory megabytes; the disk gigabytes and the
   process list are not passed on.
+- **Step 16, the web.** Run → Usage shows a "Sandbox" section
+  (`components/sandbox-usage.tsx`), also for a run with no model usage,
+  with a "Sandbox total" and a "Run total" line; the run total is
+  "unknown" when a used part has no cost rather than understated. Billed
+  time is shown with the machine's up time beside it when the size's rate
+  makes them differ. The provider is shown beside the sandbox id rather
+  than in its own column.
+- **Step 16, the size on the Sandbox tab** is found by matching the
+  machine's vCPUs and memory (which the Boat driver reports) against the
+  sizes endpoint: the driver's status carries no size name, and the
+  driver is not changed for it. The load chart (`components/sandbox-load.tsx`)
+  shows CPU and memory as two single-series lines on a fixed 0–100% scale
+  over the last hour, read every 30 seconds and only while the sandbox is
+  running, with a hover title per sample and the current value as text.
+- **Step 16, the account card** is a separate "Boat account" panel under
+  Providers on Settings → Sandboxes, shown when Boat is enabled, rather
+  than rows inside the provider's row.

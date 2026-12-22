@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ArrowTopRightOnSquareIcon } from "@heroicons/react/20/solid";
 
+import { SandboxLoad } from "../components/sandbox-load";
 import TerminalView from "../components/terminal-view";
 import { TERMINAL_DOCK_CLEARANCE_CLASS } from "../components/terminal-view-helpers";
 import { EmptyState, ErrorState } from "../components/state";
@@ -13,7 +14,13 @@ import {
   formatCpuCores,
   formatDurationMs,
 } from "../lib/format";
-import { useRun, useRunSandboxDetails, useRunState } from "../lib/queries";
+import {
+  useRun,
+  useRunSandboxDetails,
+  useRunSandboxMetrics,
+  useRunState,
+  useSandboxProviderSizes,
+} from "../lib/queries";
 import { isTerminalRunStatus } from "../lib/run-actions";
 import {
   SANDBOX_LIFECYCLE_DISPLAY,
@@ -23,12 +30,13 @@ import {
   sandboxRuntime,
 } from "../lib/run-sandbox-lifecycle";
 import { SANDBOX_STATE_DISPLAY } from "../lib/sandbox-state";
-import { providerLabel } from "../lib/environment-providers";
+import { BOAT_PROVIDER, providerLabel } from "../lib/environment-providers";
 import type {
   RunSandbox,
   SandboxDetails,
   SandboxNetworkPolicy,
   SandboxResources,
+  SandboxSize,
   SandboxState,
 } from "@qltysh/fabro-api-client";
 import FilesystemPanel from "./run-sandbox/filesystem-panel";
@@ -235,13 +243,45 @@ function OverviewPanel({ details }: { details: SandboxDetails }) {
   );
 }
 
-function ResourcesPanel({ resources }: { resources: SandboxResources | null | undefined }) {
+/**
+ * The provider's named size the sandbox's shape matches. Boat reports its
+ * machine's vCPUs and memory, not the size's name, and each size has its own
+ * shape.
+ */
+export function matchingSizeLabel(
+  resources: SandboxResources | null | undefined,
+  sizes: readonly SandboxSize[] | undefined,
+): string | null {
+  if (!resources || !sizes) return null;
+  const size = sizes.find(
+    (candidate) =>
+      candidate.cpu === resources.cpu_cores &&
+      candidate.memory_gb * 1024 === resources.memory_mb,
+  );
+  return size ? size.label : null;
+}
+
+function ResourcesPanel({
+  details,
+  runId,
+}: {
+  details: SandboxDetails;
+  runId:   string;
+}) {
+  const resources = details.status.resources;
+  const isBoat = details.sandbox.provider === BOAT_PROVIDER;
+  const running = details.status.state === "running";
+  const sizes = useSandboxProviderSizes(isBoat ? BOAT_PROVIDER : null);
+  const metrics = useRunSandboxMetrics(isBoat && running ? runId : undefined);
+  const size = matchingSizeLabel(resources, sizes.data?.data);
   return (
     <Panel title="Resources">
+      {size && <Row label="Size" value={size} />}
       <Row label="CPU" value={nullableCpu(resources?.cpu_cores)} />
       <Row label="Memory" value={nullableMegabytes(resources?.memory_mb)} />
       <Row label="Disk" value={nullableMegabytes(resources?.disk_mb)} />
       {resources?.gpus != null && <Row label="GPUs" value={nullableCount(resources.gpus)} />}
+      {metrics.data && <SandboxLoad metrics={metrics.data} />}
     </Panel>
   );
 }
@@ -282,7 +322,7 @@ function TimestampsPanel({ details }: { details: SandboxDetails }) {
   );
 }
 
-function DetailsColumn({ details }: { details: SandboxDetails | null }) {
+function DetailsColumn({ details, runId }: { details: SandboxDetails | null; runId: string }) {
   if (!details) {
     return (
       <EmptyState
@@ -295,7 +335,7 @@ function DetailsColumn({ details }: { details: SandboxDetails | null }) {
     <div className="space-y-4">
       <StatusStrip details={details} />
       <OverviewPanel details={details} />
-      <ResourcesPanel resources={details.status.resources} />
+      <ResourcesPanel details={details} runId={runId} />
       <NetworkPanel network={details.status.network} />
       <LabelsPanel labels={details.status.labels} />
       <TimestampsPanel details={details} />
@@ -507,7 +547,7 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
             }
           />
         ) : sandboxQuery.isLoading && !sandboxQuery.data ? null : (
-          <DetailsColumn details={details} />
+          <DetailsColumn details={details} runId={params.id} />
         )}
       </aside>
       <div className="flex min-w-0 min-h-0 flex-1 flex-col border-l border-line">

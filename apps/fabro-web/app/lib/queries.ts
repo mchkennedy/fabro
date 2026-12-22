@@ -54,6 +54,8 @@ import type {
   SecretListResponse,
   SandboxFileListResponse,
   SandboxServiceListResponse,
+  SandboxMetrics,
+  SandboxProviderAccount,
   SandboxSizeListResponse,
   ServerSettings,
   StageContextWindow,
@@ -438,6 +440,24 @@ export function useSandboxProviderSizes(kind: string | null) {
   return useSWR<SandboxSizeListResponse>(
     kind ? queryKeys.sandboxProviders.sizes(kind) : null,
     () => apiData(() => sandboxesApi.listSandboxProviderSizes(kind!)),
+  );
+}
+
+/** The last hour of a running sandbox's load, read again every 30 seconds. */
+export function useRunSandboxMetrics(id: string | undefined) {
+  return useSWR<SandboxMetrics>(
+    id ? queryKeys.runs.sandboxMetrics(id) : null,
+    () => apiData(() => sandboxesApi.retrieveRunSandboxMetrics(id!, "1h")),
+    { refreshInterval: 30_000, shouldRetryOnError: false },
+  );
+}
+
+/** The state of a provider's account and its 31-day spend on Fabro's runs. */
+export function useSandboxProviderAccount(kind: string | null) {
+  return useSWR<SandboxProviderAccount>(
+    kind ? queryKeys.sandboxProviders.account(kind) : null,
+    () => apiData(() => sandboxesApi.retrieveSandboxProviderAccount(kind!)),
+    { shouldRetryOnError: false },
   );
 }
 

@@ -1,5 +1,6 @@
 import { Fragment, useMemo } from "react";
 
+import { SandboxUsageSection } from "../components/sandbox-usage";
 import { EmptyState } from "../components/state";
 import { Tooltip } from "../components/ui";
 import {
@@ -196,7 +197,9 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
   const modelStageCount = modelBreakdown.reduce((sum, row) => sum + row.stages, 0);
   const visibleRows = rows.filter(isVisibleRow);
 
-  if (!visibleRows.length) {
+  const hasSandboxUsage = (runUsage?.sandboxes.length ?? 0) > 0;
+
+  if (!visibleRows.length && !(runUsage && hasSandboxUsage)) {
     return (
       <div className="py-12">
         <EmptyState
@@ -207,6 +210,14 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
               : "Stages will appear as soon as the run starts executing."
           }
         />
+      </div>
+    );
+  }
+
+  if (!visibleRows.length && runUsage) {
+    return (
+      <div className="mx-auto max-w-5xl space-y-6">
+        <SandboxUsageSection usage={runUsage} />
       </div>
     );
   }
@@ -308,6 +319,8 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
           </div>
         </div>
       ) : null}
+
+      {runUsage ? <SandboxUsageSection usage={runUsage} /> : null}
     </div>
   );
 }

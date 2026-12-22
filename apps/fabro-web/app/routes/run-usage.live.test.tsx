@@ -22,6 +22,7 @@ function usage(responses: number): RunUsage {
       state: "running", started_at: "2026-10-08T16:57:29Z",
     }],
     by_model: [{ model, stages: 1, usage: totals }],
+    sandboxes: [],
     totals: { usage: totals, timing },
   };
 }

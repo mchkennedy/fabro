@@ -33,6 +33,7 @@ function runUsage(overrides: Partial<RunUsage> = {}): RunUsage {
       usage: makeUsage(),
     },
     by_model: [],
+    sandboxes: [],
     ...overrides,
   };
 }
@@ -302,5 +303,77 @@ describe("RunUsage", () => {
     } finally {
       Date.now = originalNow;
     }
+  });
+  test("a run with only sandbox usage shows the sandbox section with its totals", () => {
+    const renderer = renderUsage(
+      runUsage({
+        sandboxes: [
+          {
+            provider: "boat",
+            sandbox_id: "bx_23456789",
+            size: "small",
+            billed_seconds: 1800,
+            machine_seconds: 3600,
+            cost: { usd_micros: 18_000, source: "provider" },
+            peak_cpu: 97.4,
+            peak_memory_bytes: 3 * 1024 * 1024 * 1024,
+            oom_kills: 2,
+            running: false,
+            captured_at: "2026-12-22T10:00:00Z",
+          },
+        ],
+        sandbox_cost: { usd_micros: 18_000, source: "provider" },
+      }),
+    );
+    const text = textFromNode(renderer.toJSON());
+    expect(text).not.toContain("No stages yet");
+    expect(text).toContain("bx_23456789");
+    expect(text).toContain("Boat");
+    expect(text).toContain("small");
+    expect(text).toContain("30m");
+    expect(text).toContain("(1h up)");
+    expect(text).toContain("97%");
+    expect(text).toContain("3 GiB");
+    expect(text).toContain("Sandbox total");
+    expect(text).toContain("Run total");
+    expect(text.match(/\$0\.02/g)?.length).toBe(3);
+  });
+
+  test("the run total is unknown when a used sandbox has no cost", () => {
+    const renderer = renderUsage(
+      runUsage({
+        stages: [
+          {
+            stage: { id: "plan", name: "plan" },
+            model: { provider: "anthropic", model_id: "claude-opus-4-6" },
+            usage: makeUsage({ input: 1000, output: 100 }, 240_000),
+            timing: stageTiming(1000),
+            state: "succeeded",
+          },
+        ],
+        totals: { timing: stageTiming(1000), usage: makeUsage({ input: 1000, output: 100 }, 240_000) },
+        by_model: [
+          {
+            model: { provider: "anthropic", model_id: "claude-opus-4-6" },
+            stages: 1,
+            usage: makeUsage({ input: 1000, output: 100 }, 240_000),
+          },
+        ],
+        sandboxes: [
+          {
+            provider: "boat",
+            sandbox_id: "bx_1",
+            billed_seconds: 60,
+            running: true,
+            captured_at: "2026-12-22T10:00:00Z",
+          },
+        ],
+      }),
+    );
+    const footers = renderer.root.findAll((node) => node.type === "tfoot");
+    const sandboxFooter = textFromInstance(footers[footers.length - 1]);
+    expect(sandboxFooter).toContain("Run total");
+    expect(sandboxFooter).toContain("unknown");
+    expect(textFromNode(renderer.toJSON())).toContain("running");
   });
 });

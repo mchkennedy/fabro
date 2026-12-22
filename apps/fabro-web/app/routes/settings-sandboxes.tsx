@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { ChevronDownIcon } from "@heroicons/react/16/solid";
 import { ComputerDesktopIcon } from "@heroicons/react/24/outline";
 import type { ServerSandboxProviderSettings } from "@qltysh/fabro-api-client";
+import { BoatAccountPanel } from "../components/boat-account";
 import { useServerSettings } from "../lib/queries";
 import {
   Dot,
@@ -76,6 +77,7 @@ export default function SettingsSandboxes() {
     <div className="space-y-6">
       <SettingsPageIntro description={DESCRIPTION} />
       {settings ? <ProvidersPanel settings={settings.server.sandbox.providers} /> : <PanelSkeleton />}
+      {settings?.server.sandbox.providers[BOAT_PROVIDER]?.enabled ? <BoatAccountPanel /> : null}
     </div>
   );
 }
