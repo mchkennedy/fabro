@@ -24,6 +24,7 @@ use lithos_llm::Client;
 use lithos_llm::catalog::{Catalog, ProviderId};
 use lithos_llm::client::ClientBuildError;
 use lithos_llm::credentials::CredentialProvider;
+use petri_attractor_steps::acp::admission::AcpAdmissionHandle;
 use petri_attractor_steps::pebble::PebbleClient;
 use petri_attractor_steps::skills::FabroHome;
 use petri_frontend_fabro::Fabro;
@@ -32,6 +33,7 @@ use petri_runtime::steps::Capabilities;
 use petri_runtime::{AdmissionPass, AdmissionProblem, Runtime};
 use tracing::debug;
 
+use crate::acp_admission::AcpCheck;
 use crate::providers::{self, SandboxProviderConfig};
 use crate::run_mcp::RunMcp;
 use crate::stage_credentials::StageCredentials;
@@ -82,6 +84,10 @@ pub struct RuntimeSpec {
     /// token; `None` offers ACP agents the configured MCP servers alone. See
     /// [`crate::run_mcp`].
     pub run_mcp:                Option<RunMcp>,
+    /// Fabro's check before each ACP agent of the run starts; `None` starts
+    /// every agent as written, as `check` and the offline validation do.
+    /// See [`crate::acp_admission`].
+    pub acp_check:              Option<AcpCheck>,
 }
 
 impl RuntimeSpec {
@@ -111,6 +117,9 @@ impl RuntimeSpec {
         }
         if let Some(run) = &self.run_mcp {
             runtime = runtime.capability(run_mcp::capability(run.clone()));
+        }
+        if let Some(check) = &self.acp_check {
+            runtime = runtime.capability(AcpAdmissionHandle(Arc::new(check.clone())));
         }
         if self.dry_run {
             runtime = runtime.admission(LocalDryRun);

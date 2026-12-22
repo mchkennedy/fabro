@@ -483,24 +483,21 @@ pub(super) fn resolve_acp_agent_reference(
         resolved.catalog_id = None;
         return resolved;
     }
-    match acp_agent_catalog.get(id.as_ref()) {
-        Some(entry) => {
-            resolved.config = Some(Box::new(entry.config.clone()));
-            resolved.model = resolved.model.or_else(|| entry.model.clone());
-            resolved.reasoning_effort = resolved
-                .reasoning_effort
-                .or_else(|| entry.reasoning_effort.clone());
-            resolved.read_only_mode = resolved
-                .read_only_mode
-                .or_else(|| entry.read_only_mode.clone());
-        }
-        None => {
-            resolved.catalog_id = None;
-            errors.push(ResolveError::Invalid {
-                path:   format!("{path}.id"),
-                reason: format!("unknown ACP agent: {id}"),
-            });
-        }
+    if let Some(entry) = acp_agent_catalog.get(id.as_ref()) {
+        resolved.config = Some(Box::new(entry.config.clone()));
+        resolved.model = resolved.model.or_else(|| entry.model.clone());
+        resolved.reasoning_effort = resolved
+            .reasoning_effort
+            .or_else(|| entry.reasoning_effort.clone());
+        resolved.read_only_mode = resolved
+            .read_only_mode
+            .or_else(|| entry.read_only_mode.clone());
+    } else {
+        resolved.catalog_id = None;
+        errors.push(ResolveError::Invalid {
+            path:   format!("{path}.id"),
+            reason: format!("unknown ACP agent: {id}"),
+        });
     }
     resolved
 }

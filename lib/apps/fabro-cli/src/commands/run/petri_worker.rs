@@ -81,6 +81,7 @@ use fabro_client::{Client, ServerTarget};
 use fabro_interview::{ControlInterviewer, WorkerControlMessage, WorkerControlOutcome};
 use fabro_llm::credentials::{CredentialProvider, readiness};
 use fabro_llm::lithos_catalog::Catalog;
+use fabro_petri::acp_admission::{self, AcpCheck};
 use fabro_petri::artifacts::ClientArtifactWriter;
 use fabro_petri::blobs::ClientBlobs;
 use fabro_petri::controls::{RunControls, SteerError};
@@ -203,6 +204,13 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
         run_mcp,
     )
     .await?;
+    runtime.acp_check = Some(AcpCheck {
+        agents:         acp.agents,
+        acting_user:    worker.run_state.acting_user.clone(),
+        credentials:    acp.credentials,
+        dev_token_only: worker.dev_token_only,
+        empty_home:     worker.run_dir.join(acp_admission::HOME_DIR),
+    });
     let client = worker.client.clone_for_reuse();
     let graphs = admission::load_with(
         |blob| {
@@ -772,5 +780,6 @@ async fn runtime_spec(
         fabro_home,
         run_tools,
         run_mcp,
+        acp_check: None,
     })
 }

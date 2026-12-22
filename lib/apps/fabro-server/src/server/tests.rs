@@ -2286,6 +2286,8 @@ fn worker_command_sets_worker_args() {
         "resume".to_string(),
         "--fabro-home".to_string(),
         fabro_config::Home::from_env().root().display().to_string(),
+        // The dev token is this server's only sign-in method.
+        "--dev-token-only".to_string(),
     ]);
 }
 

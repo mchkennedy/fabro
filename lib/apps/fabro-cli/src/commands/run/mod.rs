@@ -145,7 +145,7 @@ pub(crate) async fn dispatch(
             )
             .await
         }
-        RunCommands::Diff(args) => diff::run(args, base_ctx).await,
+        RunCommands::Diff(args) => Box::pin(diff::run(args, base_ctx)).await,
         RunCommands::Events(args) => {
             let styles = Styles::detect_stdout();
             Box::pin(events::run(&args, &styles, base_ctx)).await
@@ -175,7 +175,7 @@ pub(crate) async fn dispatch(
         }
         RunCommands::Wait(args) => {
             let styles = Styles::detect_stderr();
-            wait::run(&args, &styles, base_ctx).await
+            Box::pin(wait::run(&args, &styles, base_ctx)).await
         }
         RunCommands::Steer(args) => steer::run(args, base_ctx).await,
         RunCommands::Ask(args) => ask::run(args, base_ctx).await,

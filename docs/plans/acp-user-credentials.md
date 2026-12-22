@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0, 1 and 2 done; steps 6 to 8 done.
+phases 0, 1 and 2 done; steps 6 to 9 done.
 
 ## Problem
 
@@ -1076,4 +1076,25 @@ owner must push that branch and pin it before merging.
   `fabro-acp-agent-store` and `fabro-db` as dependencies. The in-process path
   reads the same through `AppStores.user_acp_credentials`. Either way a
   failure to read fails the run before it starts.
+
+### Step 9: the worker's check
+
+- The check is `fabro_petri::acp_admission::AcpCheck`, a field of
+  `RuntimeSpec` (`acp_check`) that the worker and the in-process path fill
+  from the snapshot they take at start; admission, `check` and the offline
+  validation leave it unset and start no agent.
+- It puts the slot values in `Start.secret_env` (masked by Petri) as well as
+  leaving the references for `VaultSecrets::for_run` to resolve, since an ACP
+  hook has no run secrets (step 7). For a stage the two agree.
+- An agent whose catalog id is no longer in the catalog (deleted after the
+  run was admitted) is treated as inline.
+- The host's-own-sign-in case keeps the real `HOME`: a `per_user` agent with
+  no slots (which `acp_availability` admits only for `dev` on a
+  dev-token-only server) and an inline agent for that same user. A `none`
+  agent on the host gets the empty `HOME`. The empty directory is
+  `acp-home` under the run's scratch directory, created on first use; if it
+  cannot be created the stage runs on the API.
+- The larger `RunProjection` and `AcpAgentSettings` pushed five futures past
+  clippy's `large_futures` limit (`lineage.rs` fork and rewind, `fabro run
+  diff`, `fabro run wait`, `fabro dump`); they are boxed.
 

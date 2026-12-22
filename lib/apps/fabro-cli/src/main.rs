@@ -282,7 +282,7 @@ async fn main_inner(worker_credentials: commands::run::WorkerCredentials) -> (St
                 commands::artifact::dispatch(ns, &base_ctx).await?;
             }
             Commands::Dump(args) => {
-                commands::dump::run(&args, &base_ctx).await?;
+                Box::pin(commands::dump::run(&args, &base_ctx)).await?;
             }
             Commands::RunsCmd(cmd) => {
                 Box::pin(commands::runs::dispatch(cmd, &base_ctx)).await?;

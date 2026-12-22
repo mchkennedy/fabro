@@ -2360,7 +2360,11 @@ mod acp_agent_catalog {
             .expect("settings resolve");
         let acp = settings.run.agent.acp.expect("acp");
         assert_eq!(acp.id, None, "no id survives resolution");
-        assert_eq!(acp.catalog_id.as_deref(), Some("claude"), "the agent it named");
+        assert_eq!(
+            acp.catalog_id.as_deref(),
+            Some("claude"),
+            "the agent it named"
+        );
         assert_eq!(acp.command, None);
         let config = acp.config.expect("the catalog launch");
         assert_eq!(config.command, "claude-agent-acp");

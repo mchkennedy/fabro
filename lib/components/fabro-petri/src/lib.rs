@@ -61,6 +61,7 @@
 //! The Petri packages are workspace dependencies under `petri_*` keys; see the
 //! workspace `Cargo.toml` for how they are tracked.
 
+pub mod acp_admission;
 pub mod admission;
 pub mod artifacts;
 pub mod blobs;

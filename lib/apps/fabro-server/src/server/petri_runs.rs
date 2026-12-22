@@ -45,6 +45,7 @@ use fabro_config::{
     EnvironmentImageLayer, EnvironmentLayer, Home, MergeMap, RunScratch, SettingsLayer, Storage,
 };
 use fabro_interview::ControlInterviewer;
+use fabro_petri::acp_admission::{self, AcpCheck};
 use fabro_petri::artifacts::StoreArtifactWriter;
 use fabro_petri::controls::RunControls;
 use fabro_petri::engine::{self, Conclusion, Execution, RunRequest};
@@ -120,6 +121,9 @@ pub(crate) fn runtime_spec(
         // tools to; like the legacy in-process path, it runs without them.
         run_tools: None,
         run_mcp: None,
+        // Installed by the caller that executes the run, from the snapshot
+        // it takes at start; admission and `check` start no agent.
+        acp_check: None,
     }
 }
 
@@ -576,12 +580,24 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
         Arc::new(StoreArtifactWriter::new(state.artifact_store.clone())),
     )
     .with_source(source);
-    let runtime = runtime_spec(
+    let mut runtime = runtime_spec(
         &state,
         &eligible,
         dry_run,
         state.sandbox_provider_config(vault.get(EnvVars::DAYTONA_API_KEY).map(str::to_owned)),
     );
+    runtime.acp_check = Some(AcpCheck {
+        agents:         state
+            .acp_agent_store()
+            .list()
+            .into_iter()
+            .map(|definition| (definition.id, definition.fields))
+            .collect(),
+        acting_user:    run_state.acting_user.clone(),
+        credentials:    acting_user_credentials.clone(),
+        dev_token_only: state.server_settings().server.auth.dev_token_only(),
+        empty_home:     run_dir.join(acp_admission::HOME_DIR),
+    });
     let request = RunRequest {
         run_id: run_id.to_string(),
         run_dir: run_dir.join("petri"),
