@@ -18071,9 +18071,34 @@ components:
             totals across every prompt it ran. `activity` reads `running` on
             stages recorded before `agent.processing.end` was kept; `state` is
             the authority on whether the stage is done.
+        credential_login:
+          type: string
+          description: >-
+            The login whose credentials the stage's ACP agent ran on. Absent
+            for an agent that claims no account and for every non-ACP stage.
+        backend_fallback:
+          $ref: "#/components/schemas/StageBackendFallback"
         state:
           $ref: "#/components/schemas/StageState"
           description: Lifecycle state of the stage projection.
+
+    StageBackendFallback:
+      description: >-
+        Why a stage that named an ACP agent ran on the API agent instead: the
+        agent it named (its catalog id, else its program), why that agent
+        could not start for the run's acting user (`no_credentials`,
+        `no_acting_user`, `agent_has_no_slots`, `inline_agent`), and the API
+        model it ran on.
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        agent:
+          type: string
+        reason:
+          type: string
+        model:
+          type: string
 
     StageToolBatchProjection:
       description: >

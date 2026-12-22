@@ -30,6 +30,9 @@ import type { ParallelBranchResult } from './parallel-branch-result';
 import type { PermissionLevel } from './permission-level';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { StageBackendFallback } from './stage-backend-fallback';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { StageCompletion } from './stage-completion';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -120,6 +123,11 @@ export interface StageProjection {
      */
     'usage_by_model'?: Array<ModelUsage>;
     'agent'?: AgentSessionProjection | null;
+    /**
+     * The login whose credentials the stage\'s ACP agent ran on. Absent for an agent that claims no account and for every non-ACP stage.
+     */
+    'credential_login'?: string;
+    'backend_fallback'?: StageBackendFallback;
     /**
      * Lifecycle state of the stage projection.
      */

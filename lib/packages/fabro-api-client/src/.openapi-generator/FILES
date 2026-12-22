@@ -673,6 +673,7 @@ models/slack-test-message-result.ts
 models/speed.ts
 models/ssh-access-request.ts
 models/ssh-access-response.ts
+models/stage-backend-fallback.ts
 models/stage-completion.ts
 models/stage-context-window-unavailable-reason.ts
 models/stage-context-window.ts

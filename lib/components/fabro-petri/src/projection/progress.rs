@@ -19,8 +19,8 @@ use fabro_types::{
     BlockedReason, CodingAgentEvent, CodingEvent, ContextWindowCountMethod, ContextWindowSnapshot,
     ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, PendingInterviewRecord,
     ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource, SkillSummary,
-    StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory, ToolSource,
-    ToolSummary, timing,
+    StageBackendFallback, StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory,
+    ToolSource, ToolSummary, timing,
 };
 use lithos_llm::types::{ReasoningEffort, Speed, Usage};
 use pebble_coding_agent::events::{ErrorData, ErrorKind};
@@ -143,6 +143,28 @@ impl RunView {
                     Progress::AcpMcp { offered } => {
                         if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
                             fold_acp_mcp(stage, offered);
+                        }
+                    }
+                    // The latest attempt's decision is the stage's: an
+                    // admitted retry clears an earlier fallback, and back.
+                    Progress::AcpAccount { account } => {
+                        if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
+                            stage.credential_login = account;
+                            stage.backend_fallback = None;
+                        }
+                    }
+                    Progress::BackendFallback {
+                        agent,
+                        reason,
+                        model,
+                    } => {
+                        if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
+                            stage.credential_login = None;
+                            stage.backend_fallback = Some(StageBackendFallback {
+                                agent,
+                                reason,
+                                model,
+                            });
                         }
                     }
                     Progress::BranchStarted {
@@ -428,6 +450,23 @@ enum Progress {
     Acp {
         #[serde(default)]
         event: Value,
+    },
+    /// The host admitted a stage's ACP agent, on `account`'s credentials
+    /// (null for an agent that claims none), once per attempt.
+    #[serde(rename = "attractor.acp.account")]
+    AcpAccount {
+        #[serde(default)]
+        account: Option<String>,
+    },
+    /// The host refused a stage's ACP agent and the stage runs on the API
+    /// agent instead, once per attempt.
+    #[serde(rename = "agent.backend.fallback")]
+    BackendFallback {
+        #[serde(default)]
+        agent:  Option<String>,
+        reason: String,
+        #[serde(default)]
+        model:  Option<String>,
     },
     /// The MCP servers an ACP session was offered, by name and transport,
     /// once the session opened.
@@ -1113,6 +1152,8 @@ mod tests {
                 Progress::BranchStarted { .. } => "branch.started",
                 Progress::Acp { .. } => "acp",
                 Progress::AcpMcp { .. } => "acp.mcp",
+                Progress::AcpAccount { .. } => "acp.account",
+                Progress::BackendFallback { .. } => "backend.fallback",
                 Progress::Other => "other",
             }
         };
@@ -1129,6 +1170,14 @@ mod tests {
         assert_eq!(kind_of(json!({ "kind": acp::MODEL_EVENT })), "acp.model");
         assert_eq!(kind_of(json!({ "kind": acp::ENVELOPE_KIND })), "acp");
         assert_eq!(kind_of(json!({ "kind": acp::MCP_EVENT })), "acp.mcp");
+        assert_eq!(
+            kind_of(json!({ "kind": acp::admission::ACCOUNT_EVENT, "account": "alice" })),
+            "acp.account"
+        );
+        assert_eq!(
+            kind_of(json!({ "kind": acp::admission::FALLBACK_EVENT, "reason": "no_credentials" })),
+            "backend.fallback"
+        );
         assert_eq!(
             kind_of(json!({
                 "kind": parallel::BRANCH_STARTED_EVENT,

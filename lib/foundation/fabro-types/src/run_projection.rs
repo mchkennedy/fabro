@@ -398,7 +398,28 @@ pub struct StageProjection {
     /// whether a stage is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent:                 Option<SessionProjection>,
+    /// The login whose credentials the stage's ACP agent ran on, from the
+    /// stage's latest `attractor.acp.account` event. `None` for an agent
+    /// that claims no account, and for every non-ACP stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_login:      Option<String>,
+    /// Why the stage ran on the API agent though it named an ACP agent, from
+    /// its latest `agent.backend.fallback` event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_fallback:      Option<StageBackendFallback>,
     pub state:                 StageState,
+}
+
+/// Why an ACP stage ran on the API agent instead: the agent it named (its
+/// catalog id, else its program), why that agent could not start for the
+/// run's acting user, and the API model it ran on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StageBackendFallback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent:  Option<String>,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model:  Option<String>,
 }
 
 /// Serde guard so zero-valued live accumulators stay off the wire.
@@ -493,6 +514,8 @@ impl StageProjection {
             handler: None,
             graph_visit: None,
             resumed_from_stage_id: None,
+            credential_login: None,
+            backend_fallback: None,
             state: StageState::Running,
         }
     }

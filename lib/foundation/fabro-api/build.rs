@@ -381,6 +381,11 @@ fn main() {
             &[],
         ),
         ("StageProjection", "fabro_types::StageProjection", &[]),
+        (
+            "StageBackendFallback",
+            "fabro_types::StageBackendFallback",
+            &[],
+        ),
         ("ModelUsage", "fabro_types::ModelUsage", &[]),
         (
             "StageInferenceProjection",

@@ -638,6 +638,7 @@ export * from './slack-test-message-result';
 export * from './speed';
 export * from './ssh-access-request';
 export * from './ssh-access-response';
+export * from './stage-backend-fallback';
 export * from './stage-completion';
 export * from './stage-context-window';
 export * from './stage-context-window-unavailable-reason';
