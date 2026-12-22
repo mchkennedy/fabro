@@ -52,7 +52,7 @@ claude setup-token                          # opens the browser; prints a token 
 fabro secret set CLAUDE_CODE_OAUTH_TOKEN    # prompts for the token and stores it on the server
 ```
 
-`claude setup-token` needs a Claude subscription, and runs on that token use the subscription, not API billing. Fabro still shows a cost for each run; that figure is computed from token counts, not a charge.
+`claude setup-token` needs a Claude subscription, and runs on that token use the subscription, not API billing. Fabro does not compute a cost for an ACP stage: it shows the tokens and cost the agent reports, and "not reported" for what it does not (see [Usage reporting](/agents/acp#usage-reporting)). A cost the agent reports on a subscription is not a charge.
 
 Do not bake the token or a `claude login` into the image: anyone who can pull the image can read it.
 

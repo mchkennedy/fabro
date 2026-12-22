@@ -3,8 +3,9 @@
 Spec: none. The requirements are in this plan.
 
 Status: draft 2, written from `main` at `db504ecab`. Draft 1 was reviewed by
-Gemini 4 Neon; the Review section at the end records what changed. Being
-built on `feat/acp-usage-stats`: step 1 (capture) done from recorded data.
+Gemini 4 Neon; the Review section at the end records what changed. Built on
+`feat/acp-usage-stats`: steps 1 to 12 done; step 13 (the Petri fork) not
+needed, see Deviations.
 
 ## Problem
 
@@ -459,3 +460,50 @@ API stages too, and is outside this request.
   nothing new to record; the docs table says which rows are unrecorded.
   Step 7 (the Petri fork) is therefore not triggered: nothing recorded shows
   overlapping counts or tokens in `_meta`.
+- **One builder for the ACP identity lives in `fabro-types`.** The plan put
+  the helper in `progress.rs`. `ModelRef::acp(name)`, `ModelRef::is_acp()` and
+  `ModelRef::ACP_PROVIDER` are in `fabro-types/src/usage.rs`, so the
+  projection, `usage_model()`, the rollup, the server and the aggregate all
+  build and test the same value. The projection's helper
+  (`set_acp_stage_model` in `fabro-petri/src/projection/model.rs`) calls it.
+- **`usage_model()` reads a blank or `default` name as none.** A projection
+  stored before this change can hold `provider_used.model == "default"` (a
+  selection of `default` with no later report); that goes under `acp:acp`,
+  not `acp:default`.
+- **`provider_used` is unchanged.** Only `stage.model` skips `default`;
+  `fold_acp_model` still writes the selection into `provider_used` as before.
+  `fold_prompt` fills `stage.model` with the program whenever it is still
+  empty, even when `provider_used` already names a selection of `default`.
+- **`apply_metrics` sets the fallback for every finished stage**, not only
+  when `acp.usage` arrives, through `usage_model()` (a no-op for a stage that
+  is not on ACP). In the end-to-end test the agent stage on ACP comes out as
+  `acp:python3`, its program, because its events name it; the unit test in
+  `engine.rs` covers `acp:acp`.
+- **The rollup's no-usage rule applies to every stage, as written.** A
+  finished API stage with no usage now reports its model on
+  `GET /runs/{id}/usage`; the Usage tab still hides it.
+- **The aggregate test is a unit test.** Requirement 10 is tested on
+  `accumulate_usage_rollup` in `fabro-server/src/server/tests.rs` (an API
+  rollup and an ACP rollup with tokens and no cost), not as a scenario in
+  `tests/it/scenario/usage.rs`: a scenario needs a whole ACP run through the
+  server, and the rollup and the accumulator are each tested on their own.
+- **The API spec's description was reworded; the TypeScript client did not
+  change.** The generator emits no description for that nullable reference.
+- **"Model" or "Agent" in the stage list's popover is decided from the
+  stream.** The web does not know the agent's program, so the popover labels
+  `provider_used.model` "Model" when it is a model the stage's stream
+  reports (`attractor.acp.model`, or a `usage_update`'s `_meta`), and "Agent"
+  otherwise (`acpModelNamesOf` in `app/lib/petri-stream.ts`).
+- **The live-row test is in `run-usage.test.tsx`,** not
+  `run-usage.live.test.tsx`, which tests the SSE refresh path.
+- **The totals note shows whenever ACP rows reported no cost,** also when
+  the server's total has a cost (requirement 5: "says so when some rows
+  reported nothing"). A summed cost keeps its source tag when every part has
+  the same source, else it is tagged "summed".
+- **Live cost (step 9) was kept** although no recorded agent sends `cost`:
+  three of the agents are unrecorded, and Petri already reads it.
+- **The CLI summary's usage lines were extracted into `usage_lines`** so they
+  can be tested. A cost of exactly zero with no tokens prints nothing, as a
+  zero cost with tokens did before.
+- **`VIEWS.md`** was updated in both the usage and the provider-and-model
+  rows.

@@ -88,6 +88,8 @@ What each agent has been seen to send:
 
 Whether an agent's `inputTokens` already includes its cached tokens has not been checked for any agent. Fabro counts the five fields as separate buckets, as ACP defines them.
 
+When an agent reports no tokens or no cost, the run's **Usage** tab says "not reported" in that cell rather than showing zero. The stage's row still names the model the agent ran on (as `acp:<model>`, with an "ACP" label), or the agent's command when it named no model. A cost an agent reports is labelled "reported", and shows while the stage runs as well as once it ends: an agent on a subscription may report a notional figure that nobody is billed. When some ACP stages reported no cost, the totals row sums the stages that did and says how many it leaves out. The server-wide usage endpoint (`GET /api/v1/usage`) counts API spend only and leaves ACP stages out.
+
 ## Manage agents in the web UI
 
 **Settings → ACP agents** keeps a catalog of agents on the server. Each agent has an ID, the command that starts it, environment variables for its process, and a default model, reasoning effort and read-only mode. Environment variable values are stored on the server and never shown again.
