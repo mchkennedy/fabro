@@ -1960,14 +1960,14 @@ impl AppState {
     }
 
     pub(crate) async fn ask_fabro_readiness(&self) -> AskFabroReadiness {
-        let provider_ids = self.ready_llm_provider_ids().await;
-        let default_model = if provider_ids.is_empty() {
-            None
-        } else {
-            self.catalog()
-                .default_offering_for(&provider_ids)
-                .map(|entry| entry.model.id().to_string())
-        };
+        // The default model for runs when it is ready, the automatic choice
+        // when it is not. Qualified, so a session created with it keeps the
+        // provider rather than routing the bare id by priority again.
+        let default_model = self
+            .default_model()
+            .await
+            .in_use
+            .map(|choice| choice.qualified());
         AskFabroReadiness { default_model }
     }
 

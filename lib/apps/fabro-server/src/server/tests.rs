@@ -11510,3 +11510,30 @@ async fn a_default_model_put_over_http_reaches_the_next_run() {
         (Some("claude-sonnet-5.5"), Some("anthropic"))
     );
 }
+
+/// Ask Fabro offers the saved default as a qualified selector, and falls
+/// back to the automatic choice when the default's provider has no key.
+#[tokio::test]
+async fn ask_fabro_readiness_follows_the_default_model_and_falls_back_when_it_is_not_ready() {
+    let state = two_provider_app_state();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    assert_eq!(
+        state.ask_fabro_readiness().await.default_model.as_deref(),
+        Some("anthropic/claude-sonnet-5.5")
+    );
+
+    // A default whose provider lost its key.
+    let state = TestAppStateBuilder::new()
+        .env_lookup(|_| None)
+        .vault_entries([(fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+        .build();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    let default = state.default_model().await;
+    assert!(!default.ready);
+    let in_use = default.in_use.expect("an automatic choice");
+    assert_eq!(in_use.provider.as_str(), "openai");
+    assert_eq!(
+        state.ask_fabro_readiness().await.default_model,
+        Some(in_use.qualified())
+    );
+}
