@@ -156,6 +156,7 @@ use crate::project_catalog::ProjectCatalogCache;
 use crate::project_setup::ProjectSetup;
 use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
+use crate::run_model_default::RunModelDefaultStore;
 use crate::sandbox_access::{
     self, DAYTONA_CREDENTIAL_PROBE_TIMEOUT, DaytonaCredentials, DaytonaKeyCheck, ProviderAccess,
     SandboxInventory, SandboxReadError,
@@ -173,7 +174,7 @@ use crate::worker_token::{
 };
 use crate::{
     canonical_host, demo, diagnostics, project_attention, run_agent_default, run_manifest,
-    security_headers, settings_reconcile, static_files, web_auth,
+    run_model_default, security_headers, settings_reconcile, static_files, web_auth,
 };
 
 mod automation_scheduler;
@@ -1420,6 +1421,8 @@ pub(crate) struct AppStores {
     pub(crate) environments:         Arc<EnvironmentStore>,
     pub(crate) mcp_servers:          Arc<McpServerStore>,
     pub(crate) acp_agents:           Arc<AcpAgentStore>,
+    /// The default model for runs the web UI stored.
+    pub(crate) run_model_default:    Arc<RunModelDefaultStore>,
     pub(crate) vault:                Arc<SecretStore>,
     pub(crate) variables:            Arc<VariableStore>,
 }
@@ -1539,6 +1542,10 @@ impl AppState {
 
     pub(crate) fn acp_agent_store(&self) -> &AcpAgentStore {
         &self.stores.acp_agents
+    }
+
+    pub(crate) fn run_model_default_store(&self) -> &RunModelDefaultStore {
+        &self.stores.run_model_default
     }
 
     pub(crate) async fn materialize_automation_run(
@@ -1740,6 +1747,7 @@ impl AppState {
             &reconciled,
             &self.stores.acp_agents,
             &self.stores.mcp_servers,
+            &self.stores.run_model_default,
         ))
     }
 
@@ -2978,6 +2986,7 @@ fn effective_manifest_run_defaults(
     reconciled: &settings_reconcile::ReconciledSettingsRefs,
     acp_agents: &AcpAgentStore,
     mcp_servers: &McpServerStore,
+    run_model_default: &RunModelDefaultStore,
 ) -> RunLayer {
     let mut effective = match acp_agents.default_run_agent() {
         Some(stored) => run_agent_default::overlay(file, &stored),
@@ -2991,6 +3000,9 @@ fn effective_manifest_run_defaults(
     run_agent_default::overlay_reconciled_mcps(&mut effective, &reconciled.mcp_server_ids, |id| {
         mcp_servers.get(id).is_some()
     });
+    if let Some(stored) = run_model_default.get() {
+        effective = run_model_default::overlay(&effective, &stored);
+    }
     effective
 }
 
@@ -3208,6 +3220,15 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         })
         .context("load acp agents")?,
     );
+    let run_model_default_pool = db_pool.clone();
+    let run_model_default_store = Arc::new(
+        load_store_blocking("default model store", move || async move {
+            RunModelDefaultStore::load(run_model_default_pool)
+                .await
+                .map_err(anyhow::Error::new)
+        })
+        .context("load the default model for runs")?,
+    );
     let variables = Arc::new(VariableStore::new(db_pool.clone()));
     let petri_runs = PetriRuns::new(db_pool.clone());
     // Petri's records live on the shared pool; the view tables live where the
@@ -3268,6 +3289,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             &startup_reconciliation.refs,
             &acp_agent_store,
             &mcp_server_store,
+            &run_model_default_store,
         );
         resolve_manifest_run_settings_with_catalog(
             &effective,
@@ -3390,6 +3412,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             environments: environment_store,
             mcp_servers: mcp_server_store,
             acp_agents: acp_agent_store,
+            run_model_default: run_model_default_store,
             vault: secret_store,
             variables,
         },
