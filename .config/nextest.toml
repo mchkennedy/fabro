@@ -12,6 +12,15 @@ leak-timeout = "500ms"
     filter = "package(fabro-cli)"
     slow-timeout = { period = "6s", terminate-after = 4 }
 
+    # The Boat driver's conformance battery runs every check against
+    # fake_boat, over a real SSH server on localhost, one sandbox per check.
+    # Driver tests against fake_boat start a local SSH server per sandbox and
+    # run real commands through it.
+    [[profile.default.overrides]]
+    filter = "package(sandbox-driver-boat) & binary(driver)"
+    slow-timeout = { period = "10s", terminate-after = 3 }
+    test-group = "boat-fake"
+
     # Docker scenarios allow 60s for a cold image pull; leave time for cleanup.
     # Keep this before the general server override because the first match wins.
     [[profile.default.overrides]]
@@ -86,3 +95,5 @@ leak-timeout = "2s"
     filter = "package(fabro-petri)"
     slow-timeout = { period = "30s", terminate-after = 4 }
 
+[test-groups]
+boat-fake = { max-threads = 1 }

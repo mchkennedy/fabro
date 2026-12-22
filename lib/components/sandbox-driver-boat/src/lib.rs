@@ -4,31 +4,27 @@
 //! over SSH and SFTP to the machine, with a key derived per sandbox from the
 //! API key and registered through `POST /sandboxes/{id}/sshkey`.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "the driver returns sandbox-driver's typed error, as every provider must"
+)]
+
 pub mod client;
-#[expect(
-    dead_code,
-    reason = "the provider that uses the transport lands with step 4"
-)]
 mod error;
-#[expect(
-    dead_code,
-    reason = "the provider that uses the transport lands with step 4"
-)]
 mod exec;
-#[expect(
-    dead_code,
-    reason = "the provider that uses the transport lands with step 4"
-)]
 mod fs;
-#[expect(
-    dead_code,
-    reason = "the provider that uses the transport lands with step 4"
-)]
+mod provider;
 mod pty;
-#[expect(
-    dead_code,
-    reason = "the provider that uses the transport lands with step 4"
-)]
+mod sandbox;
+pub mod sizes;
 mod ssh;
 
+#[cfg(feature = "test-support")]
+pub mod fake_boat;
+
 pub use client::{BoatClient, BoatConfig, BoatError, DEFAULT_API_URL};
+pub use provider::{
+    BASE_SNAPSHOT, BoatProvider, BoatProviderConfig, DEFAULT_WORKING_DIRECTORY,
+    WORKING_DIRECTORY_LABEL,
+};
+pub use sandbox::{BoatSandboxHandle, Timing};
