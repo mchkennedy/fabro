@@ -5,6 +5,7 @@
 
 mod agent_linear;
 mod artifacts;
+pub(super) mod boat;
 mod command_agent_mixed;
 mod command_pipeline;
 mod command_routing;
@@ -181,6 +182,9 @@ fn run_stream_items(run_dir: &Path) -> Vec<RunStreamItem> {
 /// - `daytona`: the Daytona provider, live credentials required.
 /// - `docker`: the Docker provider, an environment on `buildpack-deps:noble`
 ///   created on an isolated server.
+/// - `boat`: the Boat provider, a `small` machine on an isolated server, live
+///   credentials required; the scenario's runs are deleted afterwards and Boat
+///   is checked for leftover machines.
 ///
 /// The built-in providers run in process. The `docker` variant skips when
 /// no Docker daemon has the required image, unless CI requires the backend
@@ -201,6 +205,15 @@ macro_rules! sandbox_tests {
                 [<scenario_ $name>](&fabro_test::test_context!(), "daytona");
             }
 
+            #[fabro_macros::e2e_test(live("BOAT_API_KEY") $(, live($key))*)]
+            fn [<boat_ $name>]() {
+                let mut context = fabro_test::test_context!();
+                let environment = $crate::workflow::boat::configure(&mut context);
+                $crate::workflow::boat::run_and_delete(&context, || {
+                    [<scenario_ $name>](&context, environment);
+                });
+            }
+
             #[fabro_macros::e2e_test($(live($key)),*)]
             fn [<docker_ $name>]() {
                 let mut context = fabro_test::test_context!();
@@ -217,7 +230,7 @@ pub(super) use sandbox_tests;
 
 pub(super) fn timeout_for(sandbox: &str) -> Duration {
     match sandbox {
-        "daytona" => Duration::from_mins(10),
+        "daytona" | boat::ENVIRONMENT => Duration::from_mins(10),
         docker::ENVIRONMENT => Duration::from_mins(5),
         _ => Duration::from_mins(3),
     }

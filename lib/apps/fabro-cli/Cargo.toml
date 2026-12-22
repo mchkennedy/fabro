@@ -105,6 +105,7 @@ fabro-build-support = { path = "../../foundation/build-support" }
 chrono = { workspace = true }
 
 [dev-dependencies]
+sandbox-driver-boat = { path = "../../components/sandbox-driver-boat" }
 shlex = "1"
 ulid.workspace = true
 regex.workspace = true

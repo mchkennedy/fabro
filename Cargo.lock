@@ -2364,6 +2364,7 @@ dependencies = [
  "rmcp",
  "rustls",
  "sandbox-driver",
+ "sandbox-driver-boat",
  "sandbox-driver-host",
  "scopeguard",
  "semver",
