@@ -201,3 +201,16 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.regex-syntax]
 opt-level = 2
+
+# TEMPORARY: Petri's linked sandbox backend (Boat) from a local Petri
+# worktree, branch `fabro/boat-sandbox-provider`. Before merging, the owner
+# pushes that branch to mchkennedy/petri, merges it to `main`, removes this
+# section and updates `Cargo.lock` to the pushed revision.
+[patch."https://github.com/mchkennedy/petri.git"]
+petri-runtime = { path = "/Users/matt/Projects/DC/petri-boat-sandbox-provider/crates/core/runtime" }
+petri-execution = { path = "/Users/matt/Projects/DC/petri-boat-sandbox-provider/crates/core/execution" }
+petri-store = { path = "/Users/matt/Projects/DC/petri-boat-sandbox-provider/crates/core/store" }
+petri-attractor-steps = { path = "/Users/matt/Projects/DC/petri-boat-sandbox-provider/crates/attractor/steps" }
+petri-frontend-attractor = { path = "/Users/matt/Projects/DC/petri-boat-sandbox-provider/crates/attractor/frontend" }
+petri-frontend-fabro = { path = "/Users/matt/Projects/DC/petri-boat-sandbox-provider/crates/fabro/frontend" }
+petri-testkit = { path = "/Users/matt/Projects/DC/petri-boat-sandbox-provider/crates/core/testkit" }
