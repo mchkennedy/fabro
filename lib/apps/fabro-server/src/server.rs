@@ -2278,6 +2278,7 @@ impl AppState {
         let reconcile_mcp_servers = Arc::clone(&self.stores.mcp_servers);
         let reconcile_environments = Arc::clone(&self.stores.environments);
         let reconcile_integrations = Arc::clone(&self.stores.integration_settings);
+        let reconcile_run_model_default = Arc::clone(&self.stores.run_model_default);
         let reconcile_server = Arc::clone(&server_settings);
         let reconcile_run = Arc::clone(&manifest_run_defaults);
         let outcome = load_store_blocking("settings.toml reconciliation", move || async move {
@@ -2287,6 +2288,7 @@ impl AppState {
                 mcp_servers:          &reconcile_mcp_servers,
                 environments:         &reconcile_environments,
                 integration_settings: &reconcile_integrations,
+                run_model_default:    &reconcile_run_model_default,
             };
             settings_reconcile::reconcile_settings_file(
                 &stores,
@@ -2350,6 +2352,7 @@ impl AppState {
             mcp_servers:          &self.stores.mcp_servers,
             environments:         &self.stores.environments,
             integration_settings: &self.stores.integration_settings,
+            run_model_default:    &self.stores.run_model_default,
         };
         let outcome = settings_reconcile::reconcile_settings_file(
             &stores,
@@ -3260,6 +3263,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         let reconcile_mcp_servers = Arc::clone(&mcp_server_store);
         let reconcile_environments = Arc::clone(&environment_store);
         let reconcile_integrations = Arc::clone(&integration_settings_store);
+        let reconcile_run_model_default = Arc::clone(&run_model_default_store);
         let reconcile_server = Arc::clone(&current_server_settings);
         let reconcile_run = Arc::clone(&current_manifest_run_defaults);
         let reconcile_envs = resolved_settings.manifest_environment_defaults;
@@ -3271,6 +3275,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
                 mcp_servers:          &reconcile_mcp_servers,
                 environments:         &reconcile_environments,
                 integration_settings: &reconcile_integrations,
+                run_model_default:    &reconcile_run_model_default,
             };
             settings_reconcile::reconcile_settings_file(
                 &stores,
