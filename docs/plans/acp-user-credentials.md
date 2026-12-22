@@ -1288,3 +1288,25 @@ owner must push that branch and pin it before merging.
   providers and can be slow). It is under `/settings`, not `/acp-agents`, so
   it cannot shadow an agent's id.
 
+### Phase 6: the fallback scenario test
+
+- Written: `fabro-server` `tests/it/scenario/acp_fallback.rs`, in process
+  against the OpenAI twin, no Docker. A run whose default agent is the
+  catalog agent `claude` (one slot), started by `alice` with no
+  credentials, succeeds; its `work` stage reached the twin on the run's
+  `[run.model]` and its projection carries `backend_fallback` with
+  `no_credentials` and agent `claude`. A second test does the same for a
+  node that names its agent inline (`backend="acp"`, `acp.command=…`):
+  `inline_agent`.
+- An agent written as a command in the server's `[run.agent.acp]` is not
+  inline at run time: reconciliation turns it into a catalog agent
+  (`per_user`, no slots), so on a server with GitHub sign-in its stages fall
+  back with `agent_has_no_slots` until an admin gives it a slot or marks it
+  `credentials = "none"`. The test file says so; the owner may want the
+  docs to say it too (step 18 does).
+- The `no_acting_user` case (an automation with no owner) is not repeated
+  here: the scheduler test of step 11 proves such a run acts for nobody,
+  and `fabro-petri`'s check tests prove nobody falls back with that reason.
+- `tests/it/api/users.rs` became `pub(crate)` so the scenario reuses its
+  sign-in helpers.
+
