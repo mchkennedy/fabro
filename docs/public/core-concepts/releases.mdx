@@ -344,8 +344,10 @@ Choose **Cut again** on the release's page. It starts a new run on the newest
 commit, with the same version. Holding a release ends its run as well, and it is
 cut again the same way.
 
-Stopping or upgrading the Fabro server ends a run that is waiting for approval,
-so its release shows as failed. Cut it again.
+A release that is waiting for approval keeps waiting when the Fabro server is
+stopped or upgraded: the question is asked again once the server is back. A
+release whose run was in the middle of a stage when the server stopped shows as
+failed. Cut it again.
 
 When a cut is refused, the message says what to do:
 

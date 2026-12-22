@@ -476,8 +476,7 @@ function StatusNotice({
               : release.candidate
                 ? `the commit of ${release.candidate.tag}`
                 : "the newest commit"}
-            , with this version. A run that was waiting for approval also ends here when the Fabro server
-            is stopped or upgraded; cutting again is all it needs.
+            , with this version.
             {release.pull_request ? (
               <>
                 {" "}

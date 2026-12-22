@@ -731,10 +731,11 @@ cannot tell what shipped is a to-do list.
   survives its sandbox stopping (`auto_stop`) and resumes to run the publish
   stage was not verified by either assessment. `deliver` has the same
   exposure at its spec gate, so this must work regardless. Phase 0 looked into
-  it (see Progress): a crash is survived, a graceful server stop is not. If
-  it cannot be made reliable, the fallback is two short runs (prepare, then
-  publish on approval) with the approval held on the release record, at the
-  cost of a server-side step that is no longer in the workflow graph.
+  it (see Progress): a crash is survived, and since the fix recorded there a
+  graceful server stop is too. The fallback, had it not been reliable, was two
+  short runs (prepare, then publish on approval) with the approval held on the
+  release record, at the cost of a server-side step that is no longer in the
+  workflow graph.
 - **Fabro's record and GitHub disagree.** People will push tags and delete
   releases by hand. D2 and D3 are the mitigation: GitHub is the fact, the
   record is the intent.
@@ -920,6 +921,13 @@ published to the real GitHub yet; phase 2 is the first time.
   every run that waits at a gate, `deliver` included. A release loses only the
   drafted entry, because running it again publishes what is missing, but this
   should be fixed before phase 1 docks the gate on the release page.
+  **Fixed after phase 5** ("Keep a run that waits for a person across a
+  server stop", the commit this branch is based on): a stopping server leaves
+  a run that waits for a person in flight, kills its worker as a crash would,
+  and the next server resumes it and asks again
+  (`scenario::petri::a_run_waiting_at_a_gate_outlives_a_server_stop`). A run
+  in the middle of a stage still ends with the server, because its worker has
+  to end the stage's own processes.
 - Not tried: a Daytona or Docker sandbox stopped from outside while the gate
   waits. From the code, the next stage fails, and a deleted sandbox cannot be
   resumed.
@@ -993,8 +1001,8 @@ Known limits:
 - **Finding the pull request of an unnamed commit needs `pull_requests: read`**,
   which the App already has. A token without it still lists the changes, without
   those pull requests, and such a list is not stored.
-- Stopping the server still ends a release run that waits at its gate, as phase
-  0 found.
+- Stopping the server ended a release run that waited at its gate, as phase 0
+  found. It no longer does; see the note there.
 
 ### Phase 1 (web)
 

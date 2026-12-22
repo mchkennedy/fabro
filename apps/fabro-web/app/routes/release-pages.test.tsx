@@ -1047,7 +1047,7 @@ describe("A release", () => {
       }),
     );
     expect(text).toContain("The checks failed on main");
-    expect(text).toContain("cutting again is all it needs");
+    expect(text).toContain("“Cut again” starts a new run on the newest commit, with this version.");
     await click("Cut again");
     await submitForm();
     expect(writes().map(({ path }) => path)).toEqual(["/projects/web-app/releases/rel-1.5.0/cut"]);
