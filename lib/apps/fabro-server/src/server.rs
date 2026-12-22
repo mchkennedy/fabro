@@ -187,6 +187,7 @@ mod releases;
 pub(crate) mod resource_sampler;
 pub(crate) mod run_records;
 pub(crate) mod sandbox_idle;
+pub(crate) mod sandbox_usage;
 mod session_runtime;
 pub(crate) mod slack_commands;
 pub(crate) mod slack_supervisor;
@@ -202,6 +203,7 @@ pub(in crate::server) use handler::graph::{
 #[cfg(test)]
 pub(in crate::server) use handler::system::validate_github_slug;
 pub(crate) use pull_request_supervisor::spawn_pull_request_creation_supervisor;
+pub(crate) use sandbox_usage::spawn_sandbox_usage_supervisor;
 use session_runtime::SessionRuntimeManager;
 
 pub(crate) type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -2090,6 +2092,13 @@ impl AppState {
             })?;
         if started {
             tracing::info!(run_id = %run_id, provider = %record.provider, "Started a run sandbox");
+            // The woken sandbox bills again: its run's usage is read anew.
+            if let Err(err) = sandbox_usage::SandboxUsageStore::new(self.db_pool.clone())
+                .unsettle_run(run_id)
+                .await
+            {
+                tracing::warn!(run_id = %run_id, error = %format!("{err:#}"), "Could not mark a run's sandbox usage to be read again");
+            }
             sandbox_idle::arm(self, run_id, keep);
         } else {
             sandbox_idle::note_use(self, projection, keep);
@@ -3650,6 +3659,10 @@ async fn delete_run_internal(
         .delete_for_run(id)
         .await
         .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    sandbox_usage::SandboxUsageStore::new(state.db_pool.clone())
+        .delete_for_run(id)
+        .await
+        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")))?;
     state.sandbox_idle.cancel(id);
     match delete_outcome {
         SandboxDeleteOutcome::Preserved(response) => Ok(DeleteRunOutcome::Preserved(response)),

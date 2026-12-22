@@ -221,9 +221,42 @@ struct FakeSandbox {
     machine:      Option<Machine>,
     connections:  Arc<AtomicUsize>,
     deleted:      bool,
+    /// Billable machine-seconds, multiplier applied, as a test sets them.
+    billed:       u64,
 }
 
 impl FakeSandbox {
+    fn multiplier(&self) -> f64 {
+        match self.machine_type.as_str() {
+            "small" => 0.5,
+            "large" => 2.0,
+            "xlarge" => 50.0 / 9.0,
+            _ => 1.0,
+        }
+    }
+
+    fn running(&self) -> bool {
+        matches!(self.state.as_str(), "ready" | "idle" | "running")
+    }
+
+    fn usage_json(&self) -> Value {
+        json!({
+            "ok": true,
+            "type": "sandbox.usage",
+            "sandboxId": self.id,
+            "sandboxType": self.machine_type,
+            "billingMultiplier": self.multiplier(),
+            "seconds": self.billed,
+            "dollars": dollars(self.billed),
+            "secondsPerDollar": SECONDS_PER_DOLLAR,
+            "running": self.running() && !self.deleted,
+            "deletedAt": self.deleted.then_some("2026-12-22T00:00:00.000Z"),
+            "peakMemoryBytes": 1_073_741_824_u64,
+            "peakCpu": 42.5,
+            "oomKills": 0,
+        })
+    }
+
     fn json(&self) -> Value {
         let (vcpu, memory) = match self.machine_type.as_str() {
             "small" => (2, 4),
@@ -431,6 +464,14 @@ impl FakeBoat {
 
     /// Stops the machine and marks the sandbox archived, as Boat's own TTL
     /// does.
+    /// Set the billable machine-seconds a sandbox has used, as Boat's
+    /// meter would report them.
+    pub fn set_billed_seconds(&self, id: &str, seconds: u64) {
+        if let Some(sandbox) = self.inner.lock().sandboxes.get_mut(id) {
+            sandbox.billed = seconds;
+        }
+    }
+
     pub fn expire(&self, id: &str) {
         if let Some(sandbox) = self.inner.lock().sandboxes.get_mut(id) {
             sandbox.stop_machine();
@@ -773,10 +814,92 @@ async fn handle(
                 )
             })
         }
+        // Boat answers for a deleted sandbox's usage and metrics too.
+        ("GET", ["sandboxes", id, "usage"]) => match state.sandboxes.get(*id) {
+            Some(sandbox) => ok(StatusCode::OK, sandbox.usage_json()),
+            None => not_found(),
+        },
+        ("GET", ["sandboxes", id, "metrics"]) => match state.sandboxes.get(*id) {
+            Some(sandbox) => {
+                let point = |ts: i64, cpu: f64| {
+                    json!({"ts": ts, "cpuPct": cpu, "memPct": 31.2, "diskPct": 18.4,
+                           "memUsedMB": 2496, "memTotalMB": 7940,
+                           "diskUsedGB": 9.2, "diskTotalGB": 50})
+                };
+                let series = if sandbox.deleted {
+                    Vec::new()
+                } else {
+                    vec![
+                        point(1_796_558_370_000, 10.0),
+                        point(1_796_558_400_000, 12.5),
+                    ]
+                };
+                ok(
+                    StatusCode::OK,
+                    json!({"ok": true, "type": "sandbox.metrics", "series": series,
+                           "current": series.last().cloned()}),
+                )
+            }
+            None => not_found(),
+        },
+        ("GET", ["usage"]) => usage_by_label(&state, &query),
         ("GET", ["limits"]) => ok(StatusCode::OK, inner.options.limits.clone()),
         ("GET", ["me"]) => ok(StatusCode::OK, inner.options.me.clone()),
         _ => error(404, "not_found", "no such route", None, Value::Null),
     }
+}
+
+const SECONDS_PER_DOLLAR: u64 = 100_000;
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a fake's seconds are far below f64's exact range"
+)]
+fn dollars(seconds: u64) -> f64 {
+    seconds as f64 / SECONDS_PER_DOLLAR as f64
+}
+
+/// `GET /usage?groupBy=label:<key>` over every sandbox the fake made,
+/// deleted ones included, highest cost first.
+fn usage_by_label(state: &FakeState, query: &str) -> Response {
+    let key = query.split('&').find_map(|pair| {
+        pair.strip_prefix("groupBy=label%3A")
+            .or_else(|| pair.strip_prefix("groupBy=label:"))
+    });
+    let Some(key) = key else {
+        return error(
+            400,
+            "invalid_group_by",
+            "groupBy must be label:<key>",
+            None,
+            Value::Null,
+        );
+    };
+    let mut groups: BTreeMap<Option<String>, (u64, u64)> = BTreeMap::new();
+    for sandbox in state.sandboxes.values() {
+        let group = groups.entry(sandbox.labels.get(key).cloned()).or_default();
+        group.0 += 1;
+        group.1 += sandbox.billed;
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+    let total = groups
+        .iter()
+        .fold((0, 0), |acc, (_, (n, s))| (acc.0 + n, acc.1 + s));
+    let groups: Vec<Value> = groups
+        .into_iter()
+        .map(|(value, (sandboxes, seconds))| {
+            json!({"value": value, "sandboxes": sandboxes, "seconds": seconds,
+                   "dollars": dollars(seconds)})
+        })
+        .collect();
+    ok(
+        StatusCode::OK,
+        json!({"ok": true, "type": "usage.by_label", "groupBy": format!("label:{key}"),
+               "secondsPerDollar": SECONDS_PER_DOLLAR, "groups": groups,
+               "total": {"sandboxes": total.0, "seconds": total.1, "dollars": dollars(total.1)},
+               "hasMore": false}),
+    )
 }
 
 fn plan_required() -> Response {
@@ -903,6 +1026,7 @@ fn create(
         machine: None,
         connections: Arc::new(AtomicUsize::new(0)),
         deleted: false,
+        billed: 0,
     };
     let json = sandbox.json();
     state.sandboxes.insert(id.clone(), sandbox);

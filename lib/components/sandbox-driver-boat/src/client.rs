@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::{Method, RequestBuilder, StatusCode};
@@ -549,6 +549,128 @@ pub struct MeUser {
     pub email: Option<String>,
 }
 
+// --- Usage --------------------------------------------------------------
+
+/// `GET /sandboxes/{id}/usage`: the billable machine time of one sandbox in
+/// a window, with the peaks Fabro asks for. Boat answers for a deleted
+/// sandbox for 30 days, with `deletedAt` set.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxUsageReport {
+    pub sandbox_id:         String,
+    #[serde(default)]
+    pub sandbox_type:       Option<String>,
+    #[serde(default)]
+    pub billing_multiplier: Option<f64>,
+    /// Billable machine-seconds, the size multiplier applied.
+    #[serde(default)]
+    pub seconds:            u64,
+    /// `seconds` at list price.
+    #[serde(default)]
+    pub dollars:            f64,
+    #[serde(default)]
+    pub running:            bool,
+    #[serde(default)]
+    pub deleted_at:         Option<String>,
+    #[serde(default)]
+    pub peak_memory_bytes:  Option<u64>,
+    #[serde(default)]
+    pub peak_cpu:           Option<f32>,
+    #[serde(default)]
+    pub oom_kills:          Option<u32>,
+}
+
+/// How far back `GET /sandboxes/{id}/metrics` reaches.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+pub enum MetricsRange {
+    #[serde(rename = "1h")]
+    #[strum(serialize = "1h")]
+    Hour,
+    #[serde(rename = "24h")]
+    #[strum(serialize = "24h")]
+    Day,
+    #[serde(rename = "1w")]
+    #[strum(serialize = "1w")]
+    Week,
+}
+
+/// `GET /sandboxes/{id}/metrics`: a sandbox's load over time, oldest point
+/// first, at most 180 points.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxMetrics {
+    #[serde(default)]
+    pub series:  Vec<MetricPoint>,
+    #[serde(default)]
+    pub current: Option<MetricPoint>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricPoint {
+    /// Milliseconds since the Unix epoch.
+    pub ts:            i64,
+    #[serde(default)]
+    pub cpu_pct:       Option<f64>,
+    #[serde(default)]
+    pub mem_pct:       Option<f64>,
+    #[serde(default)]
+    pub disk_pct:      Option<f64>,
+    #[serde(default)]
+    pub mem_used_mb:   Option<f64>,
+    #[serde(default)]
+    pub mem_total_mb:  Option<f64>,
+    #[serde(default)]
+    pub disk_used_gb:  Option<f64>,
+    #[serde(default)]
+    pub disk_total_gb: Option<f64>,
+}
+
+/// `GET /usage?groupBy=label:<key>`: one wallet's machine time summed for
+/// each value of one label, deleted sandboxes included.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageByLabel {
+    #[serde(default)]
+    pub groups:   Vec<UsageGroup>,
+    #[serde(default)]
+    pub total:    Option<UsageGroup>,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageGroup {
+    /// The label's value; `None` for sandboxes without it.
+    #[serde(default)]
+    pub value:     Option<String>,
+    #[serde(default)]
+    pub sandboxes: u64,
+    #[serde(default)]
+    pub seconds:   u64,
+    #[serde(default)]
+    pub dollars:   f64,
+}
+
+/// A time as the usage endpoints take it: Unix epoch seconds.
+fn epoch_seconds(time: SystemTime) -> String {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+        .to_string()
+}
+
 // --- The client ---------------------------------------------------------
 
 /// The Boat HTTP client. Cheap to clone.
@@ -875,6 +997,68 @@ impl BoatClient {
     pub async fn me(&self) -> Result<Me, BoatError> {
         self.send("reading the Boat account", self.request(Method::GET, "/me"))
             .await
+    }
+
+    /// `GET /sandboxes/{id}/usage` with the peaks and the delete time, from
+    /// `since` (the sandbox's creation when `None`) to now.
+    pub async fn usage(
+        &self,
+        id: &str,
+        since: Option<SystemTime>,
+    ) -> Result<SandboxUsageReport, BoatError> {
+        let mut query = vec![(
+            "include",
+            "peakMemoryBytes,peakCpu,oomKills,deletedAt".to_owned(),
+        )];
+        if let Some(since) = since {
+            query.push(("since", epoch_seconds(since)));
+        }
+        self.send(
+            "reading a Boat sandbox's usage",
+            self.request(
+                Method::GET,
+                &format!("/sandboxes/{}/usage", path_segment(id)),
+            )
+            .query(&query),
+        )
+        .await
+    }
+
+    /// `GET /sandboxes/{id}/metrics`. A sandbox with monitoring off answers
+    /// `409 monitoring_off`.
+    pub async fn metrics(
+        &self,
+        id: &str,
+        range: MetricsRange,
+    ) -> Result<SandboxMetrics, BoatError> {
+        let range: &'static str = range.into();
+        self.send(
+            "reading a Boat sandbox's metrics",
+            self.request(
+                Method::GET,
+                &format!("/sandboxes/{}/metrics", path_segment(id)),
+            )
+            .query(&[("range", range)]),
+        )
+        .await
+    }
+
+    /// `GET /usage?groupBy=label:<key>` from `since` (the start of the month
+    /// when `None`) to now. Boat's window is 31 days at most.
+    pub async fn usage_by_label(
+        &self,
+        key: &str,
+        since: Option<SystemTime>,
+    ) -> Result<UsageByLabel, BoatError> {
+        let mut query = vec![("groupBy", format!("label:{key}"))];
+        if let Some(since) = since {
+            query.push(("since", epoch_seconds(since)));
+        }
+        self.send(
+            "reading the Boat account's usage",
+            self.request(Method::GET, "/usage").query(&query),
+        )
+        .await
     }
 }
 

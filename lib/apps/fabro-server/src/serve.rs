@@ -37,7 +37,7 @@ use crate::server::{
     self, AppState, AppStateConfig, ResolvedAppStateSettings, RouterOptions, build_app_state,
     build_router_with_options, reconcile_incomplete_runs_on_startup, shutdown_active_workers,
     spawn_automation_scheduler, spawn_github_poller, spawn_pull_request_creation_supervisor,
-    spawn_scheduler,
+    spawn_sandbox_usage_supervisor, spawn_scheduler,
 };
 use crate::server_secrets::{ServerSecrets, process_env_snapshot};
 use crate::startup::{resolve_startup, validate_startup_configuration};
@@ -774,6 +774,8 @@ where
     spawn_github_poller(Arc::clone(&state));
     let pull_request_creation_supervisor =
         spawn_pull_request_creation_supervisor(Arc::clone(&state));
+    // Detached like the scheduler: it ends with the process.
+    drop(spawn_sandbox_usage_supervisor(Arc::clone(&state)));
     let router = build_router_with_options(Arc::clone(&state), &auth_mode, RouterOptions {
         web_enabled,
         #[cfg(debug_assertions)]

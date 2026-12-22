@@ -1256,3 +1256,36 @@ live):
   for snapshots, so the preflight does not check one. Needs a live account
   to learn whether snapshots are gated.
 
+
+### Phase 5
+
+- **Step 14, the driver's usage calls** are `BoatClient::usage(id, since)`,
+  `metrics(id, range)` and `usage_by_label(key, since)`, taking times as
+  `SystemTime` and sending them as Unix epoch seconds (both forms are in
+  the docs). `usage` always asks for
+  `peakMemoryBytes,peakCpu,oomKills,deletedAt`. `/usage` documents
+  `hasMore` but no cursor parameter, so a second page is not read; the
+  field is kept. Tested in `sandbox-driver-boat/tests/usage.rs` against
+  `fake_boat`, which now meters each sandbox (`set_billed_seconds`) and
+  answers usage and metrics for a deleted sandbox.
+- **Step 14, finding a run's sandboxes.** The plan read Petri's lease
+  ledger. The ledger lives in Petri's run store behind
+  `petri_execution::prune`, which exposes no read of it, and that crate
+  is not to be patched for this. The supervisor reads the run's
+  `scope.acquired` records instead (the same records
+  `handler/sandbox.rs` already reads, which name the provider and the
+  instance and outlive the sandbox), together with
+  `list(petri.run=<id>)` and the rows already stored. Like the ledger,
+  the records name a sandbox deleted between ticks.
+- **Step 14, which runs are read.** Live runs on Boat (by the run
+  summary's sandbox plan), runs with unsettled rows, and runs that were
+  live on the last tick and are not now; the last get one full pass as
+  finished. A row is settled when Boat reports the sandbox not running,
+  and also when Boat no longer knows a sandbox that has a row (the stored
+  copy is final). The provider-total comparison runs when a finished run
+  settles after a pass that read something. The supervisor's memory of
+  each run's acquired ids and stream position is in-process; a restart
+  scans the stream again.
+- **Step 14, cost.** A row's cost is Boat's own `dollars` (list price) in
+  micro-dollars, with source `provider`; `machine_seconds` is
+  `seconds / billingMultiplier`.
