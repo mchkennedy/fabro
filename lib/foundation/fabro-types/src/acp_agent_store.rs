@@ -55,6 +55,7 @@ impl AcpAgentDefinition {
             model:            self.fields.model.clone(),
             reasoning_effort: self.fields.reasoning_effort.clone(),
             read_only_mode:   self.fields.read_only_mode.clone(),
+            credential_env:   self.fields.credential_env.clone(),
         }
     }
 }

@@ -14,6 +14,26 @@ use strum::{Display, EnumString, IntoStaticStr};
 use crate::acp_agent_store::{AcpAgentFields, AcpCredentialMode};
 use crate::auth::IdpIdentity;
 
+/// The prefix of the secret names a run's catalog gives an agent's credential
+/// slots: `acp-user:<agent>:<ENV>`. Vault names are environment-style, so a
+/// name with colons cannot collide with one.
+pub const USER_CREDENTIAL_SECRET_PREFIX: &str = "acp-user:";
+
+/// The secret name that resolves to the acting user's value for `agent`'s
+/// slot `env`.
+#[must_use]
+pub fn user_credential_secret_name(agent: &str, env: &str) -> String {
+    format!("{USER_CREDENTIAL_SECRET_PREFIX}{agent}:{env}")
+}
+
+/// The agent and slot a [`user_credential_secret_name`] names.
+#[must_use]
+pub fn parse_user_credential_secret_name(name: &str) -> Option<(&str, &str)> {
+    let rest = name.strip_prefix(USER_CREDENTIAL_SECRET_PREFIX)?;
+    let (agent, env) = rest.split_once(':')?;
+    (!agent.is_empty() && !env.is_empty()).then_some((agent, env))
+}
+
 /// Why an ACP agent cannot start for a user, so the stage runs on the API
 /// agent instead.
 #[derive(

@@ -65,6 +65,7 @@ pub(crate) async fn execute(
     run_dir: PathBuf,
     mode: RunWorkerMode,
     fabro_home: Option<PathBuf>,
+    dev_token_only: bool,
     worker_token: &str,
     mcp_token: Option<&str>,
 ) -> Result<()> {
@@ -97,6 +98,7 @@ pub(crate) async fn execute(
         run_dir,
         mode,
         fabro_home,
+        dev_token_only,
         worker_token,
         mcp_token,
     }))

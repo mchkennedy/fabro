@@ -60,6 +60,10 @@ pub(crate) struct WorkerLaunchSpec {
     /// The Fabro home the server resolved, so a Petri run's skills step
     /// reads the same home whatever the worker's environment says.
     pub(crate) fabro_home:             PathBuf,
+    /// Whether the dev token is the server's only sign-in method, which the
+    /// worker's check at each ACP start reads (an agent with no slots runs
+    /// on the host's own sign-in only then).
+    pub(crate) dev_token_only:         bool,
 }
 
 pub(crate) struct StartedWorker {
@@ -121,6 +125,9 @@ impl LocalWorkerRuntime {
             .stdout(worker_stdout)
             .stderr(Stdio::piped());
 
+        if spec.dev_token_only {
+            cmd.arg("--dev-token-only");
+        }
         apply_worker_env(&mut cmd);
         if let Some(level) = spec.fabro_log.as_deref() {
             cmd.env(EnvVars::FABRO_LOG, level);

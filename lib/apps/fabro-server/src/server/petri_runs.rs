@@ -36,7 +36,7 @@
 //! run's lifetime and not the run, and the server resumes it, at most
 //! [`MAX_STORE_INTERRUPTIONS`] times.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,7 @@ use fabro_types::settings::McpTransport;
 use fabro_types::settings::run::{AcpAgentCatalogEntry, ApprovalMode, McpServerSettings, RunMode};
 use fabro_types::{
     FailureReason, RunControlAction, RunId, RunRunnableSource, RunStatus, RunTarget, SuccessReason,
+    acp_availability,
 };
 use fabro_util::error as error_util;
 use fabro_workflow::Error as WorkflowError;
@@ -286,17 +287,25 @@ fn acp_agent_catalog_toml(catalog: &HashMap<String, AcpAgentCatalogEntry>) -> Op
                 "args".to_string(),
                 toml::Value::Array(agent.config.args.iter().map(|arg| text(arg)).collect()),
             );
-            config.insert(
-                "env".to_string(),
-                toml::Value::Table(
-                    agent
-                        .config
-                        .env
-                        .iter()
-                        .map(|(key, value)| (key.clone(), text(value)))
-                        .collect(),
-                ),
-            );
+            // Each credential slot is a reference to the acting user's value,
+            // resolved only when the agent starts: the catalog, and so the
+            // admitted graph, is the same for every user and holds no value.
+            let mut env: toml::Table = agent
+                .config
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), text(value)))
+                .collect();
+            for slot in &agent.credential_env {
+                env.insert(
+                    slot.clone(),
+                    toml::Value::Table(toml::Table::from_iter([(
+                        "$secret".to_string(),
+                        text(&acp_availability::user_credential_secret_name(id, slot)),
+                    )])),
+                );
+            }
+            config.insert("env".to_string(), toml::Value::Table(env));
             let mut entry = toml::Table::new();
             entry.insert("config".to_string(), toml::Value::Table(config));
             if let Some(model) = &agent.model {
@@ -483,6 +492,30 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
             return;
         }
     };
+    // The acting user's ACP credentials, read once beside the vault: the
+    // run's slot references resolve from them, and its check at each ACP
+    // start reads the same snapshot.
+    let acting_user_credentials = match &run_state.acting_user {
+        Some(user) => match state
+            .stores
+            .user_acp_credentials
+            .values(&user.identity)
+            .await
+        {
+            Ok(values) => values,
+            Err(err) => {
+                let message = error_util::collect_chain(&err).join(": ");
+                fail_before_execution(
+                    &state,
+                    run_id,
+                    &format!("the acting user's ACP credentials could not be read: {message}"),
+                )
+                .await;
+                return;
+            }
+        },
+        None => BTreeMap::new(),
+    };
     let started = Instant::now();
     for record in [
         run_records::transition(RunLifecycleKind::Starting, RunStatus::Starting),
@@ -572,7 +605,10 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
         controls,
         interviewer: Arc::new(petri_interviewer),
         observers,
-        secrets: Some(Arc::new(VaultSecrets::from_vault(&vault))),
+        secrets: Some(Arc::new(VaultSecrets::for_run(
+            &vault,
+            &acting_user_credentials,
+        ))),
         blobs: Some(state.store_ref().blobs()),
         hooks: Some(hooks),
     };
@@ -1005,6 +1041,11 @@ mod tests {
         assert_eq!(acp_agent_catalog_toml(&HashMap::new()), None);
 
         let entry = |model: Option<&str>, effort: Option<&str>| AcpAgentCatalogEntry {
+            credential_env:   if model.is_some() {
+                vec!["CLAUDE_CODE_OAUTH_TOKEN".into()]
+            } else {
+                Vec::new()
+            },
             config:           fabro_types::settings::run::AcpStdioConfig {
                 command: "claude-code-acp".into(),
                 args:    vec!["--flag".into(), "two words".into()],
@@ -1024,14 +1065,15 @@ mod tests {
 [agents.claude]
 model = "opus"
 reasoning_effort = "high"
-config = { command = "claude-code-acp", args = ["--flag", "two words"], env = { HOME = "/root" } }
+config = { command = "claude-code-acp", args = ["--flag", "two words"], env = { HOME = "/root", CLAUDE_CODE_OAUTH_TOKEN = { "$secret" = "acp-user:claude:CLAUDE_CODE_OAUTH_TOKEN" } } }
 
 [agents.plain]
 config = { command = "claude-code-acp", args = ["--flag", "two words"], env = { HOME = "/root" } }
 "#
         .parse()
         .unwrap();
-        // `read_only_mode` is Fabro's alone: it is not handed over.
+        // `read_only_mode` is Fabro's alone: it is not handed over. A slot is
+        // a reference to the acting user's value, never a value.
         assert_eq!(parsed, expected, "{text}");
     }
 

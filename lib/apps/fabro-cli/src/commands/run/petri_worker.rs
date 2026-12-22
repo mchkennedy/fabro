@@ -113,27 +113,30 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::publish;
 use super::runner::{self, WorkerTitlePhase};
+use super::{acp_snapshot, publish};
 use crate::args::RunWorkerMode;
 use crate::command_context;
 
 /// What the worker holds when it hands a run to Petri.
 pub(super) struct PetriWorker<'a> {
-    pub(super) run_id:       RunId,
-    pub(super) target:       ServerTarget,
-    pub(super) client:       Client,
-    pub(super) run_state:    RunProjection,
-    pub(super) storage_dir:  &'a Path,
-    pub(super) run_dir:      PathBuf,
-    pub(super) mode:         RunWorkerMode,
+    pub(super) run_id:         RunId,
+    pub(super) target:         ServerTarget,
+    pub(super) client:         Client,
+    pub(super) run_state:      RunProjection,
+    pub(super) storage_dir:    &'a Path,
+    pub(super) run_dir:        PathBuf,
+    pub(super) mode:           RunWorkerMode,
     /// The Fabro home the server named; `None` falls back to Petri's own
     /// lookup of the worker's environment.
-    pub(super) fabro_home:   Option<PathBuf>,
-    pub(super) worker_token: &'a str,
+    pub(super) fabro_home:     Option<PathBuf>,
+    /// Whether the dev token is the server's only sign-in method, as the
+    /// server said at launch.
+    pub(super) dev_token_only: bool,
+    pub(super) worker_token:   &'a str,
     /// The run's MCP token, handed to its ACP agents with the run's MCP
     /// endpoint when the run has Fabro's run tools.
-    pub(super) mcp_token:    Option<&'a str>,
+    pub(super) mcp_token:      Option<&'a str>,
 }
 
 /// Execute the run to its end. `Ok` when the record says it succeeded;
@@ -185,7 +188,8 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
     let observers = vec![petri_interviewer.observer()];
 
     let vault = runner::load_worker_vault(worker.storage_dir).await?;
-    let secrets = VaultSecrets::from_vault(&*vault.read().await);
+    let acp = acp_snapshot::load(worker.storage_dir, worker.run_state.acting_user.as_ref()).await?;
+    let secrets = VaultSecrets::for_run(&*vault.read().await, &acp.credentials);
     let run_tools = run_tool_services(&worker);
     let run_mcp = run_tools.as_ref().and_then(|_| run_mcp(&worker));
     let catalog =

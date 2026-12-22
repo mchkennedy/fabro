@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0, 1 and 2 done; steps 6 and 7 done.
+phases 0, 1 and 2 done; steps 6 to 8 done.
 
 ## Problem
 
@@ -1057,4 +1057,23 @@ owner must push that branch and pin it before merging.
   (`PETRI_SANDBOX_HOST_PLUGIN`, `PETRI_SANDBOX_DOCKER_PLUGIN`, as
   `mise run test` sets them) and `--all-features`; without them 180 of the
   changed crates' tests fail on the base commit too.
+
+### Step 8: references, `catalog_id`, the launch spec, the snapshot
+
+- The catalog Petri is handed takes its slots from a new
+  `AcpAgentCatalogEntry.credential_env`, and writes each as
+  `{ "$secret" = "acp-user:<agent>:<ENV>" }`. The name is built and parsed in
+  `fabro-types` (`acp_availability::user_credential_secret_name`).
+- `AcpAgentSettings.catalog_id` is set by the resolver for a catalog
+  reference and kept with the agent when layers combine. A `catalog_id`
+  written by hand in a settings file is not refused; nothing reads it until
+  Phase 5, which should treat it as the resolver's only.
+- `dev_token_only` reaches the worker as a hidden `--dev-token-only` flag of
+  `__run-worker`, set from `WorkerLaunchSpec`.
+- The worker reads the acting user's values and the agent catalog straight
+  from the server's SQLite, as it already reads the vault
+  (`fabro-cli/src/commands/run/acp_snapshot.rs`); `fabro-cli` gains
+  `fabro-acp-agent-store` and `fabro-db` as dependencies. The in-process path
+  reads the same through `AppStores.user_acp_credentials`. Either way a
+  failure to read fails the run before it starts.
 

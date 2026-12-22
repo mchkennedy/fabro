@@ -2132,6 +2132,7 @@ dependencies = [
  "dialoguer",
  "dirs",
  "fabro-acp",
+ "fabro-acp-agent-store",
  "fabro-api",
  "fabro-auth",
  "fabro-build-support",

@@ -475,10 +475,12 @@ pub(super) fn resolve_acp_agent_reference(
     };
     let mut resolved = AcpAgentSettings {
         id: None,
+        catalog_id: Some(id.clone()),
         ..acp.clone()
     };
     if acp.command.is_some() || acp.config.is_some() {
         // Already refused by `validate_acp_agent`; keep the inline agent.
+        resolved.catalog_id = None;
         return resolved;
     }
     match acp_agent_catalog.get(id.as_ref()) {
@@ -492,10 +494,13 @@ pub(super) fn resolve_acp_agent_reference(
                 .read_only_mode
                 .or_else(|| entry.read_only_mode.clone());
         }
-        None => errors.push(ResolveError::Invalid {
-            path:   format!("{path}.id"),
-            reason: format!("unknown ACP agent: {id}"),
-        }),
+        None => {
+            resolved.catalog_id = None;
+            errors.push(ResolveError::Invalid {
+                path:   format!("{path}.id"),
+                reason: format!("unknown ACP agent: {id}"),
+            });
+        }
     }
     resolved
 }

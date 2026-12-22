@@ -1123,6 +1123,10 @@ pub(crate) struct RunWorkerArgs {
     /// agents read
     #[arg(long, hide = true)]
     pub(crate) fabro_home: Option<PathBuf>,
+
+    /// The dev token is the server's only sign-in method
+    #[arg(long, hide = true)]
+    pub(crate) dev_token_only: bool,
 }
 
 #[derive(Args, Debug, Clone, Default)]
