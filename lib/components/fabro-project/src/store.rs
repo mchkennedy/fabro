@@ -2,7 +2,8 @@ use std::str::FromStr as _;
 
 use chrono::{DateTime, SubsecRound, Utc};
 use fabro_db::DbPool;
-use fabro_types::Principal;
+use fabro_types::auth::IdpIdentity;
+use fabro_types::{ActingUser, Principal};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, Sqlite, Transaction};
 
@@ -18,7 +19,8 @@ macro_rules! select_projects_sql {
     ($suffix:expr) => {
         concat!(
             "SELECT id, revision, name, repository, default_branch, environment_id,
-                    settings_json, created_by, created_at_ms, updated_at_ms
+                    settings_json, created_by, created_at_ms, updated_at_ms,
+                    run_as_issuer, run_as_subject, run_as_login
              FROM projects ",
             $suffix
         )
@@ -93,6 +95,7 @@ impl ProjectStore {
             default_branch: validated.default_branch,
             environment_id: validated.environment_id,
             settings: validated.settings,
+            run_as: None,
             created_by,
             created_at: now,
             updated_at: now,
@@ -140,11 +143,15 @@ impl ProjectStore {
         Ok(project)
     }
 
+    /// Replace a project's definition as `editor`. When anyone but the
+    /// run-as user changes the GitHub trigger settings, the run-as user is
+    /// cleared: nobody can widen what starts runs on someone else's account.
     pub async fn replace(
         &self,
         id: &ProjectId,
         expected: &ProjectRevision,
         replace: ProjectReplace,
+        editor: Option<&IdpIdentity>,
         now: DateTime<Utc>,
     ) -> Result<Project, ProjectStoreError> {
         let now = now.trunc_subsecs(3);
@@ -162,11 +169,23 @@ impl ProjectStore {
         let validated =
             ValidatedProject::from_replace(id.clone(), current.repository.clone(), replace)?;
         let revision = validated.revision()?;
+        let triggers_changed = current.settings.github != validated.settings.github
+            || current.settings.trigger_workflows != validated.settings.trigger_workflows;
+        let editor_is_run_as = current
+            .run_as
+            .as_ref()
+            .is_some_and(|run_as| Some(&run_as.identity) == editor);
+        let run_as = if triggers_changed && !editor_is_run_as {
+            None
+        } else {
+            current.run_as.clone()
+        };
         let result = sqlx::query(
             r"
             UPDATE projects SET
                 revision = ?, name = ?, default_branch = ?, environment_id = ?,
-                settings_json = ?, updated_at_ms = ?
+                settings_json = ?, updated_at_ms = ?,
+                run_as_issuer = ?, run_as_subject = ?, run_as_login = ?
             WHERE id = ? AND revision = ?
             ",
         )
@@ -176,6 +195,9 @@ impl ProjectStore {
         .bind(&validated.environment_id)
         .bind(settings_json(&validated.settings)?)
         .bind(now.timestamp_millis())
+        .bind(run_as.as_ref().map(|user| user.identity.issuer()))
+        .bind(run_as.as_ref().map(|user| user.identity.subject()))
+        .bind(run_as.as_ref().map(|user| user.login.as_str()))
         .bind(id.as_str())
         .bind(expected.as_str())
         .execute(&mut *transaction)
@@ -196,10 +218,37 @@ impl ProjectStore {
             default_branch: validated.default_branch,
             environment_id: validated.environment_id,
             settings: validated.settings,
+            run_as,
             created_by: current.created_by,
             created_at: current.created_at,
             updated_at: now,
         })
+    }
+
+    /// Set or clear the user the project's GitHub-started runs act for when
+    /// the sender is not a Fabro user. Not an edit: the revision does not
+    /// change.
+    pub async fn set_run_as(
+        &self,
+        id: &ProjectId,
+        run_as: Option<&ActingUser>,
+    ) -> Result<Project, ProjectStoreError> {
+        let result = sqlx::query(
+            "UPDATE projects SET run_as_issuer = ?, run_as_subject = ?, run_as_login = ? \
+             WHERE id = ?",
+        )
+        .bind(run_as.map(|user| user.identity.issuer()))
+        .bind(run_as.map(|user| user.identity.subject()))
+        .bind(run_as.map(|user| user.login.as_str()))
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(ProjectStoreError::NotFound { id: id.clone() });
+        }
+        self.get(id)
+            .await?
+            .ok_or_else(|| ProjectStoreError::NotFound { id: id.clone() })
     }
 
     /// Delete a project's record. The project's rows in the trigger, cursor
@@ -312,9 +361,24 @@ fn project_from_row(row: &SqliteRow) -> Result<Project, ProjectStoreError> {
         default_branch: row.try_get("default_branch")?,
         environment_id: row.try_get("environment_id")?,
         settings,
+        run_as: run_as_from_columns(
+            row.try_get("run_as_issuer")?,
+            row.try_get("run_as_subject")?,
+            row.try_get("run_as_login")?,
+        ),
         created_by,
         created_at: timestamp("created_at_ms")?,
         updated_at: timestamp("updated_at_ms")?,
         id,
     })
+}
+
+/// The run-as user stored in three columns, when all three are set.
+fn run_as_from_columns(
+    issuer: Option<String>,
+    subject: Option<String>,
+    login: Option<String>,
+) -> Option<ActingUser> {
+    let identity = IdpIdentity::new(issuer?, subject?).ok()?;
+    Some(ActingUser::new(identity, login?))
 }

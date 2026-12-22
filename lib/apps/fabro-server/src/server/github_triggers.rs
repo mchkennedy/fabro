@@ -17,12 +17,14 @@ use axum::response::Response;
 use chrono::Utc;
 use fabro_github::issues;
 use fabro_project::{Project, TriggerOutcome};
+use fabro_store::platform_records::ActingUserChange;
 use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
 use fabro_types::{Principal, RunStatusKind};
 use serde_json::Value;
 
 use super::handler::projects::{self, ProjectLaunch};
 use super::{AppState, releases};
+use crate::server::acting_user;
 
 /// What a webhook delivery or polled item carries, normalized.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +35,9 @@ pub(crate) struct TriggerEvent {
     /// `owner/name` as GitHub sent it.
     pub(crate) repository:   String,
     pub(crate) sender:       String,
+    /// The sender's numeric GitHub id: a Fabro user's identity when they
+    /// signed in with GitHub.
+    pub(crate) sender_id:    Option<u64>,
     pub(crate) sender_bot:   bool,
     pub(crate) issue_number: u64,
     pub(crate) issue_url:    String,
@@ -108,6 +113,7 @@ pub(crate) fn normalize_webhook(event_type: &str, delivery_id: &str, body: &[u8]
             },
             repository,
             sender: text("/sender/login"),
+            sender_id: payload.pointer("/sender/id").and_then(Value::as_u64),
             sender_bot: is_bot(&payload),
             issue_number: payload
                 .pointer("/issue/number")
@@ -123,6 +129,7 @@ pub(crate) fn normalize_webhook(event_type: &str, delivery_id: &str, body: &[u8]
             },
             repository,
             sender: text("/sender/login"),
+            sender_id: payload.pointer("/sender/id").and_then(Value::as_u64),
             sender_bot: is_bot(&payload),
             issue_number: payload
                 .pointer("/issue/number")
@@ -531,9 +538,18 @@ async fn authorized(
         sha: None,
         trigger: "github",
     };
-    let (run_id, response) =
-        projects::launch_project_run(Arc::clone(state), project, launch, actor, HeaderMap::new())
-            .await;
+    let acting_user = ActingUserChange::Set {
+        user: acting_user::github_sender(state, event.sender_id, project.run_as.as_ref()).await,
+    };
+    let (run_id, response) = projects::launch_project_run(
+        Arc::clone(state),
+        project,
+        launch,
+        actor,
+        acting_user,
+        HeaderMap::new(),
+    )
+    .await;
     match run_id {
         Some(run_id) => {
             let link = state.run_web_url(&run_id).map_or_else(
@@ -641,7 +657,7 @@ pub(super) mod tests {
         let comment = serde_json::json!({
             "action": "created",
             "repository": {"full_name": "Acme/App"},
-            "sender": {"login": "ada", "type": "User"},
+            "sender": {"login": "ada", "id": 1001, "type": "User"},
             "issue": {"number": 7, "html_url": "https://github.com/Acme/App/issues/7", "title": "Login is slow"},
             "comment": {"body": "/fabro brief why?"},
         });
@@ -655,6 +671,7 @@ pub(super) mod tests {
                 },
                 repository:   "Acme/App".to_string(),
                 sender:       "ada".to_string(),
+                sender_id:    Some(1001),
                 sender_bot:   false,
                 issue_number: 7,
                 issue_url:    "https://github.com/Acme/App/issues/7".to_string(),
@@ -816,6 +833,7 @@ pub(super) mod tests {
                             environment_id: project.environment_id.clone(),
                             settings,
                         },
+                        None,
                         Utc::now(),
                     )
                     .await
@@ -897,6 +915,7 @@ pub(super) mod tests {
                 },
                 repository:   "Acme/App".to_string(),
                 sender:       sender.to_string(),
+                sender_id:    None,
                 sender_bot:   false,
                 issue_number: 7,
                 issue_url:    "https://github.com/acme/app/issues/7".to_string(),
@@ -977,6 +996,66 @@ pub(super) mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(latest.outcome, TriggerOutcome::Started);
+        }
+
+        async fn acting_user_of(fixture: &Fixture, handled: &Handled) -> Option<String> {
+            assert_eq!(handled.outcome, TriggerOutcome::Started, "{handled:?}");
+            let run_id: fabro_types::RunId = handled.detail.parse().unwrap();
+            crate::server::run_records::projection(&fixture.state, run_id)
+                .await
+                .unwrap()
+                .expect("the run projects")
+                .acting_user
+                .as_ref()
+                .map(|user| user.login.clone())
+        }
+
+        #[tokio::test]
+        async fn a_github_run_acts_for_its_sender_when_they_are_a_fabro_user_else_the_projects_run_as_user()
+         {
+            let fixture = fixture().await;
+            let github =
+                |id: &str| fabro_types::IdpIdentity::new("https://github.com", id).unwrap();
+            fixture
+                .state
+                .stores
+                .users
+                .record_sign_in(&github("1001"), "ada", Utc::now(), false)
+                .await
+                .unwrap();
+            let from = |key: &str, sender_id: u64| TriggerEvent {
+                sender_id: Some(sender_id),
+                ..comment(key, "ada", "/fabro brief look")
+            };
+
+            let known = run(&fixture, from("k1", 1001)).await.unwrap();
+            assert_eq!(
+                acting_user_of(&fixture, &known).await.as_deref(),
+                Some("ada")
+            );
+
+            let unknown = run(&fixture, from("k2", 2002)).await.unwrap();
+            assert_eq!(acting_user_of(&fixture, &unknown).await, None);
+
+            let project = fixture
+                .state
+                .project_store()
+                .get_by_repository("acme/app")
+                .await
+                .unwrap()
+                .unwrap();
+            let bob = fabro_types::ActingUser::new(github("1002"), "bob");
+            fixture
+                .state
+                .project_store()
+                .set_run_as(&project.id, Some(&bob))
+                .await
+                .unwrap();
+            let unknown = run(&fixture, from("k3", 2002)).await.unwrap();
+            assert_eq!(
+                acting_user_of(&fixture, &unknown).await.as_deref(),
+                Some("bob")
+            );
         }
 
         #[tokio::test]

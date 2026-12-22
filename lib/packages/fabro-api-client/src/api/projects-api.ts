@@ -53,6 +53,46 @@ import type { SlackTestMessageResult } from '../models';
 export const ProjectsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
+         * Clears the project\'s run-as user, for that user or an admin. GitHub runs by senders who are not Fabro users then act for nobody.
+         * @summary Clear a project\'s run-as user
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        clearProjectRunAs: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('clearProjectRunAs', 'id', id)
+            const localVarPath = `/api/v1/projects/{id}/run-as`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Registers a GitHub repository as a project. The id defaults to a slug of the repository name and the name to the repository name. The environment must be an enabled Docker or Daytona environment. Fails with `409` when the id or the repository is already a project.
          * @summary Create project
          * @param {CreateProjectRequest} createProjectRequest
@@ -558,6 +598,46 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
+         * Makes the caller the user the project\'s GitHub-started runs act for when the sender is not a Fabro user (a bot, an outside contributor). Nobody can name someone else. Not an edit: the revision does not change.
+         * @summary Run a project\'s GitHub-started runs as me
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        takeProjectRunAs: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('takeProjectRunAs', 'id', id)
+            const localVarPath = `/api/v1/projects/{id}/run-as`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Posts a short test message to the project\'s bound channel, to check that the bot can post there.
          * @summary Post a test message to a project\'s Slack channel
          * @param {string} id Unique project identifier.
@@ -606,6 +686,19 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
 export const ProjectsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = ProjectsApiAxiosParamCreator(configuration)
     return {
+        /**
+         * Clears the project\'s run-as user, for that user or an admin. GitHub runs by senders who are not Fabro users then act for nobody.
+         * @summary Clear a project\'s run-as user
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async clearProjectRunAs(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Project>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.clearProjectRunAs(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ProjectsApi.clearProjectRunAs']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
         /**
          * Registers a GitHub repository as a project. The id defaults to a slug of the repository name and the name to the repository name. The environment must be an enabled Docker or Daytona environment. Fails with `409` when the id or the repository is already a project.
          * @summary Create project
@@ -762,6 +855,19 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Makes the caller the user the project\'s GitHub-started runs act for when the sender is not a Fabro user (a bot, an outside contributor). Nobody can name someone else. Not an edit: the revision does not change.
+         * @summary Run a project\'s GitHub-started runs as me
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async takeProjectRunAs(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Project>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.takeProjectRunAs(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ProjectsApi.takeProjectRunAs']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Posts a short test message to the project\'s bound channel, to check that the bot can post there.
          * @summary Post a test message to a project\'s Slack channel
          * @param {string} id Unique project identifier.
@@ -783,6 +889,16 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
 export const ProjectsApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
     const localVarFp = ProjectsApiFp(configuration)
     return {
+        /**
+         * Clears the project\'s run-as user, for that user or an admin. GitHub runs by senders who are not Fabro users then act for nobody.
+         * @summary Clear a project\'s run-as user
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        clearProjectRunAs(id: string, options?: RawAxiosRequestConfig): AxiosPromise<Project> {
+            return localVarFp.clearProjectRunAs(id, options).then((request) => request(axios, basePath));
+        },
         /**
          * Registers a GitHub repository as a project. The id defaults to a slug of the repository name and the name to the repository name. The environment must be an enabled Docker or Daytona environment. Fails with `409` when the id or the repository is already a project.
          * @summary Create project
@@ -906,6 +1022,16 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.retrieveProject(id, options).then((request) => request(axios, basePath));
         },
         /**
+         * Makes the caller the user the project\'s GitHub-started runs act for when the sender is not a Fabro user (a bot, an outside contributor). Nobody can name someone else. Not an edit: the revision does not change.
+         * @summary Run a project\'s GitHub-started runs as me
+         * @param {string} id Unique project identifier.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        takeProjectRunAs(id: string, options?: RawAxiosRequestConfig): AxiosPromise<Project> {
+            return localVarFp.takeProjectRunAs(id, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Posts a short test message to the project\'s bound channel, to check that the bot can post there.
          * @summary Post a test message to a project\'s Slack channel
          * @param {string} id Unique project identifier.
@@ -922,6 +1048,17 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
  * ProjectsApi - object-oriented interface
  */
 export class ProjectsApi extends BaseAPI {
+    /**
+     * Clears the project\'s run-as user, for that user or an admin. GitHub runs by senders who are not Fabro users then act for nobody.
+     * @summary Clear a project\'s run-as user
+     * @param {string} id Unique project identifier.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public clearProjectRunAs(id: string, options?: RawAxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).clearProjectRunAs(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * Registers a GitHub repository as a project. The id defaults to a slug of the repository name and the name to the repository name. The environment must be an enabled Docker or Daytona environment. Fails with `409` when the id or the repository is already a project.
      * @summary Create project
@@ -1053,6 +1190,17 @@ export class ProjectsApi extends BaseAPI {
      */
     public retrieveProject(id: string, options?: RawAxiosRequestConfig) {
         return ProjectsApiFp(this.configuration).retrieveProject(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Makes the caller the user the project\'s GitHub-started runs act for when the sender is not a Fabro user (a bot, an outside contributor). Nobody can name someone else. Not an edit: the revision does not change.
+     * @summary Run a project\'s GitHub-started runs as me
+     * @param {string} id Unique project identifier.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public takeProjectRunAs(id: string, options?: RawAxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).takeProjectRunAs(id, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0 to 3 done (steps 0 to 10); step 11 done.
+phases 0 to 3 done (steps 0 to 10); steps 11 and 12 done.
 
 ## Problem
 
@@ -1142,3 +1142,26 @@ owner must push that branch and pin it before merging.
   the replace, not in the same request. The detail page shows "Runs as"
   with "Run as me" or "Clear". The warning checks the viewer's own
   credentials only: another owner's are not readable.
+
+### Step 12: GitHub senders, the project's run-as user, release cuts
+
+- `launch_project_run` takes the `ActingUserChange` from its caller, as
+  `queue_run_start` does since step 11. A GitHub trigger resolves it with
+  `acting_user::github_sender`; a Slack command, a rollback and a user's
+  project run still pass `start_change` of their principal (Slack changes in
+  step 13).
+- The sender's numeric id is `TriggerEvent.sender_id`, from `/sender/id` in a
+  webhook and `GitHubUser.id` (new, optional) in a polled comment or event.
+  It is looked up in `users` as the identity `https://github.com` and that
+  id, and the run acts for that row's login.
+- The project's run-as user is `Project.run_as: Option<ActingUser>`, in three
+  nullable columns (`2026122302_project_run_as.sql`) outside the revision,
+  with `PUT`/`DELETE /projects/{id}/run-as`. `ProjectStore::replace` takes
+  the editor and clears it when someone else changes `settings.github` or
+  `trigger_workflows`; a rename by someone else keeps it. The web control is
+  a row of the project's GitHub panel.
+- A release cut acts for its planner only when the engine cuts it on its
+  date (`Principal::System`); a cut or promotion by a user acts for that
+  user, as before. A release the cadence planned (`created_by` is the
+  engine) acts for nobody. `CutRequest` is unchanged: `cut` decides from its
+  actor and the record.

@@ -23,6 +23,7 @@ use tracing::warn;
 
 use super::handler::projects::{self, ProjectLaunch};
 use super::{AppState, SlackService, github_triggers};
+use crate::server::acting_user;
 
 /// The most runs a status reply lists.
 const STATUS_RUN_LIMIT: usize = 10;
@@ -136,11 +137,13 @@ async fn launch(
         sha: None,
         trigger: "slack",
     };
+    let acting_user = acting_user::start_change(state, &command.actor).await;
     let (run_id, response) = projects::launch_project_run(
         Arc::clone(state),
         project,
         launch,
         command.actor.clone(),
+        acting_user,
         HeaderMap::new(),
     )
     .await;
@@ -394,6 +397,7 @@ mod tests {
                     environment_id: project.environment_id.clone(),
                     settings,
                 },
+                None,
                 Utc::now(),
             )
             .await

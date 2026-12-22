@@ -18,6 +18,7 @@ let teardown: () => void;
 const swr = () => ({ isLoading: false, error: undefined, mutate: () => Promise.resolve() });
 
 mock.module("../lib/queries", () => ({
+  useAuthMe: () => ({ data: undefined }),
   useRepoHosts: () => ({
     ...swr(),
     data: {

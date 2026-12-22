@@ -9,7 +9,7 @@
 //! [`ActingUserChange::Unchanged`].
 
 use fabro_store::platform_records::ActingUserChange;
-use fabro_types::{ActingUser, Principal, RunId, UserPrincipal};
+use fabro_types::{ActingUser, IdpIdentity, Principal, RunId, UserPrincipal};
 use tracing::warn;
 
 use super::{AppState, run_records};
@@ -70,4 +70,67 @@ pub(crate) async fn resolve_acting_user(
 pub(crate) async fn start_change(state: &AppState, principal: &Principal) -> ActingUserChange {
     let user = resolve_acting_user(state, ActingUserInput::from_principal(principal)).await;
     ActingUserChange::Set { user }
+}
+
+/// The issuer of a GitHub sign-in's identity; its subject is the numeric
+/// GitHub user id.
+const GITHUB_ISSUER: &str = "https://github.com";
+
+/// The user a GitHub event acts for: the sender, when their numeric id is a
+/// Fabro user's (a GitHub sign-in's identity is that id); else the project's
+/// run-as user; else nobody.
+pub(crate) async fn github_sender(
+    state: &AppState,
+    sender_id: Option<u64>,
+    project_run_as: Option<&ActingUser>,
+) -> Option<ActingUser> {
+    if let Some(sender_id) = sender_id {
+        if let Ok(identity) = IdpIdentity::new(GITHUB_ISSUER, sender_id.to_string()) {
+            match state.stores.users.get(&identity).await {
+                Ok(Some(user)) => return Some(ActingUser::new(user.identity, user.login)),
+                Ok(None) => {}
+                Err(err) => warn!(
+                    error = %err,
+                    "Could not look up a GitHub sender among Fabro users; using the project's run-as user"
+                ),
+            }
+        }
+    }
+    project_run_as.cloned()
+}
+
+/// The user a release cut on its date acts for: whoever planned it, when a
+/// user did. A release the cadence planned acts for nobody.
+pub(crate) fn release_planner(created_by: &Principal) -> Option<ActingUser> {
+    match created_by {
+        Principal::User(user) => Some(ActingUser::new(user.identity.clone(), user.login.clone())),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fabro_types::{AuthMethod, SystemActorKind};
+
+    use super::*;
+
+    #[test]
+    fn a_release_acts_for_the_user_who_planned_it_and_for_nobody_when_the_cadence_did() {
+        let alice = UserPrincipal {
+            identity:    IdpIdentity::new(GITHUB_ISSUER, "1001").unwrap(),
+            login:       "alice".to_string(),
+            auth_method: AuthMethod::Github,
+            avatar_url:  None,
+        };
+        assert_eq!(
+            release_planner(&Principal::User(alice.clone())),
+            Some(ActingUser::new(alice.identity, "alice"))
+        );
+        assert_eq!(
+            release_planner(&Principal::System {
+                system_kind: SystemActorKind::Engine,
+            }),
+            None
+        );
+    }
 }

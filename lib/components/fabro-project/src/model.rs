@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use fabro_types::{GitHubRepositorySlug, Principal, is_valid_git_branch_name};
+use fabro_types::{ActingUser, GitHubRepositorySlug, Principal, is_valid_git_branch_name};
 use serde::{Deserialize, Serialize};
 
 use crate::{ProjectId, ProjectRevision, ProjectStoreError, ProjectValidationError};
@@ -25,6 +25,10 @@ pub struct Project {
     /// The Docker or Daytona environment the project's runs use.
     pub environment_id: String,
     pub settings:       ProjectSettings,
+    /// The user its GitHub-started runs act for when the sender is not a
+    /// Fabro user. Not part of the revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as:         Option<ActingUser>,
     pub created_by:     Principal,
     pub created_at:     DateTime<Utc>,
     pub updated_at:     DateTime<Utc>,
