@@ -11365,6 +11365,53 @@ async fn create_secret_rejects_a_boat_key_boat_refuses_and_leaves_the_vault_unch
 }
 
 #[tokio::test]
+async fn boat_sizes_carry_the_accounts_prices_and_which_may_start() {
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let state = boat_test_state(&fake);
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let sizes = |kind: &str| {
+        Request::builder()
+            .method("GET")
+            .uri(api(&format!("/sandbox-providers/{kind}/sizes")))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let missing = app.clone().oneshot(sizes("boat")).await.unwrap();
+    let missing = response_json!(missing, StatusCode::CONFLICT).await;
+    assert!(missing.to_string().contains("BOAT_API_KEY"), "{missing}");
+
+    let stored = app
+        .clone()
+        .oneshot(create_secret_request(
+            EnvVars::BOAT_API_KEY,
+            sandbox_driver_boat::fake_boat::FAKE_API_KEY,
+        ))
+        .await
+        .unwrap();
+    assert!(stored.status().is_success(), "{}", stored.status());
+
+    let listed = app.clone().oneshot(sizes("boat")).await.unwrap();
+    let listed = response_json!(listed, StatusCode::OK).await;
+    let data = listed["data"].as_array().expect("a list");
+    let names: Vec<&str> = data
+        .iter()
+        .map(|size| size["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["small", "default", "large", "xlarge"]);
+    // $0.036 an hour on `default`; `xlarge` is 50/9 of it, exactly $0.200000.
+    assert_eq!(data[1]["hourly_usd_micros"], 36_000);
+    assert_eq!(data[3]["hourly_usd_micros"], 200_000);
+    assert_eq!(data[3]["available"], false);
+    assert_eq!(data[3]["reason"], "plan_required");
+    assert_eq!(data[0]["cpu"], 2);
+
+    let docker = app.oneshot(sizes("docker")).await.unwrap();
+    let docker = response_json!(docker, StatusCode::OK).await;
+    assert_eq!(docker["data"], json!([]));
+}
+
+#[tokio::test]
 async fn a_boat_key_added_in_settings_lists_boat_sandboxes_without_a_restart() {
     let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
     let created = sandbox_driver::SandboxProvider::create(

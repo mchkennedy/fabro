@@ -18,6 +18,7 @@ import {
   ProjectSetupApi,
   ProjectsApi,
   ReleasesApi,
+  SandboxesApi,
   ReposApi,
   RunInternalsApi,
   RunOutputsApi,
@@ -84,6 +85,11 @@ export const authApi = new AuthApi(
   generatedAxios,
 );
 export const automationsApi = new AutomationsApi(
+  generatedApiConfiguration,
+  "",
+  generatedAxios,
+);
+export const sandboxesApi = new SandboxesApi(
   generatedApiConfiguration,
   "",
   generatedAxios,

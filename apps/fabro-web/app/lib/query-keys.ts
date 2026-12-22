@@ -24,6 +24,9 @@ function fileSelectionKey(selection: RunFileSelection): readonly unknown[] {
 }
 
 export const queryKeys = {
+  sandboxProviders: {
+    sizes: (kind: string) => ["sandbox-providers", kind, "sizes"] as const,
+  },
   repos: {
     hosts: () => ["repos", "hosts"] as const,
     list: (host: string, query: string) => ["repos", "list", host, query] as const,

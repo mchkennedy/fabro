@@ -621,6 +621,8 @@ models/sandbox-provider-lookup-error.ts
 models/sandbox-resources.ts
 models/sandbox-service-list-response.ts
 models/sandbox-service.ts
+models/sandbox-size-list-response.ts
+models/sandbox-size.ts
 models/sandbox-state.ts
 models/sandbox-status.ts
 models/sandbox-workspace-ownership.ts

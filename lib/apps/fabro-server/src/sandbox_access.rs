@@ -50,6 +50,7 @@ use sandbox_driver::{
     Sandbox, SandboxFilter, SandboxId, SandboxProvider, SandboxSource, SandboxSpec, SandboxState,
     WaitOptions,
 };
+use sandbox_driver_boat::sizes::{self, SizeOffer};
 use sandbox_driver_host::HostProvider;
 use sandbox_driver_protocol::{PluginConfig, PluginSupervisor};
 use tokio::sync::{Mutex, OnceCell};
@@ -647,6 +648,18 @@ pub(crate) async fn check_daytona_api_key(
 /// Whether `credentials` reach Boat and are accepted, within
 /// `probe_timeout`. `Ok` carries the account the key acts for (`user:<login>`
 /// or `team:<id>`), when Boat names it.
+/// Boat's sizes as the account sees them, from `GET /limits`.
+pub(crate) async fn boat_size_offers(
+    credentials: &BoatCredentials,
+) -> anyhow::Result<Vec<SizeOffer>> {
+    let client = credentials.client().context("failed to connect to Boat")?;
+    let limits = client
+        .limits()
+        .await
+        .context("failed to read the Boat account's limits")?;
+    Ok(sizes::size_offers(&limits))
+}
+
 pub(crate) async fn check_boat_api_key(
     credentials: &BoatCredentials,
     probe_timeout: Duration,

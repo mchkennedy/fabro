@@ -4,17 +4,65 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
+use fabro_api::types::{SandboxSize, SandboxSizeListResponse};
 use fabro_types::{SandboxInfo, SandboxListResponse, SandboxProviderKind};
+use sandbox_driver_boat::sizes::SizeOffer;
 
 use super::super::AppState;
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredRunManagementActor;
-use crate::sandbox_access::SandboxLookupError;
+use crate::sandbox_access::{self, SandboxLookupError};
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/sandboxes", get(list_sandboxes))
         .route("/sandboxes/{id}", get(retrieve_sandbox))
+        .route(
+            "/sandbox-providers/{kind}/sizes",
+            get(list_sandbox_provider_sizes),
+        )
+}
+
+/// The named sizes of a provider. Only Boat has them; it answers from the
+/// account's `/limits`, with each size's price and whether it may start.
+async fn list_sandbox_provider_sizes(
+    State(state): State<Arc<AppState>>,
+    Path(kind): Path<String>,
+    _auth: RequiredRunManagementActor,
+) -> Result<Json<SandboxSizeListResponse>, ApiError> {
+    if kind != SandboxProviderKind::BOAT.as_str() {
+        return Ok(Json(SandboxSizeListResponse { data: Vec::new() }));
+    }
+    let access = state
+        .provider_access()
+        .await
+        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    let Some(credentials) = access.boat else {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Boat's sizes need its API key: add BOAT_API_KEY in Settings > Sandboxes.",
+        ));
+    };
+    let offers = sandbox_access::boat_size_offers(&credentials)
+        .await
+        .map_err(|err| ApiError::new(StatusCode::BAD_GATEWAY, format!("{err:#}")))?;
+    Ok(Json(SandboxSizeListResponse {
+        data: offers.into_iter().map(api_size).collect(),
+    }))
+}
+
+/// The API's provider-neutral view of a Boat size offer.
+fn api_size(offer: SizeOffer) -> SandboxSize {
+    SandboxSize {
+        name:              offer.name,
+        label:             offer.label,
+        cpu:               offer.cpu,
+        memory_gb:         offer.memory_gb,
+        disk_gb:           offer.disk_gb,
+        hourly_usd_micros: offer.hourly_usd_micros,
+        available:         offer.available,
+        reason:            offer.reason,
+    }
 }
 
 async fn list_sandboxes(

@@ -66,6 +66,13 @@ describe("boat environments", () => {
     expect(request.image.snapshot).toBe("team-snap");
   });
 
+  test("a named Boat size is sent without CPU, memory or disk", () => {
+    const request = createRequestFromForm(
+      form({ provider: "boat", size: "large", cpu: 4, memory: "8GB", disk: "50GB" }),
+    );
+    expect(request.resources).toEqual({ size: "large", cpu: null, memory: null, disk: null });
+  });
+
   test("an empty snapshot starts from Boat's base image", () => {
     const request = createRequestFromForm(form({ provider: "boat" }));
     expect(request.image.snapshot).toBeNull();

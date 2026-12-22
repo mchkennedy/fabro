@@ -27,11 +27,53 @@ import type { ErrorResponse } from '../models';
 import type { SandboxInfo } from '../models';
 // @ts-ignore
 import type { SandboxListResponse } from '../models';
+// @ts-ignore
+import type { SandboxSizeListResponse } from '../models';
 /**
  * SandboxesApi - axios parameter creator
  */
 export const SandboxesApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * The named machine sizes a sandbox provider offers, with their shape, hourly price and whether the account may start them. Boat answers from its account limits; providers without named sizes answer an empty list.
+         * @summary List Sandbox Provider Sizes
+         * @param {string} kind
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listSandboxProviderSizes: async (kind: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'kind' is not null or undefined
+            assertParamExists('listSandboxProviderSizes', 'kind', kind)
+            const localVarPath = `/api/v1/sandbox-providers/{kind}/sizes`
+                .replace(`{${"kind"}}`, encodeURIComponent(String(kind)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * Lists Fabro-managed sandboxes directly from configured sandbox providers.
          * @summary List Sandboxes
@@ -118,6 +160,19 @@ export const SandboxesApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = SandboxesApiAxiosParamCreator(configuration)
     return {
         /**
+         * The named machine sizes a sandbox provider offers, with their shape, hourly price and whether the account may start them. Boat answers from its account limits; providers without named sizes answer an empty list.
+         * @summary List Sandbox Provider Sizes
+         * @param {string} kind
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listSandboxProviderSizes(kind: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SandboxSizeListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listSandboxProviderSizes(kind, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['SandboxesApi.listSandboxProviderSizes']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Lists Fabro-managed sandboxes directly from configured sandbox providers.
          * @summary List Sandboxes
          * @param {*} [options] Override http request option.
@@ -152,6 +207,16 @@ export const SandboxesApiFactory = function (configuration?: Configuration, base
     const localVarFp = SandboxesApiFp(configuration)
     return {
         /**
+         * The named machine sizes a sandbox provider offers, with their shape, hourly price and whether the account may start them. Boat answers from its account limits; providers without named sizes answer an empty list.
+         * @summary List Sandbox Provider Sizes
+         * @param {string} kind
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listSandboxProviderSizes(kind: string, options?: RawAxiosRequestConfig): AxiosPromise<SandboxSizeListResponse> {
+            return localVarFp.listSandboxProviderSizes(kind, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Lists Fabro-managed sandboxes directly from configured sandbox providers.
          * @summary List Sandboxes
          * @param {*} [options] Override http request option.
@@ -177,6 +242,17 @@ export const SandboxesApiFactory = function (configuration?: Configuration, base
  * SandboxesApi - object-oriented interface
  */
 export class SandboxesApi extends BaseAPI {
+    /**
+     * The named machine sizes a sandbox provider offers, with their shape, hourly price and whether the account may start them. Boat answers from its account limits; providers without named sizes answer an empty list.
+     * @summary List Sandbox Provider Sizes
+     * @param {string} kind
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listSandboxProviderSizes(kind: string, options?: RawAxiosRequestConfig) {
+        return SandboxesApiFp(this.configuration).listSandboxProviderSizes(kind, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * Lists Fabro-managed sandboxes directly from configured sandbox providers.
      * @summary List Sandboxes

@@ -54,6 +54,7 @@ import type {
   SecretListResponse,
   SandboxFileListResponse,
   SandboxServiceListResponse,
+  SandboxSizeListResponse,
   ServerSettings,
   StageContextWindow,
   SystemInfoResponse,
@@ -78,6 +79,7 @@ import {
   fetchAllPages,
   generatedAxios,
   humanInTheLoopApi,
+  sandboxesApi,
   insightsApi,
   mcpServersApi,
   modelsApi,
@@ -428,6 +430,14 @@ export function useRunUsage(id: string | undefined) {
   return useSWR<RunUsage>(
     id ? queryKeys.runs.usage(id) : null,
     () => apiData(() => runOutputsApi.retrieveRunUsage(id!)),
+  );
+}
+
+/** A provider's named machine sizes; fetched only when `kind` has them. */
+export function useSandboxProviderSizes(kind: string | null) {
+  return useSWR<SandboxSizeListResponse>(
+    kind ? queryKeys.sandboxProviders.sizes(kind) : null,
+    () => apiData(() => sandboxesApi.listSandboxProviderSizes(kind!)),
   );
 }
 

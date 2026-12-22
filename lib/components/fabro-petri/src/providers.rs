@@ -142,6 +142,16 @@ impl BoatCredentials {
         self.config.org.as_deref()
     }
 
+    /// The driver's HTTP client over these credentials, for the account's
+    /// limits and sizes.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve sandbox-driver's typed error, as the provider constructor does"
+    )]
+    pub fn client(&self) -> sandbox_driver::Result<BoatClient> {
+        Ok(self.provider()?.client().clone())
+    }
+
     /// The driver's Boat provider over these credentials.
     #[expect(
         clippy::result_large_err,

@@ -4182,6 +4182,44 @@ paths:
               schema:
                 $ref: "#/components/schemas/SandboxListResponse"
 
+  /api/v1/sandbox-providers/{kind}/sizes:
+    get:
+      operationId: listSandboxProviderSizes
+      tags: [Sandboxes]
+      summary: List Sandbox Provider Sizes
+      description: The named machine sizes a sandbox provider offers, with their shape, hourly price and whether the account may start them. Boat answers from its account limits; providers without named sizes answer an empty list.
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The provider's sizes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxSizeListResponse"
+        "409":
+          description: The provider has sizes, and no credential to read them with
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The provider could not be reached or refused the credential
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/sandboxes/{id}:
     get:
       operationId: retrieveSandbox
@@ -21202,6 +21240,58 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SandboxProviderLookupError"
+
+    SandboxSize:
+      description: One named machine size of a sandbox provider, as an account sees it.
+      type: object
+      required:
+        - name
+        - label
+        - cpu
+        - memory_gb
+        - disk_gb
+        - available
+      properties:
+        name:
+          type: string
+          description: The name a `resources.size` setting uses.
+        label:
+          type: string
+        cpu:
+          type: integer
+          format: uint32
+          minimum: 0
+        memory_gb:
+          type: integer
+          format: uint64
+          minimum: 0
+        disk_gb:
+          type: integer
+          format: uint64
+          minimum: 0
+        hourly_usd_micros:
+          type: integer
+          format: uint64
+          minimum: 0
+          nullable: true
+          description: The price of an hour on this size beyond the plan, in micro-dollars; absent when the provider gives none.
+        available:
+          type: boolean
+          description: Whether the account may start this size.
+        reason:
+          type: string
+          nullable: true
+          description: Why the account may not start this size.
+
+    SandboxSizeListResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SandboxSize"
 
     SandboxListResponse:
       description: Non-paginated provider-backed sandbox inventory response.

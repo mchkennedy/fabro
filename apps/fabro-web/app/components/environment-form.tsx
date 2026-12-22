@@ -18,9 +18,11 @@ import type {
 import {
   DOCKER_PROVIDER,
   isCloneBasedProvider,
+  BOAT_PROVIDER,
   runsDockerImages,
 } from "../lib/environment-providers";
 import { Label, Panel, Row } from "./settings-panel";
+import { ProviderSizePicker } from "./size-picker";
 import { INPUT_CLASS, Switch } from "./ui";
 import {
   KeyValueEditor,
@@ -63,8 +65,9 @@ export interface EnvironmentFormValues {
   dockerRef: string;
   dockerfile: string;
   // Boat only: the snapshot a machine starts from, empty for Boat's base
-  // image. The bootstrap settings and the machine size are not editable here
-  // yet; the form carries the loaded values so saving keeps them.
+  // image, and the machine size (`null` is Boat's default). The bootstrap
+  // settings are not editable here; the form carries the loaded values so
+  // saving keeps them.
   snapshot: string;
   bootstrap: EnvironmentBootstrapSettings | null;
   size: string | null;
@@ -198,7 +201,16 @@ function resourcesFromForm(values: EnvironmentFormValues): EnvironmentResourcesS
     memory: values.memory,
     disk:   values.disk,
   };
-  if (values.size !== null) resources.size = values.size;
+  if (values.size !== null) {
+    resources.size = values.size;
+    // A named Boat size is the whole shape; CPU and memory would only be
+    // fitted to a size when none is named.
+    if (values.provider === BOAT_PROVIDER) {
+      resources.cpu = null;
+      resources.memory = null;
+      resources.disk = null;
+    }
+  }
   return resources;
 }
 
@@ -368,6 +380,19 @@ export function EnvironmentFormFields({
       </Panel>
 
       <Panel title="Resources">
+        {values.provider === BOAT_PROVIDER ? (
+          <Row
+            title="Size"
+            help="Boat has four machine sizes, priced per hour beyond the plan. Larger sizes need a paid plan."
+          >
+            <ProviderSizePicker
+              provider={values.provider}
+              value={values.size}
+              onChange={(size) => patch({ size })}
+            />
+          </Row>
+        ) : (
+          <>
         <Row title="CPU" help="Number of vCPUs allocated to each run.">
           <ResourceSlider
             ariaLabel="CPU"
@@ -395,6 +420,8 @@ export function EnvironmentFormFields({
             displayValue={values.disk?.replace(/GB$/, " GB") ?? "Provider default"}
           />
         </Row>
+          </>
+        )}
       </Panel>
 
       <Panel title="Environment variables">

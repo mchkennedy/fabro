@@ -587,6 +587,8 @@ export * from './sandbox-provider-lookup-error';
 export * from './sandbox-resources';
 export * from './sandbox-service';
 export * from './sandbox-service-list-response';
+export * from './sandbox-size';
+export * from './sandbox-size-list-response';
 export * from './sandbox-state';
 export * from './sandbox-status';
 export * from './sandbox-workspace-ownership';

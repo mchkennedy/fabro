@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. The plan text below
+live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. Phase 4 (step 13) done against `fake_boat`. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1230,3 +1230,29 @@ live):
   own MCP report still says the server was not offered.
 - **Step 12, no real agent.** The check with a real adapter installed by
   the bootstrap script needs a Boat account; not run.
+
+### Phase 4
+
+- **Step 13, the sizes endpoint** is
+  `GET /api/v1/sandbox-providers/{kind}/sizes` (`listSandboxProviderSizes`).
+  A provider other than Boat answers an empty list; a server with no
+  `BOAT_API_KEY` answers 409, and an error from Boat answers 502. The
+  wire type `SandboxSize` is a projection of the driver's `SizeOffer`
+  (the price as integer micro-dollars, availability and reason from
+  `/limits`), mapped in `handler/sandboxes.rs`, not a `with_replacement`:
+  `SizeOffer` lives in `sandbox-driver-boat`, which `fabro-api` does not
+  depend on, and its shape is the driver's, not the wire's.
+- **Step 13, the picker replaces the sliders** for a Boat environment:
+  saving a named size clears `cpu`, `memory` and `disk`, so the size is
+  the only thing that picks the machine. Other providers keep the
+  sliders.
+- **Step 13, the preflight "Boat Account" check** reads `/limits` once: a
+  size the account may not start is an error; `canStart: false` or a
+  non-zero `nextStartDollars` is a warning; an environment whose network
+  mode is not `allow_all`, on a plan whose `networkControls` feature is
+  unavailable, is an error. A failure to read `/limits` is a warning, not
+  an error.
+- **Step 13, no snapshot-plan check.** The docs name no plan feature key
+  for snapshots, so the preflight does not check one. Needs a live account
+  to learn whether snapshots are gated.
+
