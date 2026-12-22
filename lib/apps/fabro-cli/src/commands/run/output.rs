@@ -254,7 +254,7 @@ fn usage_lines(usage: &Usage) -> Vec<String> {
         )),
         (false, Some(micros)) => lines.push(format!("Cost:      {}", format_usd_micros(micros))),
         (_, None) if usage.cost.is_none() => {
-            lines.push(format!("Toks:      {}", format_tokens_human(total_tokens)))
+            lines.push(format!("Toks:      {}", format_tokens_human(total_tokens)));
         }
         (_, None) => {}
     }
@@ -420,11 +420,11 @@ mod tests {
 
     use super::usage_lines;
 
-    fn cost(usd_micros: u64) -> Option<Cost> {
-        Some(Cost {
+    fn cost(usd_micros: u64) -> Cost {
+        Cost {
             usd_micros,
             source: CostSource::Provider,
-        })
+        }
     }
 
     /// An ACP agent may report a cost and no tokens: the summary prints it.
@@ -432,7 +432,7 @@ mod tests {
     fn a_cost_with_no_tokens_is_printed() {
         let usage = Usage {
             tokens: TokenCounts::default(),
-            cost:   cost(250_000),
+            cost:   Some(cost(250_000)),
         };
         assert_eq!(usage_lines(&usage), ["Cost:      $0.25"]);
     }
@@ -446,7 +446,7 @@ mod tests {
         };
         let priced = Usage {
             tokens,
-            cost: cost(250_000),
+            cost: Some(cost(250_000)),
         };
         assert_eq!(usage_lines(&priced), ["Cost:      $0.25 (1.5k toks)"]);
         let unpriced = Usage::from(tokens);

@@ -1510,7 +1510,7 @@ mod tests {
         );
     }
 
-    fn usage_update(cost: Value) -> Value {
+    fn usage_update(cost: &Value) -> Value {
         json!({ "method": "session/update", "session_id": "s", "seq": 1, "update": {
             "sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": cost,
         }})
@@ -1523,12 +1523,12 @@ mod tests {
         let mut stage = acp_stage();
         fold_acp(
             &mut stage,
-            &usage_update(json!({ "amount": 0.25, "currency": "USD" })),
+            &usage_update(&json!({ "amount": 0.25, "currency": "USD" })),
             instant(0),
         );
         fold_acp(
             &mut stage,
-            &usage_update(json!({ "amount": 0.4567891, "currency": "USD" })),
+            &usage_update(&json!({ "amount": 0.456_789_1, "currency": "USD" })),
             instant(1),
         );
         assert_eq!(
@@ -1551,7 +1551,7 @@ mod tests {
             json!(null),
         ] {
             let mut stage = acp_stage();
-            fold_acp(&mut stage, &usage_update(cost.clone()), instant(0));
+            fold_acp(&mut stage, &usage_update(&cost), instant(0));
             assert_eq!(stage.usage.cost, None, "{cost}");
         }
     }
@@ -1567,7 +1567,7 @@ mod tests {
         });
         fold_acp(
             &mut stage,
-            &usage_update(json!({ "amount": 0.25, "currency": "USD" })),
+            &usage_update(&json!({ "amount": 0.25, "currency": "USD" })),
             instant(1),
         );
         assert_eq!(stage.usage.cost, None);

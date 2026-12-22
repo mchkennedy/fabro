@@ -446,13 +446,13 @@ mod tests {
         );
     }
 
-    fn succeeded() -> Option<StageCompletion> {
-        Some(StageCompletion {
+    fn succeeded() -> StageCompletion {
+        StageCompletion {
             outcome:        StageOutcome::Succeeded,
             notes:          None,
             failure_reason: None,
             timestamp:      chrono::Utc::now(),
-        })
+        }
     }
 
     fn acp_used(model: &str) -> crate::StageModelUsage {
@@ -471,7 +471,7 @@ mod tests {
         let stage = projection.stage_entry("review", 1, first_event_seq(1));
         stage.timing = Some(crate::StageTiming::wall_only(100));
         stage.model = Some(ModelRef::acp("claude-sonnet-5-5"));
-        stage.completion = succeeded();
+        stage.completion = Some(succeeded());
 
         let rollup = usage_rollup_from_projection(&projection);
 
@@ -497,7 +497,7 @@ mod tests {
             output: 4,
             ..TokenCounts::default()
         });
-        stage.completion = succeeded();
+        stage.completion = Some(succeeded());
 
         let rollup = usage_rollup_from_projection(&projection);
 
@@ -518,7 +518,7 @@ mod tests {
         first.timing = Some(crate::StageTiming::wall_only(100));
         first.usage = api.usage;
         first.model = Some(api.model().clone());
-        first.completion = succeeded();
+        first.completion = Some(succeeded());
         let second = projection.stage_entry("review", 1, first_event_seq(2));
         second.timing = Some(crate::StageTiming::wall_only(100));
         second.usage = Usage::from(TokenCounts {
@@ -527,7 +527,7 @@ mod tests {
             ..TokenCounts::default()
         });
         second.model = Some(ModelRef::acp("claude-x"));
-        second.completion = succeeded();
+        second.completion = Some(succeeded());
 
         let rollup = usage_rollup_from_projection(&projection);
 
@@ -564,7 +564,7 @@ mod tests {
         let second = projection.stage_entry("review", 2, first_event_seq(2));
         second.timing = Some(crate::StageTiming::wall_only(100));
         second.model = Some(ModelRef::acp("program"));
-        second.completion = succeeded();
+        second.completion = Some(succeeded());
 
         let rollup = usage_rollup_from_projection(&projection);
 
