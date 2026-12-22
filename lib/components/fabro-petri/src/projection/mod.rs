@@ -548,6 +548,91 @@ mod tests {
         assert_eq!(view.state.stages.len(), 2);
     }
 
+    /// A start request asked for by someone sets who the run acts for; one
+    /// no one asked for, or one recorded before the field existed, keeps it.
+    #[test]
+    fn a_start_request_sets_or_keeps_the_acting_user() {
+        use fabro_store::platform_records::{
+            ActingUserChange, RunLifecycleKind, RunLifecycleRecord,
+        };
+        use fabro_types::{ActingUser, IdpIdentity};
+
+        let mut view = RunView::new();
+        let mut seq = 0;
+        let mut fold = |view: &mut RunView, record: PlatformRecord| {
+            seq += 1;
+            let stored = StoredPlatformRecord {
+                seq,
+                recorded_at: 1_000 * seq,
+                record,
+                position: None,
+            };
+            view.fold(&Item::Platform(&stored), seq);
+        };
+        fold(
+            &mut view,
+            PlatformRecord::RunCreated(RunCreatedRecord {
+                spec:         types_support::test_run_spec(),
+                title:        Some("A run".to_string()),
+                parent_id:    None,
+                retried_from: None,
+                web_url:      None,
+            }),
+        );
+        let start = |change: Option<ActingUserChange>| {
+            let mut record = RunLifecycleRecord::new(RunLifecycleKind::StartRequested);
+            record.acting_user = change;
+            PlatformRecord::RunLifecycle(record)
+        };
+        let user = |subject: &str, login: &str| {
+            ActingUser::new(
+                IdpIdentity::new("https://github.com", subject).expect("identity"),
+                login,
+            )
+        };
+        let acting = |view: &RunView| {
+            view.projection()
+                .expect("the run was created")
+                .acting_user
+                .as_ref()
+                .map(|user| user.login.clone())
+        };
+        assert_eq!(acting(&view), None);
+
+        fold(
+            &mut view,
+            start(Some(ActingUserChange::Set {
+                user: Some(user("1001", "alice")),
+            })),
+        );
+        assert_eq!(acting(&view).as_deref(), Some("alice"));
+        fold(&mut view, start(Some(ActingUserChange::Unchanged)));
+        assert_eq!(
+            acting(&view).as_deref(),
+            Some("alice"),
+            "a relaunch keeps it"
+        );
+        fold(&mut view, start(None));
+        assert_eq!(
+            acting(&view).as_deref(),
+            Some("alice"),
+            "an old record keeps it"
+        );
+        fold(
+            &mut view,
+            start(Some(ActingUserChange::Set {
+                user: Some(user("1002", "bob")),
+            })),
+        );
+        assert_eq!(
+            acting(&view).as_deref(),
+            Some("bob"),
+            "a resume by bob makes it bob"
+        );
+        fold(&mut view, start(Some(ActingUserChange::Set { user: None })));
+        assert_eq!(acting(&view), None, "a start by nobody clears it");
+    }
+
     #[test]
     fn a_firing_key_is_stored_as_execution_colon_firing() {
         let mut stages: BTreeMap<FiringKey, u32> = BTreeMap::new();

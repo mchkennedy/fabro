@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ActingUser } from './acting-user';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { AskFabro } from './ask-fabro';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -116,5 +119,6 @@ export interface Run {
      * Source run ID when this run was created by manual retry.
      */
     'retried_from': string | null;
+    'acting_user'?: ActingUser;
     'links': RunLinks;
 }

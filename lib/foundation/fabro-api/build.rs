@@ -350,6 +350,7 @@ fn main() {
         ),
         ("AuthMethod", "fabro_types::AuthMethod", &[]),
         ("IdpIdentity", "fabro_types::IdpIdentity", &[]),
+        ("ActingUser", "fabro_types::ActingUser", &[]),
         (
             "RunClientProvenance",
             "fabro_types::RunClientProvenance",

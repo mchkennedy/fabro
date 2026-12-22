@@ -496,6 +496,7 @@ mod tests {
             current_question: None,
             superseded_by:    None,
             retried_from:     None,
+            acting_user:      None,
             links:            RunLinks { web: None },
         }
     }

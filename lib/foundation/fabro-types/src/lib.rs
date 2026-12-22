@@ -2,6 +2,7 @@ extern crate self as fabro_types;
 
 pub mod acp_agent_store;
 pub mod acp_availability;
+pub mod acting_user;
 pub mod agent_props;
 mod artifact_source;
 pub mod auth;
@@ -77,6 +78,7 @@ pub use acp_agent_store::{
 pub use acp_availability::{
     AcpAvailability, AcpCredentialStatus, AcpUnavailableReason, acp_availability,
 };
+pub use acting_user::ActingUser;
 pub use agent_props::{
     AgentEventProps, AgentSessionActivatedProps, AgentToolsAvailableProps, CODING_EVENT_NAMES,
     SessionCapability, StagePromptProps, coding_event_name, is_coding_event_name,

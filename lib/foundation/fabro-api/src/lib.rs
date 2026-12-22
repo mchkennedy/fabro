@@ -74,7 +74,7 @@ pub mod types {
     pub use fabro_types::{
         AcpAgentDraft as CreateAcpAgentRequest, AcpAgentOptionValue, AcpAgentOptions,
         AcpAgentReplace as ReplaceAcpAgentRequest, AcpAgentView as AcpAgent, AcpCredentialMode,
-        AcpCredentialStatus, AgentBackend as RunAgentBackend, AgentEventProps,
+        AcpCredentialStatus, ActingUser, AgentBackend as RunAgentBackend, AgentEventProps,
         AgentSessionActivatedProps, AgentToolsAvailableProps, ArtifactSource, AskFabro, AuthMethod,
         AutomationRef, BlobHash, CommandTermination, Conclusion, ContextWindowBreakdownItem,
         ContextWindowCategory, ContextWindowCountMethod, ContextWindowSnapshot,

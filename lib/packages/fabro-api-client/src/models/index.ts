@@ -7,6 +7,7 @@ export * from './acp-agent-settings';
 export * from './acp-credential-mode';
 export * from './acp-credential-status';
 export * from './acp-stdio-config';
+export * from './acting-user';
 export * from './admin-source';
 export * from './agent-error-data';
 export * from './agent-error-kind';

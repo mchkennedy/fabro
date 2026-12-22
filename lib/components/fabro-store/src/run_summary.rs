@@ -92,6 +92,7 @@ pub fn build_summary(state: &RunProjection, run_id: &RunId) -> Run {
         current_question,
         superseded_by: state.superseded_by,
         retried_from: state.retried_from,
+        acting_user: state.acting_user.clone(),
         links: RunLinks {
             web: state.web_url.clone(),
         },

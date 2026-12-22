@@ -41,6 +41,7 @@ models/acp-agent.ts
 models/acp-credential-mode.ts
 models/acp-credential-status.ts
 models/acp-stdio-config.ts
+models/acting-user.ts
 models/admin-source.ts
 models/agent-error-data.ts
 models/agent-error-kind.ts

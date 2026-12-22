@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0, 1 and 2 done.
+phases 0, 1 and 2 done; step 6 done.
 
 ## Problem
 
@@ -997,4 +997,24 @@ Petri, section 7:
   `ANTHROPIC_BASE_URL`, since the server refuses the former in `env`.
 - Step 1 added `fabro user` without updating the top-level help snapshot
   (`tests/it/cmd/fabro.rs`); this step updates it for `user` and `acp`.
+
+### Step 6: the acting user
+
+- `queue_run` resolves the acting user itself from the `Principal` it
+  already takes (`server/acting_user.rs`, `start_change`), rather than every
+  caller resolving it and passing it in: a user acts for themselves, a
+  worker for its parent run's acting user, anything else for nobody. Phase 4
+  adds the automation owner, GitHub sender, Slack link and release planner as
+  inputs to the same resolver.
+- The record field is `RunLifecycleRecord.acting_user:
+  Option<ActingUserChange>`, with `ActingUserChange` tagged by `change`
+  (`set` with an optional `user`, or `unchanged`). A record without it
+  folds as unchanged.
+- The acting user at create is not resolved yet: its only reader is the run
+  title's ACP path, which is step 15.
+- `RunProjection` grew enough that the projector's pass future passed
+  clippy's `large_futures` limit; `Projector::project_run` now boxes the
+  pass (`project_run_pass`).
+- "Running as" is a cell of the run summary panel, shown only when the run
+  acts for someone.
 

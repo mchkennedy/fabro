@@ -16914,6 +16914,22 @@ components:
         - watchdog
         - timeout
 
+    ActingUser:
+      description: |
+        The user a run acts for: who asked for its current start. Its ACP
+        stages use this user's own credentials. Absent when nobody acts for
+        the run.
+      type: object
+      required:
+        - identity
+        - login
+      properties:
+        identity:
+          $ref: "#/components/schemas/IdpIdentity"
+        login:
+          type: string
+          example: alice
+
     IdpIdentity:
       type: object
       required:
@@ -19436,6 +19452,8 @@ components:
         parent_id:
           type: ["string", "null"]
           description: Current orchestration parent run ID, if linked.
+        acting_user:
+          $ref: "#/components/schemas/ActingUser"
         spec:
           $ref: "#/components/schemas/RunSpec"
         web_url:
@@ -19696,6 +19714,8 @@ components:
         retried_from:
           type: ["string", "null"]
           description: Source run ID when this run was created by manual retry.
+        acting_user:
+          $ref: "#/components/schemas/ActingUser"
         links:
           $ref: "#/components/schemas/RunLinks"
 

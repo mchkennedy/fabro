@@ -13,7 +13,7 @@ use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::agent_props::{AgentSessionActivatedProps, StagePromptProps};
 use crate::{
-    AgentBackend, ArtifactSource, Checkpoint, Conclusion, DiffSummary, GitIdentity,
+    ActingUser, AgentBackend, ArtifactSource, Checkpoint, Conclusion, DiffSummary, GitIdentity,
     InterviewQuestionRecord, InvalidTransition, ModelRef, ModelUsage, ParallelBranchId,
     PullRequestCreation, PullRequestLink, RunApproval, RunControlAction, RunDiff, RunId,
     RunSandbox, RunSpec, RunStatus, RunTiming, StageCompletion, StageHandler, StageId, StageState,
@@ -64,6 +64,11 @@ pub struct RunProjection {
     /// earlier captures under `blob`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts:             Vec<RunArtifact>,
+    /// The user the run acts for: who asked for its current start. Set by
+    /// each start request that names one; kept by a start no one asked for
+    /// (restart recovery). `None` when nobody acts for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_user:           Option<ActingUser>,
     stages:                    HashMap<StageId, StageProjection>,
 }
 
@@ -756,6 +761,7 @@ impl RunProjection {
             git_identity: None,
             pending_interviews: BTreeMap::new(),
             artifacts: Vec::new(),
+            acting_user: None,
             stages: HashMap::new(),
         }
     }

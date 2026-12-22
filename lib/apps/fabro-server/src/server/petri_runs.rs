@@ -59,7 +59,7 @@ use fabro_petri::secrets::VaultSecrets;
 use fabro_petri::source::RunSource;
 use fabro_petri::{SqliteRunStore, admission, projection, run_graph};
 use fabro_static::EnvVars;
-use fabro_store::platform_records::{RunLifecycleKind, RunLifecycleRecord};
+use fabro_store::platform_records::{ActingUserChange, RunLifecycleKind, RunLifecycleRecord};
 use fabro_types::settings::McpTransport;
 use fabro_types::settings::run::{AcpAgentCatalogEntry, ApprovalMode, McpServerSettings, RunMode};
 use fabro_types::{
@@ -802,6 +802,8 @@ async fn relaunch(state: &Arc<AppState>, run_id: RunId) -> anyhow::Result<Relaun
     };
     let mut start_requested = RunLifecycleRecord::new(RunLifecycleKind::StartRequested);
     start_requested.source = Some("resume".to_string());
+    // No one asked for this start: the run keeps whoever it acted for.
+    start_requested.acting_user = Some(ActingUserChange::Unchanged);
     let runnable = run_records::runnable(RunRunnableSource::StartRequested);
     for record in [start_requested, runnable] {
         run_records::lifecycle(state, run_id, record).await?;

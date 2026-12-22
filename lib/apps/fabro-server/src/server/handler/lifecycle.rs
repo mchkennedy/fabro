@@ -17,6 +17,7 @@ use super::super::{
     delete_run_internal, durable_run_status, load_pending_control, managed_run, parse_run_id_path,
     persist_cancelled_run_status, post, reject_if_archived, run_records,
 };
+use crate::server::acting_user;
 use crate::worker_runtime::WorkerRef;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
@@ -142,6 +143,7 @@ pub(super) async fn queue_run(
         );
     let mut start_requested = RunLifecycleRecord::new(RunLifecycleKind::StartRequested);
     start_requested.source = Some(if resume { "resume" } else { "start" }.to_string());
+    start_requested.acting_user = Some(acting_user::start_change(state, &actor).await);
     let next_status = if approval_required {
         RunStatus::Pending {
             reason: PendingReason::ApprovalRequired,
