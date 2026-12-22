@@ -137,6 +137,7 @@ export const queryKeys = {
   models: {
     list: (provider: string, query: string) =>
       ["models", "list", provider, query] as const,
+    runDefault: () => ["models", "run-default"] as const,
   },
   secrets: {
     list: () => ["secrets", "list"] as const,
