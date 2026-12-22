@@ -35,11 +35,14 @@ mock.restore();
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-function renderPanel(provider: string | null): TestRenderer.ReactTestRenderer {
+function renderPanel(
+  provider: string | null,
+  supported: boolean | null = provider === "daytona" || provider === "boat",
+): TestRenderer.ReactTestRenderer {
   let renderer!: TestRenderer.ReactTestRenderer;
   act(() => {
     renderer = TestRenderer.create(
-      <VncPanel runId="run_1" provider={provider} />,
+      <VncPanel runId="run_1" provider={provider} supported={supported} />,
     );
   });
   mountedRenderers.push(renderer);
@@ -58,10 +61,10 @@ afterEach(() => {
 });
 
 describe("vncSupported", () => {
-  test("only daytona is supported", () => {
-    expect(vncSupported("daytona")).toBe(true);
-    expect(vncSupported("docker")).toBe(false);
-    expect(vncSupported("local")).toBe(false);
+  test("follows the driver's capability in the sandbox details", () => {
+    expect(vncSupported({ vnc_supported: true })).toBe(true);
+    expect(vncSupported({ vnc_supported: false })).toBe(false);
+    expect(vncSupported({})).toBe(false);
     expect(vncSupported(null)).toBe(false);
   });
 });

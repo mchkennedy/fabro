@@ -23,6 +23,7 @@ import {
   sandboxRuntime,
 } from "../lib/run-sandbox-lifecycle";
 import { SANDBOX_STATE_DISPLAY } from "../lib/sandbox-state";
+import { providerLabel } from "../lib/environment-providers";
 import type {
   RunSandbox,
   SandboxDetails,
@@ -45,11 +46,13 @@ export function normalizeSandboxMode(value: string | null): SandboxMode {
   return "terminal";
 }
 
-// VNC is Daytona-only. Hide the tab for other providers so the user never
-// clicks into a guaranteed unsupported state. We only know the provider
-// after sandbox details have loaded; until then, treat VNC as available.
-function vncTabAvailable(provider: string | null | undefined): boolean {
-  return provider === "daytona" || provider == null;
+// The desktop tab follows the driver's capability, from the sandbox
+// details, so the user never clicks into a guaranteed unsupported state.
+// Until the details load, the tab shows.
+export function vncTabAvailable(
+  details: { vnc_supported?: boolean } | null | undefined,
+): boolean {
+  return details == null || details.vnc_supported === true;
 }
 
 const EMPTY_VALUE = "—";
@@ -225,11 +228,7 @@ function OverviewPanel({ details }: { details: SandboxDetails }) {
         <LinkRow
           label="Provider"
           href={status.web_url}
-          text={
-            sandbox.provider === "daytona"
-              ? "Open in Daytona"
-              : `Open in ${sandbox.provider}`
-          }
+          text={`Open in ${providerLabel(sandbox.provider)}`}
         />
       )}
     </Panel>
@@ -459,7 +458,7 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
   // If the URL points at VNC but the loaded provider doesn't support it,
   // fall back to terminal rather than rendering a guaranteed-empty pane.
   const mode: SandboxMode =
-    requestedMode === "vnc" && !vncTabAvailable(provider) ? "terminal" : requestedMode;
+    requestedMode === "vnc" && !vncTabAvailable(details) ? "terminal" : requestedMode;
 
   const setMode = useCallback((next: SandboxMode) => {
     setSearchParams(
@@ -481,10 +480,10 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
       <ModeToggle
         mode={mode}
         onChange={setMode}
-        vncAvailable={vncTabAvailable(provider)}
+        vncAvailable={vncTabAvailable(details)}
       />
     ) : null,
-    [mode, provider, ready, setMode],
+    [mode, details, ready, setMode],
   );
 
   // The outer flex spans from the tab bar's bottom border down to the
@@ -551,7 +550,12 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
               );
             }
             return (
-              <VncPanel runId={params.id} provider={provider} leading={modeToggle} />
+              <VncPanel
+                runId={params.id}
+                provider={provider}
+                supported={details ? details.vnc_supported : null}
+                leading={modeToggle}
+              />
             );
           })()}
         </div>

@@ -26,4 +26,8 @@ import type { SandboxStatus } from './sandbox-status';
 export interface SandboxDetails {
     'sandbox': RunSandboxInstance;
     'status': SandboxStatus;
+    /**
+     * Whether the sandbox\'s driver offers a desktop over VNC.
+     */
+    'vnc_supported': boolean;
 }

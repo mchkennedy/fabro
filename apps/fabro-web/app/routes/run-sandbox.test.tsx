@@ -113,6 +113,7 @@ function sandboxDetails(
       runtime?: Partial<NonNullable<SandboxDetails["sandbox"]["runtime"]>>;
     };
     status?: Partial<SandboxDetails["status"]>;
+    vnc_supported?: boolean;
   } = {},
 ): SandboxDetails {
   const sandbox = overrides.sandbox ?? {};
@@ -150,6 +151,10 @@ function sandboxDetails(
       updated_at:          null,
       ...status,
     },
+    // As the drivers declare it: Daytona and Boat offer a desktop.
+    vnc_supported:
+      overrides.vnc_supported
+      ?? (sandbox.provider === "daytona" || sandbox.provider === "boat"),
   };
 }
 
@@ -425,6 +430,34 @@ describe("RunSandbox route", () => {
     expect(labels).toEqual(["Terminal", "Services", "Filesystem"]);
     const selected = tabs.find((tab) => tab.props["aria-selected"] === true);
     expect(selected?.children.find((c) => typeof c === "string")).toBe("Terminal");
+  });
+
+  test("a Boat sandbox exposes a VNC tab because its driver offers a desktop", () => {
+    currentDetails = sandboxDetails({ sandbox: { provider: "boat" } });
+    const renderer = renderRoute();
+    const tabs = renderer.root.findAll(
+      (node) => node.type === "button" && node.props.role === "tab",
+    );
+    const labels = tabs.map((tab) => tab.children.find((c) => typeof c === "string"));
+    expect(labels).toEqual(["Terminal", "Services", "Filesystem", "VNC"]);
+  });
+
+  test("the VNC tab follows the details, not the provider's name", () => {
+    currentDetails = sandboxDetails({ sandbox: { provider: "daytona" }, vnc_supported: false });
+    const renderer = renderRoute();
+    const tabs = renderer.root.findAll(
+      (node) => node.type === "button" && node.props.role === "tab",
+    );
+    expect(tabs).toHaveLength(3);
+  });
+
+  test("the provider link names Boat", () => {
+    currentDetails = sandboxDetails({
+      sandbox: { provider: "boat" },
+      status:  { web_url: "https://boat.test/sandboxes/bx_fake" },
+    });
+    const renderer = renderRoute();
+    expect(textContent(renderer)).toContain("Open in Boat");
   });
 
   test("Daytona provider exposes a VNC tab", () => {

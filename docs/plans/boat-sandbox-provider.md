@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 in progress: steps 6 to 10 done. The plan text below
+live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1176,3 +1176,33 @@ live):
   (it used to refuse), and refuses only when every file exists. Both packs
   print the Boat next step. The server's project setup renders the same
   files, so it writes the script too.
+- **Step 10, no fixture repository run.** The live part of step 10 (a
+  repository made with `fabro repo init --pack sdlc --yes`, pushed to
+  GitHub, run on a `default` Boat machine) needs a Boat account and a
+  GitHub repository; it was not done.
+- **Step 11, the desktop gate attaches first.** `POST .../sandbox/vnc`
+  attaches to the sandbox (which starts nothing) and answers 501 when the
+  driver has no `vnc()` facet, then reads it as before. The server no
+  longer rewrites the viewer URL: the pinned Daytona driver already returns
+  `/vnc.html?...&autoconnect=true&resize=scale` (`sandbox-driver-daytona`
+  `access.rs:168`), so its URL is unchanged, and Boat's passes through. The
+  response's `port` is still 6080 for every provider; it is a display field.
+- **Step 11, "preview supported" means signed preview URLs.** A service
+  is previewable when the driver declares `access.signed_preview_urls`
+  (URLs that open from anywhere), within Daytona's 3000 to 9999 on Daytona.
+  `access.preview_urls` alone would have turned Docker's localhost port
+  forwards on in the web app, which they were not.
+- **Step 11, `fabro ssh`.** The handler attaches without starting and
+  answers 409 when the driver has neither `ssh()` nor `shell_command()`,
+  or when the sandbox is a host directory (`Isolation::None`, which has a
+  shell command but nothing to reach): Boat's message points at the
+  terminal; Local keeps its old message. `fabro preview` needed no change:
+  it prints Daytona's curl line only when the server returns a token, and
+  Boat's URL carries its own.
+- **Step 11, "Open in Boat" has no URL yet.** The web app labels the link
+  by provider ("Open in Boat"), but it shows only when the driver sets
+  `web_url`, and Boat's documentation gives no dashboard URL for a sandbox,
+  so the Boat driver sets none. Open point for a live account.
+- **Step 11, web.** The VNC tab and panel read `vnc_supported` from the
+  sandbox details (the tab shows while they load, the panel asks nothing
+  until they do).

@@ -15,8 +15,8 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use pebble_coding_agent::sandbox_driver::{display_for_log, resolve_path};
 use sandbox_driver::{
-    FileKind, ListeningPort, PtyOptions, PtySize, Resources, Sandbox, SandboxState, SandboxStatus,
-    Services as _,
+    FileKind, Isolation, ListeningPort, PtyOptions, PtySize, Resources, Sandbox, SandboxState,
+    SandboxStatus, Services as _,
 };
 
 use super::super::{
@@ -41,12 +41,6 @@ const LIST_SANDBOX_SERVICES_FAILURE_LABEL: &str = "sandbox service discovery";
 /// which is among its first records.
 const ACQUISITION_SCAN_PAGE: usize = 200;
 const ACQUISITION_SCAN_PAGES: usize = 5;
-// Daytona's signed preview points at the noVNC service root, which serves a
-// directory listing. Force the iframe to the actual viewer page with
-// autoconnect+scale so the user lands on the desktop, not a file index.
-const VNC_VIEWER_PATH: &str = "/vnc.html";
-const VNC_VIEWER_AUTOCONNECT: (&str, &str) = ("autoconnect", "true");
-const VNC_VIEWER_RESIZE: (&str, &str) = ("resize", "scale");
 
 /// The provider-side steps behind a VNC preview, so the response shaping can
 /// be tested without a sandbox.
@@ -175,6 +169,7 @@ async fn describe_run_sandbox(
     Ok(SandboxDetails {
         sandbox: record,
         status,
+        vnc_supported: sandbox.vnc().is_some(),
     })
 }
 
@@ -556,12 +551,15 @@ async fn create_ssh_access(
         Err(response) => return response,
     };
 
-    if record.provider == SandboxProviderKind::LOCAL {
-        return ApiError::new(
-            StatusCode::CONFLICT,
-            "Sandbox provider does not support access commands.",
-        )
-        .into_response();
+    // Look for a way in before starting anything: a sandbox with none must
+    // not be woken, and billed, only to be refused.
+    match state.attach_run_sandbox(&record, id).await {
+        Ok(sandbox) => {
+            if let Some(message) = no_ssh_access_message(sandbox.as_ref()) {
+                return ApiError::new(StatusCode::CONFLICT, message).into_response();
+            }
+        }
+        Err(err) => return ApiError::from(err).into_response(),
     }
     // Asking for a way in starts the sandbox. What happens over the shell is
     // not seen here, so the sandbox stays up for as long as the access lasts.
@@ -601,6 +599,21 @@ async fn create_ssh_access(
     }
 }
 
+/// Why `fabro ssh` cannot reach a sandbox, or `None` when it can: the driver
+/// offers neither SSH nor a shell command. A sandbox with a terminal says to
+/// use it. A host directory has a shell command, but nothing to reach.
+fn no_ssh_access_message(sandbox: &dyn Sandbox) -> Option<&'static str> {
+    let host = sandbox.capabilities().isolation == Isolation::None;
+    if !host && (sandbox.ssh().is_some() || sandbox.shell_command().is_some()) {
+        return None;
+    }
+    Some(if !host && sandbox.pty().is_some() {
+        "This sandbox has no SSH access; use the terminal on the run's Sandbox tab."
+    } else {
+        "Sandbox provider does not support access commands."
+    })
+}
+
 async fn create_sandbox_vnc_preview(
     _auth: RequiredUser,
     State(state): State<Arc<AppState>>,
@@ -614,12 +627,18 @@ async fn create_sandbox_vnc_preview(
         Ok(loaded) => loaded,
         Err(response) => return response,
     };
-    if record.provider != SandboxProviderKind::DAYTONA {
-        return ApiError::new(
-            StatusCode::NOT_IMPLEMENTED,
-            "Sandbox provider does not support VNC previews.",
-        )
-        .into_response();
+    // The driver says whether there is a desktop. Asking a sandbox that has
+    // none must not start it.
+    match state.attach_run_sandbox(&record, id).await {
+        Ok(sandbox) if sandbox.vnc().is_some() => {}
+        Ok(_) => {
+            return ApiError::new(
+                StatusCode::NOT_IMPLEMENTED,
+                "Sandbox provider does not support VNC previews.",
+            )
+            .into_response();
+        }
+        Err(err) => return ApiError::from(err).into_response(),
     }
     let sandbox = match state
         .read_run_sandbox(&projection, &record, DEFAULT_VNC_TTL)
@@ -638,11 +657,12 @@ async fn build_vnc_preview_response(
     provider: &SandboxProviderKind,
     sandbox: &impl VncSandbox,
 ) -> Result<VncPreviewResponse, Response> {
+    // Each driver returns the finished viewer URL (Daytona's already points
+    // at noVNC's page with autoconnect; Boat's is its own desktop page), so
+    // it is passed through as given.
     let url = sandbox
         .vnc_viewer_url()
         .await
-        .map_err(|err| ApiError::new(StatusCode::CONFLICT, format!("{err:#}")).into_response())?;
-    let url = vnc_viewer_url(&url)
         .map_err(|err| ApiError::new(StatusCode::CONFLICT, format!("{err:#}")).into_response())?;
     Ok(VncPreviewResponse {
         expires_in_secs: NonZeroU64::new(
@@ -654,37 +674,6 @@ async fn build_vnc_preview_response(
         provider: provider.to_string(),
         url,
     })
-}
-
-/// Pins the viewer URL to the noVNC page with autoconnect and scaling. The
-/// provider already points at the viewer; this makes the query idempotent
-/// so a URL that already carries the viewer parameters is not duplicated.
-fn vnc_viewer_url(signed_url: &str) -> anyhow::Result<String> {
-    // Internal URL manipulation, not logging — `DisplaySafeUrl` is for
-    // logging/error boundaries. The signed URL may carry a credential, so
-    // the parse-failure message intentionally omits it.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "internal url manipulation; redaction handled by omitting the URL from error messages"
-    )]
-    let mut url = url::Url::parse(signed_url).context("Failed to parse signed VNC URL")?;
-    let preserved: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(key, _)| key != VNC_VIEWER_AUTOCONNECT.0 && key != VNC_VIEWER_RESIZE.0)
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    url.set_path(VNC_VIEWER_PATH);
-    url.set_query(None);
-    {
-        let mut pairs = url.query_pairs_mut();
-        for (key, value) in &preserved {
-            pairs.append_pair(key, value);
-        }
-        pairs
-            .append_pair(VNC_VIEWER_AUTOCONNECT.0, VNC_VIEWER_AUTOCONNECT.1)
-            .append_pair(VNC_VIEWER_RESIZE.0, VNC_VIEWER_RESIZE.1);
-    }
-    Ok(url.into())
 }
 
 async fn list_sandbox_files(
@@ -765,8 +754,9 @@ async fn list_sandbox_services(
             .into_response();
         }
     };
+    let signed_previews = sandbox.capabilities().access.signed_preview_urls;
     Json(SandboxServiceListResponse {
-        data: services_from_ports(ports, &provider),
+        data: services_from_ports(ports, &provider, signed_previews),
     })
     .into_response()
 }
@@ -775,12 +765,14 @@ async fn list_sandbox_services(
 fn services_from_ports(
     ports: Vec<ListeningPort>,
     provider: &SandboxProviderKind,
+    signed_previews: bool,
 ) -> Vec<SandboxService> {
     let mut services = BTreeMap::<u16, SandboxService>::new();
     for listener in ports {
         push_service(
             &mut services,
             provider,
+            signed_previews,
             listener.port,
             listener.address,
             listener.process,
@@ -798,6 +790,7 @@ fn sorted_services(services: BTreeMap<u16, SandboxService>) -> Vec<SandboxServic
 fn push_service(
     services: &mut BTreeMap<u16, SandboxService>,
     provider: &SandboxProviderKind,
+    signed_previews: bool,
     port: u16,
     address: String,
     process: Option<String>,
@@ -806,7 +799,7 @@ fn push_service(
         port,
         addresses: Vec::new(),
         processes: Vec::new(),
-        preview_supported: preview_supported(provider, port),
+        preview_supported: preview_supported(provider, signed_previews, port),
     });
     push_unique(&mut service.addresses, address);
     if let Some(process) = process {
@@ -814,8 +807,11 @@ fn push_service(
     }
 }
 
-fn preview_supported(provider: &SandboxProviderKind, port: u16) -> bool {
-    *provider == SandboxProviderKind::DAYTONA && (3000..=9999).contains(&port)
+/// Whether the web app offers a preview for a port: when the driver hands
+/// out URLs that open from anywhere (a Docker port forward is only on the
+/// server's host), within Daytona's documented port range on Daytona.
+fn preview_supported(provider: &SandboxProviderKind, signed_previews: bool, port: u16) -> bool {
+    signed_previews && (*provider != SandboxProviderKind::DAYTONA || (3000..=9999).contains(&port))
 }
 
 fn push_unique(values: &mut Vec<String>, value: String) {
@@ -949,6 +945,40 @@ mod tests {
 
     use super::*;
 
+    async fn a_stopped_boat_sandbox(
+        fake: &sandbox_driver_boat::fake_boat::FakeBoat,
+    ) -> Arc<dyn Sandbox> {
+        use sandbox_driver::SandboxProvider as _;
+        let provider = fake.provider();
+        let spec = sandbox_driver::SandboxSpec::new(sandbox_driver::SandboxSource::Snapshot {
+            id: sandbox_driver::SnapshotId::try_new(sandbox_driver_boat::BASE_SNAPSHOT.to_owned())
+                .unwrap(),
+        });
+        let created = provider.create(&spec, None).await.unwrap();
+        created.stop().await.unwrap();
+        provider.attach(created.id(), None).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn ssh_to_a_stopped_boat_sandbox_points_at_the_terminal_without_starting_it() {
+        let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+        let sandbox = a_stopped_boat_sandbox(&fake).await;
+
+        assert_eq!(
+            no_ssh_access_message(sandbox.as_ref()),
+            Some("This sandbox has no SSH access; use the terminal on the run's Sandbox tab.")
+        );
+        assert!(fake.requests_to("POST", "/resume").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_boat_sandbox_offers_its_desktop() {
+        let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+        let sandbox = a_stopped_boat_sandbox(&fake).await;
+        assert!(sandbox.vnc().is_some());
+        assert!(sandbox.capabilities().access.signed_preview_urls);
+    }
+
     #[test]
     fn terminal_control_accepts_resize_and_close() {
         assert_eq!(
@@ -1048,6 +1078,7 @@ mod tests {
                 ListeningPort::new(5173, "0.0.0.0:5173"),
             ],
             &SandboxProviderKind::DAYTONA,
+            true,
         );
 
         assert_eq!(services, vec![
@@ -1073,12 +1104,26 @@ mod tests {
     }
 
     #[test]
-    fn preview_support_is_daytona_only_for_documented_range() {
-        assert!(!preview_supported(&SandboxProviderKind::DAYTONA, 2500));
-        assert!(preview_supported(&SandboxProviderKind::DAYTONA, 3000));
-        assert!(preview_supported(&SandboxProviderKind::DAYTONA, 9999));
-        assert!(!preview_supported(&SandboxProviderKind::DAYTONA, 10000));
-        assert!(!preview_supported(&SandboxProviderKind::DOCKER, 3000));
+    fn preview_support_follows_the_drivers_signed_urls() {
+        assert!(!preview_supported(
+            &SandboxProviderKind::DAYTONA,
+            true,
+            2500
+        ));
+        assert!(preview_supported(&SandboxProviderKind::DAYTONA, true, 3000));
+        assert!(preview_supported(&SandboxProviderKind::DAYTONA, true, 9999));
+        assert!(!preview_supported(
+            &SandboxProviderKind::DAYTONA,
+            true,
+            10000
+        ));
+        assert!(!preview_supported(
+            &SandboxProviderKind::DOCKER,
+            false,
+            3000
+        ));
+        assert!(preview_supported(&SandboxProviderKind::BOAT, true, 80));
+        assert!(preview_supported(&SandboxProviderKind::BOAT, true, 12000));
     }
 
     struct FakeVncSandbox {
@@ -1121,30 +1166,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn vnc_viewer_url_replaces_path_and_appends_viewer_query() {
-        let url = super::vnc_viewer_url("https://6080-preview.example.test/").expect("parse");
-        assert_eq!(
-            url,
-            "https://6080-preview.example.test/vnc.html?autoconnect=true&resize=scale"
-        );
-    }
+    #[tokio::test]
+    async fn a_boat_desktop_url_is_passed_through_as_boat_gives_it() {
+        let sandbox = FakeVncSandbox {
+            error:      None,
+            viewer_url: "https://desktop.boat.test/s/abc?_token=fake-token",
+        };
 
-    #[test]
-    fn vnc_viewer_url_preserves_existing_query_params() {
-        // Daytona signed previews can carry tokens or other params; viewer
-        // params must be appended without dropping them.
-        let url =
-            super::vnc_viewer_url("https://6080-preview.example.test/?token=abc").expect("parse");
-        assert_eq!(
-            url,
-            "https://6080-preview.example.test/vnc.html?token=abc&autoconnect=true&resize=scale"
-        );
-    }
+        let response = build_vnc_preview_response(&SandboxProviderKind::BOAT, &sandbox)
+            .await
+            .unwrap();
 
-    #[test]
-    fn vnc_viewer_url_returns_error_for_unparseable_input() {
-        assert!(super::vnc_viewer_url("not a url").is_err());
+        assert_eq!(
+            response.url,
+            "https://desktop.boat.test/s/abc?_token=fake-token"
+        );
+        assert_eq!(response.provider, "boat");
     }
 
     #[tokio::test]
@@ -1159,18 +1196,6 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(response.status(), StatusCode::CONFLICT);
-    }
-
-    #[test]
-    fn vnc_viewer_url_does_not_duplicate_viewer_parameters() {
-        let url = super::vnc_viewer_url(
-            "https://6080-preview.example.test/vnc.html?token=abc&autoconnect=true&resize=scale",
-        )
-        .expect("parse");
-        assert_eq!(
-            url,
-            "https://6080-preview.example.test/vnc.html?token=abc&autoconnect=true&resize=scale"
-        );
     }
 }
 

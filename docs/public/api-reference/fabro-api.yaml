@@ -21158,11 +21158,15 @@ components:
       required:
         - sandbox
         - status
+        - vnc_supported
       properties:
         sandbox:
           $ref: "#/components/schemas/RunSandboxInstance"
         status:
           $ref: "#/components/schemas/SandboxStatus"
+        vnc_supported:
+          type: boolean
+          description: Whether the sandbox's driver offers a desktop over VNC.
 
     SandboxInfo:
       description: One sandbox of fabro's provider-backed inventory, as the provider fabro connected it through and the sandbox driver's status.

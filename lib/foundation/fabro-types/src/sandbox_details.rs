@@ -7,8 +7,11 @@ use crate::RunSandboxInstance;
 /// sandbox driver reports for it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxDetails {
-    pub sandbox: RunSandboxInstance,
-    pub status:  SandboxStatus,
+    pub sandbox:       RunSandboxInstance,
+    pub status:        SandboxStatus,
+    /// Whether the sandbox's driver offers a desktop over VNC.
+    #[serde(default)]
+    pub vnc_supported: bool,
 }
 
 #[cfg(test)]
@@ -53,6 +56,7 @@ mod tests {
                 retained:          None,
             },
             status,
+            vnc_supported: false,
         };
 
         let value = serde_json::to_value(&details).unwrap();
