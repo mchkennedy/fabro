@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0, 1 and 2 done; step 6 done.
+phases 0, 1 and 2 done; steps 6 and 7 done.
 
 ## Problem
 
@@ -1017,4 +1017,44 @@ Petri, section 7:
   pass (`project_run_pass`).
 - "Running as" is a cell of the run summary panel, shown only when the run
   acts for someone.
+
+### Step 7: the check in Petri
+
+Built on the Petri worktree branch `fabro/acp-user-credentials` (commits
+`f072bd01`, `efaf4734`), which Fabro reaches through a temporary
+`[patch]` of path entries in its own commit, in place of a fork bump. The
+owner must push that branch and pin it before merging.
+
+- The check is made at the top of the agent and prompt steps, once per
+  attempt, as Phase 0 found, not inside `spawn_acp`. On `UseApi` the step
+  clears its `acp` value too, since the API path refuses a config that
+  still names an agent.
+- The account is a new progress event, `attractor.acp.account { node,
+  firing, attempt, agent, account }`, emitted when the host admits the
+  agent, rather than a field on an existing event: no existing ACP event is
+  emitted exactly once per start. The fallback event is
+  `agent.backend.fallback { node, firing, attempt, agent, reason, model }`.
+  `agent` is the catalog id when there is one, else the agent's program.
+- The fallback route is the launch's model and provider, else the graph's
+  `default_model` and `default_provider`, else `[run.model]`, with
+  `[run.model]`'s effort and the fallback chains: what an API node naming no
+  model gets. A refused stage with no route fails with `acp_unavailable`;
+  the lowering always writes one, so only a graph lowered before this
+  change can hit that.
+- Hooks are not given the run's `SecretProvider`. The hook service has no
+  handle on the run's secrets (they belong to the runtime, set after
+  `register`), so instead the host's `Start.env` carries every value the
+  hook's agent needs: it is applied over the agent's own environment, so it
+  replaces a slot's `$secret` reference of the same name, and the hook's
+  output is masked over those values. Fabro's check (step 9) must therefore
+  put the slot values, not only `HOME`, into `Start.env`; for a step they
+  duplicate what the reference resolves to, which is harmless.
+- A refused ACP hook runs as the API hook of its kind on the default hook
+  model (`haiku`), not on a fallback route: hooks are lowered as settings,
+  with no route beside them. Hooks emit neither the account nor the fallback
+  event; their record already names the backend each hook ran on.
+- Petri's own tests need the sandbox-driver plugins
+  (`PETRI_SANDBOX_HOST_PLUGIN`, `PETRI_SANDBOX_DOCKER_PLUGIN`, as
+  `mise run test` sets them) and `--all-features`; without them 180 of the
+  changed crates' tests fail on the base commit too.
 
