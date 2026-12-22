@@ -1,0 +1,42 @@
+---
+title: "Your own account for ACP agents"
+date: "2026-12-22"
+---
+
+An [ACP agent](/agents/acp) now signs in with the account of the person a run
+works for, not one credential the whole server shares. Each user stores their
+own, and a run they start, resume, own or trigger uses it.
+
+- **Per-user credentials.** An admin names an agent's credential slots, such as
+  `CLAUDE_CODE_OAUTH_TOKEN` (`credential_env` in
+  `[server.acp.agents.<id>]`, or **Credentials** on the agent's form). Each user
+  fills them under **Profile → ACP credentials** or with
+  `fabro acp credentials set <agent> <NAME>`. Nobody can read a value back. An
+  agent that needs no account declares `credentials = "none"`. See
+  [Per-user credentials](/agents/acp#per-user-credentials).
+- **Fallback to the API agent.** When the agent is not available to the user a
+  run acts for, its ACP stages run on the run's `[run.model]` instead, and the
+  run page says how many and why. The run shows who it is running as, and
+  `fabro run`, `fabro resume` and the retry dialog warn beforehand.
+- **Admins.** Only an admin may change ACP agents, environments, MCP servers
+  and server secrets. The first GitHub user to sign in becomes one unless
+  `[server.auth] admins` names someone; `fabro user list` and
+  `fabro user admin grant|revoke` manage the rest. See
+  [Admins](/administration/server-configuration#admins).
+- **Owners.** An automation runs as its [owner](/execution/automations#owners),
+  a GitHub-triggered run as its sender or the project's
+  [run-as user](/core-concepts/projects#run-as-user), and a Slack-started run
+  as the Fabro user who [linked](/integrations/slack#link-your-slack-user) their
+  Slack user with `@Fabro link`.
+- **Ask Fabro, titles and pull requests.** An ACP Ask Fabro conversation runs on
+  its starter's credentials and is theirs alone. Run titles and pull request
+  text use the acting user's credentials, else the API. **Detect models** uses
+  yours.
+- **Upgrading.** A credential found in an agent's `env` becomes the dev user's
+  on a server whose only sign-in is the dev token. With GitHub sign-in it is
+  deleted, and **Settings → ACP agents** asks each user to connect their own.
+  `fabro doctor` warns about credentials more than one user's runs can reach.
+- **API.** New `/api/v1/user/acp-credentials`, `/api/v1/users`,
+  `/api/v1/user/slack-link`, `/api/v1/automations/{id}/owner`,
+  `/api/v1/projects/{id}/run-as` and `/api/v1/settings/acp-shared-credentials`
+  endpoints.

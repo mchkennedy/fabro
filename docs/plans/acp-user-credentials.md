@@ -4,9 +4,9 @@ Spec: none. The requirements are in this plan.
 
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
-of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0 to 3 done (steps 0 to 10); phase 4 done (steps 11 to 13); phase 5 done
-(steps 14 to 16); phase 6 under way (step 17 done).
+of 2026-12-22 (see Owner decisions). Built on `feat/acp-user-credentials`:
+all steps done (phases 0 to 6, steps 0 to 18). Not pushed; the Petri
+`[patch]` still points at the local fork branch (see Step 7).
 
 ## Problem
 
@@ -1310,3 +1310,19 @@ owner must push that branch and pin it before merging.
 - `tests/it/api/users.rs` became `pub(crate)` so the scenario reuses its
   sign-in helpers.
 
+### Step 18: docs and changelog
+
+- `docs/public/reference/cli.mdx` is generated (`cargo dev docs refresh`,
+  checked in CI by `cargo dev docs check`), so `fabro user` and
+  `fabro acp credentials` were added by regenerating it, not by hand.
+- `docs/internal/user-flags-plan.md` already had its section from step 1;
+  it is unchanged here.
+- `acp-sandbox-image.mdx` now stores the token in the user's slot with
+  `fabro acp credentials set` and names the agent by `id`. The smoke test's
+  `test -n "$CLAUDE_CODE_OAUTH_TOKEN"` check is gone: the value reaches the
+  agent's process, not the container, so a command stage cannot see it. The
+  environment-secret setup is kept as the single-user (dev-token-only) case.
+- `server-configuration.mdx` also gained `credential_env` and `credentials`
+  in the `[server.acp.agents.<id>]` table.
+- The changelog page is `2026-12-22.mdx`, added to the December group of
+  `docs.json`.

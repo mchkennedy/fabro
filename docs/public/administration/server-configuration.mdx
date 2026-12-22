@@ -351,8 +351,10 @@ model = "Gemini 4 Neon"
 | `model` | The agent's default model, as a value the agent offers | the agent's own |
 | `reasoning_effort` | The agent's default reasoning effort | the agent's own |
 | `read_only_mode` | A session mode Ask Fabro selects, such as `plan` | none |
+| `credential_env` | The environment variables that carry the agent's account credential, such as `["CLAUDE_CODE_OAUTH_TOKEN"]`: slots each user fills with their own value | `[]` |
+| `credentials` | `per_user`, or `none` for an agent that needs no account | `per_user` |
 
-`env` values in `config` are stored in the file as written. Prefer an [environment's](/reference/user-configuration) secrets for credentials.
+`env` values in `config` are stored in the file as written. A `credential_env` name may not also be in `env`, and `env` may not hold a known credential name such as `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`: a value written there is used once to seed the dev user's credential on a server whose only sign-in is the dev token, and is otherwise ignored with a startup warning. See [Per-user credentials](/agents/acp#per-user-credentials).
 
 ### `[server.integrations.github]` section
 
