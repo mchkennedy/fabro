@@ -43,8 +43,10 @@ const MAX_LABELS: usize = 20;
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BoatProviderConfig {
-    /// A Boat machine size (`small`, `default`, `large`, `xlarge`). Without
-    /// one the smallest size that covers the spec's resources is used.
+    /// A Boat machine size (`small`, `default`, `large`, `xlarge`), written
+    /// `"type"` as in Boat's create request. Without one the smallest size
+    /// that covers the spec's resources is used.
+    #[serde(rename = "type", alias = "size")]
     pub size:            Option<String>,
     /// Makes a create retried after a lost answer return the same sandbox.
     /// Hosts pass something stable per run and scope; without one a fresh
@@ -609,6 +611,15 @@ mod tests {
         resources.cpu_cores = Some(6);
         let plan = plan_create(&spec().resources(resources)).unwrap();
         assert_eq!(plan.request.machine_type.as_deref(), Some("large"));
+    }
+
+    #[test]
+    fn a_named_size_comes_as_type() {
+        let plan =
+            plan_create(&spec().provider_config(serde_json::json!({"type": "large"}))).unwrap();
+        assert_eq!(plan.request.machine_type.as_deref(), Some("large"));
+        assert!(plan_create(&spec().provider_config(serde_json::json!({"type": "huge"}))).is_err());
+        assert!(plan_create(&spec().provider_config(serde_json::json!({"cpu": 2}))).is_err());
     }
 
     #[test]

@@ -2,9 +2,12 @@
 
 Spec: none. The requirements are in this plan.
 
-Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
+Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
+account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
+live tests are written and not run. Phase 2 not started. The plan text below
+is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
-of 2026-12-22 (see Owner decisions). Not built. Facts about Boat come from
+of 2026-12-22 (see Owner decisions). Facts about Boat come from
 `https://docs.boat.dev/llms.txt`, the API reference pages and `limits.md`,
 `ssh-access.md` and `machines/tools.md`, read on 2026-12-22. Nothing here was
 checked against a live Boat account; phase 0 does that.
@@ -902,4 +905,106 @@ See Alternatives and Assumption 1.
 
 ## Deviations
 
-Filled in during implementation.
+Recorded during implementation, in the order they came up.
+
+### Phase 0 was skipped
+
+No Boat account was available, and creating sandboxes bills the owner, so
+the live API was never called. `fake_boat` was built from the shapes in
+Boat's published OpenAPI document (`/openapi/boat-v1.yaml`) and the guides,
+not from recorded responses. The driver handles each undocumented behaviour
+either way, and `fake_boat` can play each side. Still to settle against a
+live account (`cargo nextest run -p sandbox-driver-boat --profile e2e
+--run-ignored only` with `BOAT_API_KEY` set runs the conformance battery
+live):
+
+- create with labels, `noEnv`, an `Idempotency-Key` and no `network`: that
+  a retried create with the same key returns the same sandbox, and that a
+  label key containing `/` (`sandbox-driver/working-directory`) is accepted;
+- whether a second `POST .../sshkey` keeps the first key. The docs say a key
+  "stays in `~/.ssh/authorized_keys`" across stop, resume and fork, which
+  suggests keys accumulate. The derived key does not depend on it
+  (`fake_boat` has `KeyMode::Append` and `Replace`; both are tested);
+- the host key after a resume inside 10 minutes and after it. The docs say
+  every resume has a new host key; the driver registers again and pins
+  whatever comes back, and both cases are tested against the fake;
+- whether `sshEndpoint` is set (it is documented only for machines with no
+  public IPv4) and that the user is `user`;
+- `sandbox_restoring` and `sandbox_securing` answers from `sshkey` in the
+  first seconds of a start: the driver retries connecting for 90 seconds and
+  asks for the endpoint again each round, but which status code they come
+  with is not documented;
+- a command with streamed stdin idle past 10 minutes with keep-alives (30 s,
+  4 missed allowed), and more than 10 channels at once (8 per connection);
+- `setsid` on Boat's image and a group signal from a second channel against
+  a process that ignores SIGTERM;
+- SFTP outside `/home/user`, and SFTP's `posix-rename` extension;
+- whether an SSH session sees the variables of Boat's `env` (the driver
+  never sends `env`; see below);
+- `POST .../host` with `localhost: true`, and `desktop?vnc=1` while
+  provisioning;
+- whether `boat-base` is a valid id for Boat to ignore (the driver never
+  sends it: it means no `from`);
+- `usage` with `include`, `metrics`, `usage?groupBy=label:petri.run` and
+  usage after a delete (phase 5);
+- the exact error codes used for a missing sandbox (`404`; the driver reads
+  only the status) and for a stopped one (`409`).
+
+### Phase 1
+
+- **`fake_boat` landed with step 4, not step 2.** Its machines are SSH and
+  SFTP servers (russh's server side, in test-support code), and it hands out
+  a ready provider, so it needs the transport and the provider first.
+- **Health also calls `GET /me`.** `/limits` carries a `teamId` only for an
+  organization's wallet and no user id at all. Health returns
+  `team:<teamId>` when there is one, else `user:<login>` from `/me`. It
+  still never opens SSH and never starts a machine.
+- **The sandbox's environment is a file, not Boat's `env`.** `SandboxSpec.env`
+  is written at create to `$HOME/.sandbox-driver-boat/env` (mode `0600`,
+  NUL-separated) over SFTP, and every command's wrapper loads it. Boat's
+  API returns only variable names, so an `attach` from another process
+  could not recover the values, and `noEnv: true` keeps Boat's own
+  variables out. Per-command environment is still on the command line, as
+  planned.
+- **The working directory is recorded in a label.** With no `cwd`, the
+  driver makes `$HOME/workspace` (`/home/user/workspace` on Boat) and
+  records the resolved path in the label `sandbox-driver/working-directory`,
+  so `attach` finds it; a missing label means `/home/user/workspace`. It
+  takes one of Boat's 20 label slots, and `set_labels` keeps it.
+- **The idempotency key comes from `provider_config.idempotency_key`.** The
+  driver cannot derive the run and scope itself. Phase 2 passes them;
+  without one the driver makes a random key per call.
+- **The size key is `provider_config.type`** as section 5 says, with `size`
+  accepted as an alias. With no size and no CPU or memory the size is
+  `default`.
+- **Delete waits at most 2 minutes** for the deletion operation, then
+  returns: Boat drops the sandbox from every list as soon as the operation
+  exists.
+- **Registering after a start is lazy.** `start()` forgets the endpoint and
+  every connection; the next command registers the key and pins the host
+  key Boat returns. When a connection cannot be made, the driver also asks
+  Boat for the endpoint again, because a resumed sandbox may be on a new
+  machine with a new address.
+- **Network modes on update.** Boat's modes are `open`, `deny`, `allow` and
+  `environment`. On create an open or default policy sends no `network`, as
+  planned; `update_network` sends `open` for `AllowAll` and `environment`
+  for the provider default.
+- **No separate `access.rs`.** Preview URLs and VNC are on the handle in
+  `sandbox.rs`. `usage.rs` belongs to phase 5.
+- **Preview URLs in the fake.** The conformance battery tests reachability
+  only for a URL on this computer, so `fake_boat` answers
+  `http://127.0.0.1:<port>/` by default. A driver test switches it to
+  Boat's own `https://...?_token=` shape and checks the URL is passed
+  through with no headers.
+- **The keep-alive test** connects in real time and then pauses Tokio's
+  clock for fifteen minutes, because SSH's handshake cannot run under a
+  paused clock.
+- **`Cargo.lock`**: russh 0.66 (with the `aws-lc-rs` backend, no default
+  features) and russh-sftp 4 bring 52 new packages and raise 27 existing
+  ones to the versions they need, among them tokio 1.49 to 1.55, bytes
+  1.11 to 1.12, serde 1.0.228 to 1.0.230 and libc 0.2.182 to 0.2.192.
+- **nextest**: the crate's conformance binary gets 2 minutes and the driver
+  binary 30 seconds. Both run in a `boat-fake` test group of one thread:
+  the fake's machines are this computer, and the conformance services
+  check, which uses a fixed port and times a process's exit, failed once
+  while the driver tests ran beside it.

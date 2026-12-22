@@ -14,6 +14,14 @@ leak-timeout = "500ms"
 
     # The Boat driver's conformance battery runs every check against
     # fake_boat, over a real SSH server on localhost, one sandbox per check.
+    # fake_boat's machines are this computer: the conformance battery's
+    # services check owns a fixed port and times a process's exit, so it
+    # does not share the machine with the driver tests.
+    [[profile.default.overrides]]
+    filter = "package(sandbox-driver-boat) & binary(conformance)"
+    slow-timeout = { period = "30s", terminate-after = 4 }
+    test-group = "boat-fake"
+
     # Driver tests against fake_boat start a local SSH server per sandbox and
     # run real commands through it.
     [[profile.default.overrides]]
