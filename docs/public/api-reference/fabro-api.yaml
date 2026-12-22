@@ -13,6 +13,8 @@ tags:
     description: External provider callbacks and integration endpoints
   - name: Auth
     description: Browser authentication
+  - name: Users
+    description: The users of the server and who is an admin
   - name: Runs
     description: Run management operations
   - name: Automations
@@ -6251,6 +6253,81 @@ paths:
 
   # ── Secrets ──────────────────────────────────────────────────────────
 
+  /api/v1/users:
+    get:
+      operationId: listUsers
+      tags: [Users]
+      summary: List the server's users
+      description: |
+        Every identity that has signed in, and whether it is an admin and why.
+        Admin only.
+      responses:
+        "200":
+          description: The users
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerUserListResponse"
+        "403":
+          description: The caller is not an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/users/admin:
+    put:
+      operationId: setUserAdmin
+      tags: [Users]
+      summary: Grant or revoke admin
+      description: |
+        Grants or revokes a user's admin row. The identity is in the body
+        because an issuer is a URL. The last admin by row cannot be revoked
+        unless `[server.auth] admins` names someone. Admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetUserAdminRequest"
+      responses:
+        "200":
+          description: The user after the change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerUser"
+        "403":
+          description: The caller is not an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No user has that identity
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The user is the last admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/secrets:
     get:
       operationId: listSecrets
@@ -9830,6 +9907,7 @@ components:
         - provider
         - demoMode
         - flags
+        - is_admin
       properties:
         user:
           $ref: "#/components/schemas/AuthSessionUser"
@@ -9838,6 +9916,12 @@ components:
           example: dev-token
         demoMode:
           type: boolean
+        is_admin:
+          type: boolean
+          description: |
+            The user is an admin of the server: they may change the ACP
+            agents, the default agent for runs, environments, the MCP server
+            catalog and server secrets.
         flags:
           type: array
           description: |
@@ -9849,6 +9933,55 @@ components:
           items:
             type: string
           example: ["releases.plan", "releases.cut", "releases.approve", "releases.rollback", "releases.manage", "releases.integration_branches"]
+
+    ServerUser:
+      description: A user of the server.
+      type: object
+      required: [issuer, subject, login, is_admin, admin_source, first_seen_at]
+      properties:
+        issuer:
+          type: string
+          example: https://github.com
+        subject:
+          type: string
+          example: "583231"
+        login:
+          type: string
+          example: octocat
+        is_admin:
+          type: boolean
+        admin_source:
+          $ref: "#/components/schemas/AdminSource"
+        first_seen_at:
+          type: string
+          format: date-time
+
+    AdminSource:
+      description: |
+        Why a user is an admin: `row` (granted, or the first GitHub user to
+        sign in), `settings` (named in `[server.auth] admins`), or `none`.
+      type: string
+      enum: [none, row, settings]
+
+    ServerUserListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServerUser"
+
+    SetUserAdminRequest:
+      type: object
+      required: [issuer, subject, admin]
+      properties:
+        issuer:
+          type: string
+        subject:
+          type: string
+        admin:
+          type: boolean
 
     AuthSessionsResponse:
       type: object
@@ -21538,6 +21671,11 @@ components:
             $ref: "#/components/schemas/ServerAuthMethod"
         github:
           $ref: "#/components/schemas/ServerAuthGithubSettings"
+        admins:
+          type: array
+          description: Logins that are admins of this server, whatever the users table says.
+          items:
+            type: string
 
     ServerAuthMethod:
       type: string

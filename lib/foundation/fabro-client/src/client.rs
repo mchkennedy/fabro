@@ -793,6 +793,25 @@ impl Client {
         Ok(())
     }
 
+    pub async fn list_users(&self) -> Result<Vec<types::ServerUser>> {
+        let response = self
+            .send_api(|client| async move { client.list_users().send().await })
+            .await?;
+        Ok(response.into_inner().data)
+    }
+
+    pub async fn set_user_admin(
+        &self,
+        body: types::SetUserAdminRequest,
+    ) -> Result<types::ServerUser> {
+        let response = self
+            .send_api(
+                |client| async move { client.set_user_admin().body(body.clone()).send().await },
+            )
+            .await?;
+        Ok(response.into_inner())
+    }
+
     pub async fn list_variables(&self) -> Result<Vec<types::Variable>> {
         let response = self
             .send_api(|client| async move { client.list_variables().send().await })

@@ -24,6 +24,7 @@ api/sessions-api.ts
 api/settings-api.ts
 api/system-api.ts
 api/usage-api.ts
+api/users-api.ts
 api/variables-api.ts
 api/workflow-versions-api.ts
 api/workflows-api.ts
@@ -38,6 +39,7 @@ models/acp-agent-options.ts
 models/acp-agent-settings.ts
 models/acp-agent.ts
 models/acp-stdio-config.ts
+models/admin-source.ts
 models/agent-error-data.ts
 models/agent-error-kind.ts
 models/agent-event-props.ts
@@ -644,6 +646,8 @@ models/server-sandbox-settings.ts
 models/server-scheduler-settings.ts
 models/server-settings.ts
 models/server-storage-settings.ts
+models/server-user-list-response.ts
+models/server-user.ts
 models/server-web-settings.ts
 models/session-detail.ts
 models/session-event-name.ts
@@ -652,6 +656,7 @@ models/session-status.ts
 models/session-summary.ts
 models/session-turn.ts
 models/set-release-carry-over-request.ts
+models/set-user-admin-request.ts
 models/share-measure.ts
 models/skill-activation-source.ts
 models/skill-summary.ts

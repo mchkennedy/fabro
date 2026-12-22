@@ -85,7 +85,7 @@ use fabro_store::platform_records::{
 use fabro_store::{
     ArtifactKey, ArtifactStore, AuthCodeStore, AuthSessionStore, Database, KeyedMutex,
     NodeArtifact, PendingInterviewRecord, RunSessionEventStore, RunSessionRecordStore,
-    RunSummaryStore, StageArtifactEntry, StageId,
+    RunSummaryStore, StageArtifactEntry, StageId, UserStore,
 };
 #[cfg(test)]
 use fabro_types::BlockedReason;
@@ -1410,6 +1410,8 @@ pub(crate) struct AppStores {
     pub(crate) session_events:       Arc<RunSessionEventStore>,
     pub(crate) auth_codes:           Arc<AuthCodeStore>,
     pub(crate) auth_sessions:        Arc<AuthSessionStore>,
+    /// The users who have signed in, and who is an admin by row.
+    pub(crate) users:                Arc<UserStore>,
     pub(crate) automations:          Arc<AutomationStore>,
     pub(crate) projects:             Arc<ProjectStore>,
     pub(crate) releases:             ReleaseStore,
@@ -1439,6 +1441,12 @@ impl AppState {
     #[must_use]
     pub fn test_auth_session_store(&self) -> &Arc<AuthSessionStore> {
         &self.stores.auth_sessions
+    }
+
+    /// Access the users store, so tests can record sign-ins.
+    #[must_use]
+    pub fn test_user_store(&self) -> &Arc<UserStore> {
+        &self.stores.users
     }
 
     /// Access the auth-code store used by this router.
@@ -3189,6 +3197,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let run_summaries = store.run_summary_store();
     let auth_codes = Arc::new(AuthCodeStore::new(db_pool.clone()));
     let auth_sessions = Arc::new(AuthSessionStore::new(db_pool.clone()));
+    let users = Arc::new(UserStore::new(db_pool.clone()));
     let mcp_server_dir = mcp_server_dir_for_active_config(&active_config_path);
     let mcp_server_pool = db_pool.clone();
     let mcp_server_store = Arc::new(
@@ -3380,6 +3389,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             session_events,
             auth_codes,
             auth_sessions,
+            users,
             automations: automation_store,
             projects: project_store,
             releases: release_store,

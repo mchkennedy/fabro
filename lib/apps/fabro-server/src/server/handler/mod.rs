@@ -38,6 +38,7 @@ mod slack;
 mod steer;
 pub(in crate::server) mod system;
 pub(in crate::server) mod usage;
+mod users;
 mod variables;
 mod worker_control;
 mod workflow_versions;
@@ -358,6 +359,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(graph::run_routes())
         .merge(models::routes())
         .merge(secrets::routes())
+        .merge(users::routes())
         .merge(variables::routes())
         .merge(worker_control::routes())
         .merge(workflow_versions::routes())

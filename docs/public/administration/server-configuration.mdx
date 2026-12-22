@@ -153,10 +153,21 @@ Configure how users authenticate with the server.
 | Key | Description | Default |
 |---|---|---|
 | `methods` | Ordered list of enabled bootstrap methods: `dev-token`, `github` | `["dev-token"]` |
+| `admins` | GitHub logins that are admins of this server | `[]` |
 
 When `"dev-token"` is enabled, the API accepts `Authorization: Bearer fabro_dev_...` and the login page can authenticate with the dev token directly.
 
 When `"github"` is enabled, browser users can sign in with GitHub OAuth and receive a session cookie.
+
+#### Admins
+
+Only an admin may change the ACP agents, the default agent for runs, environments, the MCP server catalog and server secrets; every signed-in user can read them. A user is an admin when any of these holds:
+
+- they signed in with the dev token, while `dev-token` is enabled;
+- their GitHub login is in `admins`;
+- an admin granted them admin with `fabro user admin grant <login>` (or `PUT /api/v1/users/admin`).
+
+When `admins` is empty and no user has been granted admin, the first GitHub user to sign in becomes an admin, on a new server and on an upgraded one alike. Set `admins` before upgrading if you do not want that. The last admin by grant cannot be revoked unless `admins` names someone. `fabro user list` shows who is an admin and why.
 
 ### `[server.auth.github]` section
 

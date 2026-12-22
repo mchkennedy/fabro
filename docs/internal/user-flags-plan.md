@@ -1,7 +1,7 @@
 # Users, the admin and feature flags: plan outline
 
-Status: outline. The owner's rules are recorded; the design is not done and
-nothing here is built. It was split out of
+Status: outline. The owner's rules are recorded; the design is not done.
+Section 7 says what `docs/plans/acp-user-credentials.md` built of it. It was split out of
 `docs/internal/release-management-plan.md` (D11), whose six release flags are
 its first consumer.
 
@@ -86,3 +86,34 @@ then lists what the user holds.
 The current test environment signs in with the dev token, where rule 1 makes
 every check pass. It cannot show a user being refused. This plan needs a
 server with `github` sign-in and at least two users to be verified.
+
+## 7. What the ACP user credentials plan built
+
+`docs/plans/acp-user-credentials.md` (phase 1) needed an admin before this
+plan was designed, and built the smallest piece of it, meant to be extended
+rather than replaced:
+
+- **The user record** (question 1): a `users` table keyed by
+  `(identity_issuer, identity_subject)` with `login`, `is_admin` and
+  `first_seen_at_ms`, written on both sign-in paths (the browser's GitHub and
+  dev-token sign-ins, and the CLI's token exchange). `fabro_store::UserStore`.
+  `allowed_usernames` stays the gate for who may sign in at all.
+- **The first user** (question 2): when `[server.auth] admins` is empty and
+  no row is an admin, the first GitHub user to sign in gets `is_admin = 1`,
+  checked and granted in one statement. This holds on an upgraded server as
+  on a new one; the oldest session was not used, because browser sign-ins
+  leave no session row and `auth_sessions` is pruned. The dev-token user is
+  never the first user.
+- **Admin** (question 3) is a column, not a flag, plus two rules that are not
+  rows: the dev-token user is an admin while `dev-token` is enabled (rule 1),
+  and a login in `[server.auth] admins` is one. A second admin is made with
+  `PUT /api/v1/users/admin` or `fabro user admin grant <login>`; the last
+  admin by row cannot be revoked unless `admins` names someone, which is
+  also the recovery path when the only admin is gone.
+- **The check** (question 6): `fabro-server`'s `auth::permissions::permits`,
+  with one permission, `ServerConfigure`. Non-user principals hold nothing.
+  `/auth/me` gains `is_admin`.
+
+Not joined yet: `fabro_release::permits` still answers the release flags on
+its own. Until this plan joins them, the first GitHub user is an admin there
+and still lacks `releases.integration_branches` here.

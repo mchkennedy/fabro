@@ -136,6 +136,9 @@ pub struct ServerAuthLayer {
     pub methods: Option<Vec<ServerAuthMethod>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github:  Option<ServerAuthGithubLayer>,
+    /// Logins that are admins of this server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admins:  Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

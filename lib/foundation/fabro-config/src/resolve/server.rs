@@ -261,6 +261,9 @@ fn resolve_auth(
         github: ServerAuthGithubSettings {
             allowed_usernames: github.allowed_usernames,
         },
+        admins: layer
+            .and_then(|auth| auth.admins.clone())
+            .unwrap_or_default(),
     }
 }
 

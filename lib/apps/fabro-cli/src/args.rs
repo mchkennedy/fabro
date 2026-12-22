@@ -1506,6 +1506,8 @@ pub(crate) enum Commands {
     Parent(ParentNamespace),
     /// Manage server-owned secrets
     Secret(SecretNamespace),
+    /// Manage the server's users
+    User(UserNamespace),
     /// Manage server-owned variables
     Variable(VariableNamespace),
     /// Inspect effective settings
@@ -1626,6 +1628,13 @@ impl Commands {
                 SecretCommand::Rm(_) => "secret rm",
                 SecretCommand::Set(_) => "secret set",
             },
+            Self::User(ns) => match &ns.command {
+                UserCommand::List(_) => "user list",
+                UserCommand::Admin(admin) => match &admin.command {
+                    UserAdminCommand::Grant(_) => "user admin grant",
+                    UserAdminCommand::Revoke(_) => "user admin revoke",
+                },
+            },
             Self::Variable(ns) => match &ns.command {
                 VariableCommand::List(_) => "variable list",
                 VariableCommand::Get(_) => "variable get",
@@ -1733,6 +1742,47 @@ pub(crate) enum SecretCommand {
     Rm(SecretRmArgs),
     /// Set a secret value
     Set(SecretSetArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct UserNamespace {
+    #[command(flatten)]
+    pub(crate) target: ServerTargetArgs,
+
+    #[command(subcommand)]
+    pub(crate) command: UserCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum UserCommand {
+    /// List the server's users and who is an admin (admin only)
+    #[command(alias = "ls")]
+    List(UserListArgs),
+    /// Grant or revoke admin (admin only)
+    Admin(UserAdminNamespace),
+}
+
+#[derive(Args)]
+pub(crate) struct UserListArgs;
+
+#[derive(Args)]
+pub(crate) struct UserAdminNamespace {
+    #[command(subcommand)]
+    pub(crate) command: UserAdminCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum UserAdminCommand {
+    /// Make a user an admin
+    Grant(UserAdminArgs),
+    /// Stop a user being an admin by row
+    Revoke(UserAdminArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct UserAdminArgs {
+    /// The user's login, as `fabro user list` shows it
+    pub(crate) login: String,
 }
 
 #[derive(Args)]

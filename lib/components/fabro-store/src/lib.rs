@@ -15,6 +15,7 @@ mod serializable_projection;
 mod sqlite_row;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod user_store;
 
 pub use artifact_store::{
     ArtifactKey, ArtifactStore, NodeArtifact, StageArtifactEntry, retry_storage_segment,
@@ -44,3 +45,4 @@ pub use run_summary_store::{
     RunSummarySortDirection, RunSummaryStore, RunSummaryVisibility, TaggedRun,
 };
 pub use serializable_projection::SerializableProjection;
+pub use user_store::{SetAdminOutcome, UserRecord, UserStore};

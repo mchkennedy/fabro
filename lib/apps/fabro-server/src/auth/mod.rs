@@ -3,6 +3,7 @@ mod cli_flow;
 mod github_endpoints;
 mod jwt;
 mod keys;
+pub(crate) mod permissions;
 mod translate;
 
 use strum::IntoStaticStr;
