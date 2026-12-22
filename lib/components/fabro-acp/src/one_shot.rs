@@ -243,6 +243,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test compares the agent's HOME with this process's own"
+    )]
     async fn a_launch_on_a_users_credentials_gets_an_empty_home() {
         let agent = ScriptedAcpAgent::new().reply("A short title");
         let mut launch = agent.launch();

@@ -195,6 +195,10 @@ async fn a_slotless_agent_is_the_hosts_own_sign_in_only_on_a_dev_token_only_serv
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test compares the agent's HOME with this process's own"
+)]
 async fn detection_starts_the_agent_on_the_requesters_credentials_or_says_it_needs_them() {
     let (app, state, _dir) = multi_user_app("");
     sign_in(&state, ALICE, false).await;

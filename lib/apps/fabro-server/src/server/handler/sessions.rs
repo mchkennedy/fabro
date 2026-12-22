@@ -406,8 +406,8 @@ async fn submit_turn(
         Ok(context) => context,
         Err(response) => return response,
     };
-    if let Err(response) = acp::ensure_owner(&state, &session, &user) {
-        return response;
+    if let Err(err) = acp::ensure_owner(&state, &session, &user) {
+        return err.into_response();
     }
     let input = request.input;
 

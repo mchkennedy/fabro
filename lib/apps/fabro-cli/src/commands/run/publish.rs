@@ -38,7 +38,9 @@ use fabro_petri::platform_records::PlatformRecords;
 use fabro_petri::source::{SourceCredential, SourceCredentials};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{PlatformRecord, PullRequestCreatedRecord};
-use fabro_types::settings::run::{PullRequestSettings, RunAgentSettings, RunMode};
+use fabro_types::settings::run::{
+    AcpAgentSettings, PullRequestSettings, RunAgentSettings, RunMode,
+};
 use fabro_types::settings::server::GithubIntegrationStrategy;
 use fabro_types::{ActingUser, GitHubRepositorySlug, RunId, RunSpec, RunTarget};
 use fabro_util::error::collect_chain;
@@ -150,10 +152,7 @@ impl SourceCredentials for ReadCredentials {
 pub(super) fn acp_writer(
     agent: &RunAgentSettings,
     acting_user: Option<&ActingUser>,
-    decide: impl FnOnce(
-        &fabro_types::settings::run::AcpAgentSettings,
-        Option<&ActingUser>,
-    ) -> Result<Launch, AcpError>,
+    decide: impl FnOnce(&AcpAgentSettings, Option<&ActingUser>) -> Result<Launch, AcpError>,
 ) -> Result<Option<Launch>, String> {
     fabro_acp::run_agent_settings(agent)
         .map(|settings| decide(settings, acting_user))
@@ -524,7 +523,7 @@ mod tests {
         let mut spec = spec();
         spec.settings.run.agent = RunAgentSettings {
             backend: Some(fabro_types::AgentBackend::Acp),
-            acp: Some(fabro_types::settings::run::AcpAgentSettings {
+            acp: Some(AcpAgentSettings {
                 command: Some("claude-agent-acp".to_string()),
                 catalog_id: Some("claude".into()),
                 ..Default::default()

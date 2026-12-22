@@ -198,7 +198,7 @@ pub(super) fn ensure_owner(
     state: &AppState,
     session: &ProjectedRunSession,
     user: &UserPrincipal,
-) -> Result<(), Response> {
+) -> Result<(), ApiError> {
     if session.record.backend != Some(AgentBackend::Acp) {
         return Ok(());
     }
@@ -219,7 +219,11 @@ pub(super) fn ensure_owner(
                  can continue it. Start your own conversation to ask about this run."
             .to_string(),
     };
-    Err(ApiError::with_code(StatusCode::FORBIDDEN, message, "session_owner_only").into_response())
+    Err(ApiError::with_code(
+        StatusCode::FORBIDDEN,
+        message,
+        "session_owner_only",
+    ))
 }
 
 /// The session's owner, or `dev` for an ownerless session on a server whose
