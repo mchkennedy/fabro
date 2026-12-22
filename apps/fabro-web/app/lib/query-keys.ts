@@ -39,6 +39,7 @@ export const queryKeys = {
   },
   user: {
     acpCredentials: () => ["user", "acp-credentials"] as const,
+    slackLinks: () => ["user", "slack-links"] as const,
   },
   system: {
     info: () => ["system", "info"] as const,

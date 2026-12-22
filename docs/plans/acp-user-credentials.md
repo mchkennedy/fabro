@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0 to 3 done (steps 0 to 10); steps 11 and 12 done.
+phases 0 to 3 done (steps 0 to 10); phase 4 done (steps 11 to 13).
 
 ## Problem
 
@@ -1165,3 +1165,26 @@ owner must push that branch and pin it before merging.
   user, as before. A release the cadence planned (`created_by` is the
   engine) acts for nobody. `CutRequest` is unchanged: `cut` decides from its
   actor and the record.
+
+### Step 13: Slack links
+
+- `user_slack_links` (`2026122303_user_slack_links.sql`) also stores the
+  Slack user's name and the Fabro user's login, so a run started from Slack
+  acts for the linked user without a second lookup and the profile page can
+  name the Slack user. The one-time links are rows of
+  `slack_link_requests`, keyed by the SHA-256 of a random 32-byte token, so
+  a database read does not hand out a working link; they expire after ten
+  minutes and are deleted when used.
+- The store is `fabro-server`'s `slack_links::SlackLinkStore`, beside
+  `SlackThreadStore`, made from the shared pool where it is used.
+- `@fabro link` and `@fabro unlink` work in any channel Fabro is in and are
+  answered with `chat.postEphemeral` (new `SlackClient::post_ephemeral`).
+  Without the web app there is no link to hand out, and the reply says so.
+- The confirmation page (`/slack/link?token=…`) says "Link the Slack user
+  who asked for this link to `<login>`?" and names the Slack user only after
+  confirming: reading the token's Slack user before confirming would need a
+  route the plan does not list.
+- `DELETE /user/slack-link` removes every link of the caller; the profile
+  page's Slack panel (on the ACP credentials page) lists them with Unlink.
+- A Slack-started run acts for the linked user; an unlinked sender's run
+  acts for nobody and the reply in the thread says to write `@fabro link`.

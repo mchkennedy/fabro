@@ -122,6 +122,7 @@ models/completion-tool-choice.ts
 models/completion-tool-definition-kind.ts
 models/completion-tool-definition.ts
 models/conclusion.ts
+models/confirm-slack-link-request.ts
 models/context-window-breakdown-item.ts
 models/context-window-category.ts
 models/context-window-count-method.ts
@@ -668,6 +669,8 @@ models/slack-app-manifest.ts
 models/slack-channel-list-response.ts
 models/slack-channel.ts
 models/slack-integration-settings.ts
+models/slack-link-list-response.ts
+models/slack-link.ts
 models/slack-project-settings.ts
 models/slack-test-message-result.ts
 models/speed.ts

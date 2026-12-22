@@ -58,6 +58,7 @@ pub mod serve;
 pub mod server;
 mod server_secrets;
 mod settings_reconcile;
+mod slack_links;
 mod slack_threads;
 mod spawn_env;
 mod startup;

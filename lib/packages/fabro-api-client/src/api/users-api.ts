@@ -22,6 +22,8 @@ import { DUMMY_BASE_URL, assertParamExists, setApiKeyToObject, setBasicAuthToObj
 // @ts-ignore
 import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError, operationServerMap } from '../base';
 // @ts-ignore
+import type { ConfirmSlackLinkRequest } from '../models';
+// @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
 import type { ServerUser } from '../models';
@@ -31,6 +33,10 @@ import type { ServerUserListResponse } from '../models';
 import type { SetUserAcpCredentialsRequest } from '../models';
 // @ts-ignore
 import type { SetUserAdminRequest } from '../models';
+// @ts-ignore
+import type { SlackLink } from '../models';
+// @ts-ignore
+import type { SlackLinkListResponse } from '../models';
 // @ts-ignore
 import type { UserAcpCredentialAgent } from '../models';
 // @ts-ignore
@@ -42,6 +48,47 @@ import type { UserIdentityRequest } from '../models';
  */
 export const UsersApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * Links the Slack user a one-time link was made for (`@fabro link`) to you. A link works once, for ten minutes.
+         * @summary Confirm a Slack link
+         * @param {ConfirmSlackLinkRequest} confirmSlackLinkRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        confirmUserSlackLink: async (confirmSlackLinkRequest: ConfirmSlackLinkRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'confirmSlackLinkRequest' is not null or undefined
+            assertParamExists('confirmUserSlackLink', 'confirmSlackLinkRequest', confirmSlackLinkRequest)
+            const localVarPath = `/api/v1/user/slack-link/confirm`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(confirmSlackLinkRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * Deletes every value you stored for the agent.
          * @summary Disconnect an ACP agent
@@ -123,6 +170,41 @@ export const UsersApiAxiosParamCreator = function (configuration?: Configuration
             };
         },
         /**
+         * Removes every Slack user linked to you.
+         * @summary Remove your Slack links
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteUserSlackLinks: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/user/slack-link`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Every ACP agent in the catalog, the credential slots it names, which of them you have set, and whether the agent can start for you. Never returns a value.
          * @summary List your ACP credentials
          * @param {*} [options] Override http request option.
@@ -130,6 +212,42 @@ export const UsersApiAxiosParamCreator = function (configuration?: Configuration
          */
         listUserAcpCredentials: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/v1/user/acp-credentials`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The Slack users linked to you. A run one of them starts from Slack acts for you and uses your ACP credentials.
+         * @summary List your Slack links
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listUserSlackLinks: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/user/slack-link`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -290,6 +408,19 @@ export const UsersApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = UsersApiAxiosParamCreator(configuration)
     return {
         /**
+         * Links the Slack user a one-time link was made for (`@fabro link`) to you. A link works once, for ten minutes.
+         * @summary Confirm a Slack link
+         * @param {ConfirmSlackLinkRequest} confirmSlackLinkRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async confirmUserSlackLink(confirmSlackLinkRequest: ConfirmSlackLinkRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SlackLink>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.confirmUserSlackLink(confirmSlackLinkRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UsersApi.confirmUserSlackLink']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Deletes every value you stored for the agent.
          * @summary Disconnect an ACP agent
          * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
@@ -316,6 +447,18 @@ export const UsersApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Removes every Slack user linked to you.
+         * @summary Remove your Slack links
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteUserSlackLinks(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUserSlackLinks(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UsersApi.deleteUserSlackLinks']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Every ACP agent in the catalog, the credential slots it names, which of them you have set, and whether the agent can start for you. Never returns a value.
          * @summary List your ACP credentials
          * @param {*} [options] Override http request option.
@@ -325,6 +468,18 @@ export const UsersApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.listUserAcpCredentials(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UsersApi.listUserAcpCredentials']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The Slack users linked to you. A run one of them starts from Slack acts for you and uses your ACP credentials.
+         * @summary List your Slack links
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listUserSlackLinks(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SlackLinkListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listUserSlackLinks(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UsersApi.listUserSlackLinks']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -376,6 +531,16 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
     const localVarFp = UsersApiFp(configuration)
     return {
         /**
+         * Links the Slack user a one-time link was made for (`@fabro link`) to you. A link works once, for ten minutes.
+         * @summary Confirm a Slack link
+         * @param {ConfirmSlackLinkRequest} confirmSlackLinkRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        confirmUserSlackLink(confirmSlackLinkRequest: ConfirmSlackLinkRequest, options?: RawAxiosRequestConfig): AxiosPromise<SlackLink> {
+            return localVarFp.confirmUserSlackLink(confirmSlackLinkRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Deletes every value you stored for the agent.
          * @summary Disconnect an ACP agent
          * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
@@ -396,6 +561,15 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
             return localVarFp.deleteUserAcpCredentialsForUser(userIdentityRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * Removes every Slack user linked to you.
+         * @summary Remove your Slack links
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteUserSlackLinks(options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteUserSlackLinks(options).then((request) => request(axios, basePath));
+        },
+        /**
          * Every ACP agent in the catalog, the credential slots it names, which of them you have set, and whether the agent can start for you. Never returns a value.
          * @summary List your ACP credentials
          * @param {*} [options] Override http request option.
@@ -403,6 +577,15 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
          */
         listUserAcpCredentials(options?: RawAxiosRequestConfig): AxiosPromise<UserAcpCredentialListResponse> {
             return localVarFp.listUserAcpCredentials(options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The Slack users linked to you. A run one of them starts from Slack acts for you and uses your ACP credentials.
+         * @summary List your Slack links
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listUserSlackLinks(options?: RawAxiosRequestConfig): AxiosPromise<SlackLinkListResponse> {
+            return localVarFp.listUserSlackLinks(options).then((request) => request(axios, basePath));
         },
         /**
          * Every identity that has signed in, and whether it is an admin and why. Admin only.
@@ -442,6 +625,17 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
  */
 export class UsersApi extends BaseAPI {
     /**
+     * Links the Slack user a one-time link was made for (`@fabro link`) to you. A link works once, for ten minutes.
+     * @summary Confirm a Slack link
+     * @param {ConfirmSlackLinkRequest} confirmSlackLinkRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public confirmUserSlackLink(confirmSlackLinkRequest: ConfirmSlackLinkRequest, options?: RawAxiosRequestConfig) {
+        return UsersApiFp(this.configuration).confirmUserSlackLink(confirmSlackLinkRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Deletes every value you stored for the agent.
      * @summary Disconnect an ACP agent
      * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
@@ -464,6 +658,16 @@ export class UsersApi extends BaseAPI {
     }
 
     /**
+     * Removes every Slack user linked to you.
+     * @summary Remove your Slack links
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteUserSlackLinks(options?: RawAxiosRequestConfig) {
+        return UsersApiFp(this.configuration).deleteUserSlackLinks(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Every ACP agent in the catalog, the credential slots it names, which of them you have set, and whether the agent can start for you. Never returns a value.
      * @summary List your ACP credentials
      * @param {*} [options] Override http request option.
@@ -471,6 +675,16 @@ export class UsersApi extends BaseAPI {
      */
     public listUserAcpCredentials(options?: RawAxiosRequestConfig) {
         return UsersApiFp(this.configuration).listUserAcpCredentials(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The Slack users linked to you. A run one of them starts from Slack acts for you and uses your ACP credentials.
+     * @summary List your Slack links
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listUserSlackLinks(options?: RawAxiosRequestConfig) {
+        return UsersApiFp(this.configuration).listUserSlackLinks(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

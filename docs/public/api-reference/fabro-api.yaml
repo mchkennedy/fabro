@@ -6446,6 +6446,61 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/user/slack-link:
+    get:
+      operationId: listUserSlackLinks
+      tags: [Users]
+      summary: List your Slack links
+      description: |
+        The Slack users linked to you. A run one of them starts from Slack
+        acts for you and uses your ACP credentials.
+      responses:
+        "200":
+          description: Your Slack links
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackLinkListResponse"
+    delete:
+      operationId: deleteUserSlackLinks
+      tags: [Users]
+      summary: Remove your Slack links
+      description: Removes every Slack user linked to you.
+      responses:
+        "204":
+          description: Your Slack links were removed
+
+  /api/v1/user/slack-link/confirm:
+    post:
+      operationId: confirmUserSlackLink
+      tags: [Users]
+      summary: Confirm a Slack link
+      description: |
+        Links the Slack user a one-time link was made for (`@fabro link`) to
+        you. A link works once, for ten minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmSlackLinkRequest"
+      responses:
+        "200":
+          description: The Slack user is linked to you
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackLink"
+        "422":
+          description: The link was used, has expired or is not one Fabro made
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/user/acp-credentials:
     get:
       operationId: listUserAcpCredentials
@@ -10386,6 +10441,49 @@ components:
             $ref: "#/components/schemas/UserAcpCredentialSlot"
         status:
           $ref: "#/components/schemas/AcpCredentialStatus"
+
+    SlackLink:
+      description: A Slack user linked to you. Runs they start from Slack act for you.
+      type: object
+      additionalProperties: false
+      required:
+        - team_id
+        - slack_user_id
+        - linked_at
+      properties:
+        team_id:
+          type: string
+          example: T0123
+        slack_user_id:
+          type: string
+          example: U0456
+        slack_user_name:
+          type: string
+          example: ada
+        linked_at:
+          type: string
+          format: date-time
+
+    SlackLinkListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SlackLink"
+
+    ConfirmSlackLinkRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+      properties:
+        token:
+          type: string
+          description: The token of the one-time link `@fabro link` handed out.
 
     UserAcpCredentialListResponse:
       type: object

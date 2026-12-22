@@ -16,6 +16,7 @@ const actualQueries = await import("../lib/queries");
 mock.module("../lib/queries", () => ({
   ...actualQueries,
   useUserAcpCredentials: () => ({ data: currentResponse, error: undefined }),
+  useUserSlackLinks: () => ({ data: { data: [] }, error: undefined }),
 }));
 
 const actualApiClient = await import("../lib/api-client");

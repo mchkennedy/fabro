@@ -39,6 +39,7 @@ mod steer;
 pub(in crate::server) mod system;
 pub(in crate::server) mod usage;
 mod user_acp_credentials;
+mod user_slack_link;
 mod users;
 mod variables;
 mod worker_control;
@@ -349,6 +350,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(mcp_servers::routes())
         .merge(acp_agents::routes())
         .merge(user_acp_credentials::routes())
+        .merge(user_slack_link::routes())
         .merge(environments::routes())
         .merge(sandbox::routes())
         .merge(sandboxes::routes())

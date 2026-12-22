@@ -7,6 +7,7 @@ import type {
   AuthConfigResponse,
   AuthMeResponse,
   AuthSessionsResponse,
+  SlackLinkListResponse,
   UserAcpCredentialListResponse,
   Automation,
   AutomationListResponse,
@@ -157,6 +158,14 @@ export function useUserAcpCredentials() {
   return useSWR<UserAcpCredentialListResponse>(
     queryKeys.user.acpCredentials(),
     () => apiData(() => usersApi.listUserAcpCredentials()),
+  );
+}
+
+/** The Slack users linked to the caller: runs they start act for them. */
+export function useUserSlackLinks() {
+  return useSWR<SlackLinkListResponse>(
+    queryKeys.user.slackLinks(),
+    () => apiData(() => usersApi.listUserSlackLinks()),
   );
 }
 

@@ -9,6 +9,7 @@ import { ApiError, apiData, usersApi } from "../lib/api-client";
 import { useUserAcpCredentials } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
 import { Muted, Panel, PanelSkeleton, Row } from "../components/settings-panel";
+import { SlackLinkPanel } from "../components/slack-link-panel";
 import {
   COMPACT_SECONDARY_BUTTON_CLASS,
   INPUT_CLASS,
@@ -71,6 +72,7 @@ export default function ProfileAcpCredentials() {
       ) : (
         data.data.map((agent) => <AgentCredentials key={agent.agent_id} agent={agent} />)
       )}
+      <SlackLinkPanel />
     </div>
   );
 }

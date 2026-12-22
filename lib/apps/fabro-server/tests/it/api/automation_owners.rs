@@ -146,3 +146,34 @@ async fn run_as_me_makes_only_the_caller_the_owner_and_does_not_change_the_revis
     let cleared = response_json(response, StatusCode::OK, "admin clears owner").await;
     assert_eq!(cleared.get("owner"), None, "{cleared}");
 }
+
+#[tokio::test]
+async fn a_slack_link_needs_a_token_fabro_made() {
+    let (app, state, _dir) = multi_user_app("");
+    sign_in(&state, ALICE, false).await;
+    let alice = bearer(ALICE);
+
+    let response = send(&app, "GET", "/api/v1/user/slack-link", Some(&alice), None).await;
+    let links = response_json(response, StatusCode::OK, "list slack links").await;
+    assert_eq!(links, json!({ "data": [] }));
+
+    let response = send(
+        &app,
+        "POST",
+        "/api/v1/user/slack-link/confirm",
+        Some(&alice),
+        Some(json!({ "token": "not-a-token" })),
+    )
+    .await;
+    assert_eq!(status_of(&response), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let response = send(
+        &app,
+        "DELETE",
+        "/api/v1/user/slack-link",
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(status_of(&response), StatusCode::NO_CONTENT);
+}

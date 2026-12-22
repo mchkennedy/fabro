@@ -32,6 +32,11 @@ pub enum CommandKind {
     Status,
     Waiting,
     Projects,
+    /// Link the sender's Slack user to their Fabro user, so the runs they
+    /// start act for them. Answered to the sender alone.
+    Link,
+    /// Remove the sender's link.
+    Unlink,
     /// Start `workflow` with `request`. `brief` and `explore` are shorthands
     /// for `run brief` and `run explore`.
     Run {
@@ -92,6 +97,8 @@ pub fn parse_command_text(text: &str) -> CommandKind {
         "status" => CommandKind::Status,
         "waiting" => CommandKind::Waiting,
         "projects" => CommandKind::Projects,
+        "link" => CommandKind::Link,
+        "unlink" => CommandKind::Unlink,
         "brief" | "explore" => CommandKind::Run {
             workflow: word.to_ascii_lowercase(),
             request:  rest.to_string(),
@@ -127,6 +134,8 @@ mod tests {
         assert_eq!(parse_command_text("Status"), CommandKind::Status);
         assert_eq!(parse_command_text("waiting"), CommandKind::Waiting);
         assert_eq!(parse_command_text("projects"), CommandKind::Projects);
+        assert_eq!(parse_command_text("link"), CommandKind::Link);
+        assert_eq!(parse_command_text("Unlink"), CommandKind::Unlink);
         assert_eq!(
             parse_command_text("brief why is login slow?"),
             CommandKind::Run {

@@ -151,6 +151,34 @@ impl SlackClient {
         Ok(posted)
     }
 
+    /// Post a message only `user` can see in `channel` (`chat.postEphemeral`,
+    /// which the `chat:write` scope covers), in the thread under `thread_ts`.
+    pub async fn post_ephemeral(
+        &self,
+        channel: &str,
+        user: &str,
+        blocks: &[Value],
+        thread_ts: Option<&str>,
+    ) -> Result<(), SlackApiError> {
+        let mut body = build_post_message_body(channel, blocks, thread_ts);
+        body["user"] = json!(user);
+        let resp = self
+            .http
+            .post(format!("{}/chat.postEphemeral", self.api_base))
+            .bearer_auth(&self.bot_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| SlackApiError::Http(e.to_string()))?;
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| SlackApiError::Http(e.to_string()))?;
+        check_ok(&json)?;
+        debug!(channel, "Posted an ephemeral Slack message");
+        Ok(())
+    }
+
     pub async fn update_message(
         &self,
         channel: &str,
