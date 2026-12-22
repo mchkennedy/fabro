@@ -207,7 +207,10 @@ impl RunningServer {
         let _ = child.wait();
     }
 
-    pub(super) fn shutdown(mut self) {
+    /// Stop the server the way an operator does, with `fabro server stop`,
+    /// and wait for it to exit; [`Self::launch`] brings it back over the
+    /// same storage.
+    pub(super) fn stop(&mut self) {
         let mut stop = Command::new(env!("CARGO_BIN_EXE_fabro"));
         apply_test_isolation(&mut stop, self.home_root.path());
         stop.args(["server", "stop"])
@@ -231,6 +234,10 @@ impl RunningServer {
             "the server exited unsuccessfully\nstderr:\n{}",
             self.stderr_text()
         );
+    }
+
+    pub(super) fn shutdown(mut self) {
+        self.stop();
     }
 
     /// Petri's store over the server's database, read beside the server:
@@ -909,6 +916,88 @@ async fn a_worker_that_outlives_the_server_is_stopped_before_its_run_resumes() {
     );
     assert_eq!(count_of(&names, "lifecycle:succeeded"), 1, "{names:?}");
     assert_eq!(count_of(&names, "run.finished"), 1, "{names:?}");
+    server.shutdown();
+}
+
+/// A run that waits at a gate outlives a server that is stopped and started
+/// again, as an upgrade does: the stop ends the worker and not the run, the
+/// new server resumes the run in a new worker, the gate asks again, and the
+/// answer routes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waiting_at_a_gate_outlives_a_server_stop() {
+    let context = test_context!();
+    let mut server = RunningServer::start().await;
+    let markers = context.temp_dir.join("markers");
+    std::fs::create_dir_all(&markers).expect("the marker dir creates");
+    let workspace = write_petri_workflow(&context, &gate_dot(&markers, ""));
+    let run_id = run_detached_with(&context, &server, &workspace, &[]);
+
+    wait_for_questions(&server, &run_id, 1).await;
+    wait_for_status(&server, &run_id, &["blocked"]).await;
+    let worker = wait_for_worker(&run_id);
+    let asked_before = server
+        .stderr_text()
+        .matches("interaction wait started")
+        .count();
+
+    server.stop();
+    assert!(
+        !fabro_proc::process_running_strict(worker),
+        "the stop ended the worker {worker}"
+    );
+
+    server.launch().await;
+    let status = wait_for_status(&server, &run_id, &[
+        "runnable", "starting", "running", "blocked", "failed",
+    ])
+    .await;
+    assert_ne!(
+        status,
+        "failed",
+        "the stop ended the run; server stderr:\n{}",
+        server.stderr_text()
+    );
+    let resumed = wait_for_worker_except(&run_id, Some(worker));
+    eprintln!("worker {resumed} launched for the resume");
+    // The question outlives the stop; an answer needs the new worker to ask it.
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    while server
+        .stderr_text()
+        .matches("interaction wait started")
+        .count()
+        <= asked_before
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the gate did not ask again; server stderr:\n{}",
+            server.stderr_text()
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    let pending = wait_for_questions(&server, &run_id, 1).await;
+    answer(
+        &server,
+        &run_id,
+        pending[0]["id"].as_str().expect("an id"),
+        serde_json::json!({ "kind": "yes" }),
+    )
+    .await;
+
+    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let names = stream_names(&settled_stream(&server, &run_id).await);
+    assert_eq!(
+        status,
+        "succeeded",
+        "stream: {names:?}\nserver stderr:\n{}",
+        server.stderr_text()
+    );
+    assert_eq!(count_of(&names, "lifecycle:failed"), 0, "{names:?}");
+    assert_eq!(count_of(&names, "lifecycle:succeeded"), 1, "{names:?}");
+    assert!(
+        markers.join("yes").exists() && !markers.join("no").exists(),
+        "the yes branch ran"
+    );
+    assert!(questions(&server, &run_id).await.is_empty());
     server.shutdown();
 }
 

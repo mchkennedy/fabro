@@ -4045,6 +4045,33 @@ fn petri_run_resumes_on_restart(summary: &fabro_types::Run) -> bool {
         )
 }
 
+/// Whether a run whose worker a stopping server ends is left in flight for
+/// the next server to resume ([`reconcile_incomplete_runs_on_startup`]): it
+/// waits for a person, and no cancel is pending.
+///
+/// Only a waiting run is left. Its worker runs no stage, so killing the
+/// worker loses nothing. A run in the middle of a stage is still asked to
+/// stop and recorded failed: its worker has to end the stage's own
+/// processes, which a kill of the worker would leave running in the
+/// workspace.
+async fn run_outlives_shutdown(state: &AppState, run_id: RunId) -> bool {
+    match run_records::projection(state, run_id).await {
+        Ok(Some(run_state)) => {
+            matches!(run_state.status, RunStatus::Blocked { .. })
+                && run_state.pending_control != Some(RunControlAction::Cancel)
+        }
+        Ok(None) => false,
+        Err(err) => {
+            warn!(
+                run_id = %run_id,
+                error = %err,
+                "Failed to read a run's state at shutdown; ending it with its worker"
+            );
+            false
+        }
+    }
+}
+
 fn live_worker_processes(state: &AppState) -> Vec<LiveWorkerProcess> {
     let runs = state.runs.lock().expect("runs lock poisoned");
     runs.iter()
@@ -4060,6 +4087,8 @@ fn live_worker_processes(state: &AppState) -> Vec<LiveWorkerProcess> {
         .collect()
 }
 
+/// Record the end of the runs a stopping server ended with their workers:
+/// the ones it did not leave in flight ([`run_outlives_shutdown`]).
 async fn persist_shutdown_run_failures(
     state: &Arc<AppState>,
     workers: &[LiveWorkerProcess],
@@ -4096,6 +4125,18 @@ pub(crate) async fn shutdown_active_workers(state: &Arc<AppState>) -> anyhow::Re
     shutdown_active_workers_with_grace(state, WORKER_CANCEL_GRACE, Duration::from_millis(50)).await
 }
 
+/// Stop every worker of a server that is stopping.
+///
+/// A run that waits for a person is left in flight ([`run_outlives_shutdown`]),
+/// and the next server resumes it in a new worker and asks its question
+/// again, as it does after a crash: a gate can wait for days, across an
+/// upgrade. Such a run's worker is killed outright, not asked to stop: a
+/// worker asked to stop cancels its run, and a cancelled run is over. The
+/// kill is what a crash does, so the restart takes the recovery path that
+/// already exists.
+///
+/// Every other run ends here: its worker is asked to stop, killed after
+/// `grace`, and the run is recorded failed.
 async fn shutdown_active_workers_with_grace(
     state: &Arc<AppState>,
     grace: Duration,
@@ -4103,35 +4144,65 @@ async fn shutdown_active_workers_with_grace(
 ) -> anyhow::Result<usize> {
     state.begin_shutdown();
     let workers = live_worker_processes(state.as_ref());
-
-    join_all(
+    let outlives = join_all(
         workers
+            .iter()
+            .map(|worker| run_outlives_shutdown(state.as_ref(), worker.run_id)),
+    )
+    .await;
+    let (continuing, ending): (Vec<_>, Vec<_>) = workers
+        .into_iter()
+        .zip(outlives)
+        .partition(|(_, outlives)| *outlives);
+    let continuing: Vec<LiveWorkerProcess> =
+        continuing.into_iter().map(|(worker, _)| worker).collect();
+    let ending: Vec<LiveWorkerProcess> = ending.into_iter().map(|(worker, _)| worker).collect();
+
+    if !continuing.is_empty() {
+        info!(
+            runs = continuing.len(),
+            "Leaving runs that wait for a person in flight for the next server to resume"
+        );
+    }
+    join_all(
+        continuing
+            .iter()
+            .map(|worker| state.worker_runtime.force_stop(&worker.worker_ref)),
+    )
+    .await;
+    join_all(
+        ending
             .iter()
             .map(|worker| state.worker_runtime.request_stop(&worker.worker_ref)),
     )
     .await;
 
-    let survivors = poll_until_dead(state.as_ref(), &workers, grace, poll_interval).await;
+    let survivors = poll_until_dead(state.as_ref(), &ending, grace, poll_interval).await;
+    join_all(
+        survivors
+            .iter()
+            .map(|worker_ref| state.worker_runtime.force_stop(worker_ref)),
+    )
+    .await;
 
-    if !survivors.is_empty() {
-        join_all(
-            survivors
-                .iter()
-                .map(|worker_ref| state.worker_runtime.force_stop(worker_ref)),
-        )
-        .await;
-        // Wait for the kernel to reap the killed workers so callers can
-        // assume the processes are actually gone when shutdown returns.
+    // Wait for the kernel to reap the killed workers so callers can assume
+    // the processes are actually gone when shutdown returns.
+    let killed: Vec<WorkerRef> = continuing
+        .iter()
+        .map(|worker| worker.worker_ref.clone())
+        .chain(survivors)
+        .collect();
+    if !killed.is_empty() {
         let kill_deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < kill_deadline
-            && !alive_refs(state.as_ref(), &survivors).await.is_empty()
+            && !alive_refs(state.as_ref(), &killed).await.is_empty()
         {
             sleep(poll_interval).await;
         }
     }
 
-    persist_shutdown_run_failures(state, &workers).await?;
-    Ok(workers.len())
+    persist_shutdown_run_failures(state, &ending).await?;
+    Ok(continuing.len() + ending.len())
 }
 
 /// Poll until either the deadline expires or every worker is dead, returning
@@ -5061,6 +5132,12 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
     // API drop here, so its lease never outlives it.
     state.petri_runs.worker_exited(run_id);
     state.petri_projector.signal(run_id);
+    // A stopping server leaves a run that waits for a person in flight for
+    // the next server to resume, so nothing is recorded for it here
+    // ([`shutdown_active_workers`]).
+    if state.is_shutting_down() && run_outlives_shutdown(state.as_ref(), run_id).await {
+        return;
+    }
     // A worker whose run's store failed ended the run's lifetime, not the
     // run: the run resumes in a new worker, as after a crash.
     let failure = if worker_exit.interrupted() {
