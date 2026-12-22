@@ -812,6 +812,15 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// The backend and ACP agent that runs use when the project and workflow
+    /// name none.
+    pub async fn retrieve_run_agent_default(&self) -> Result<types::RunAgentDefault> {
+        let response = self
+            .send_api(|client| async move { client.retrieve_run_agent_default().send().await })
+            .await?;
+        Ok(response.into_inner())
+    }
+
     /// The caller's own ACP credentials, by agent. Never a value.
     pub async fn list_user_acp_credentials(&self) -> Result<Vec<types::UserAcpCredentialAgent>> {
         let response = self

@@ -20979,6 +20979,13 @@ components:
             - $ref: "#/components/schemas/StageModelUsage"
             - type: "null"
           description: Provider, model, and request controls recorded for the latest stage attempt.
+        credential_login:
+          type: string
+          description: >-
+            The login whose credentials the stage's ACP agent ran on. Absent
+            for an agent that claims no account and for every non-ACP stage.
+        backend_fallback:
+          $ref: "#/components/schemas/StageBackendFallback"
         started_at:
           type: ["string", "null"]
           format: date-time

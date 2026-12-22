@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { StageBackendFallback } from './stage-backend-fallback';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { StageHandler } from './stage-handler';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -69,6 +72,11 @@ export interface RunStage {
      */
     'parallel_branch_index'?: number;
     'provider_used'?: StageModelUsage | null;
+    /**
+     * The login whose credentials the stage\'s ACP agent ran on. Absent for an agent that claims no account and for every non-ACP stage.
+     */
+    'credential_login'?: string;
+    'backend_fallback'?: StageBackendFallback;
     /**
      * Wall-clock time the latest attempt of this stage started, if known.
      */

@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0, 1 and 2 done; steps 6 to 9 done.
+phases 0 to 3 done (steps 0 to 10).
 
 ## Problem
 
@@ -1098,3 +1098,25 @@ owner must push that branch and pin it before merging.
   clippy's `large_futures` limit (`lineage.rs` fork and rewind, `fabro run
   diff`, `fabro run wait`, `fabro dump`); they are boxed.
 
+
+### Step 10: the projection, the notices
+
+- The account lives on `StageProjection.credential_login` (and the API's
+  `RunStage`), not on `StageModelUsage`: `provider_used` is rebuilt by
+  several later events in the stage, which would drop it. The account and
+  the fallback clear each other, so a retried stage shows its last start.
+- `StageBackendFallback { agent, reason, model }` is one canonical type in
+  `fabro-types`, reused by `fabro-api` through `with_replacement`, and
+  carries the API model the stage ran on (the notice's "(claude-sonnet)").
+- The end-to-end check of a resolved slot, the empty `HOME`, the account and
+  a fallback is `fabro-petri/tests/acp_credentials.rs`, over the scripted
+  ACP agent (which now records the keys named in `ACP_ENV_RECORD_KEYS`);
+  the server scenario on the API twin is not written.
+- The web has no launch form and no resume button. The warning before a run
+  is on the retry dialog, which starts a run acting for the viewer; the
+  notice wording is shared in `app/lib/acp-fallback.ts`.
+- `fabro run` (unless detached) and `fabro resume` (unless `--json`) print
+  the warning on stderr before the start request, from
+  `GET /settings/run-agent` and `GET /user/acp-credentials`; a server that
+  cannot answer gets no line. It names the default agent only: a workflow or
+  node that names another agent is not checked before the run.

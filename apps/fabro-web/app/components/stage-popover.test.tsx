@@ -38,6 +38,23 @@ function textOf(tree: TestRenderer.ReactTestRenderer): string {
 }
 
 describe("StagePopover rendering", () => {
+  test("an ACP stage shows the account its agent ran as", () => {
+    const stage = makeStage({ credentialLogin: "alice" });
+    const text = textOf(render(<StagePopover runId="run-1" stage={stage} duration="1m 30s" />));
+    expect(text).toContain("Account");
+    expect(text).toContain("alice");
+  });
+
+  test("an ACP stage that ran on the API agent shows why", () => {
+    const stage = makeStage({
+      backendFallback: { agent: "claude", reason: "no_credentials", model: "claude-sonnet-4-6" },
+    });
+    const text = textOf(render(<StagePopover runId="run-1" stage={stage} duration="1m 30s" />));
+    expect(text).toContain("API agent");
+    expect(text).toContain("No credentials for claude");
+    expect(text).not.toContain("Account");
+  });
+
   test("succeeded stage shows the model and the projection's tokens", () => {
     const stage = makeStage({
       status: "succeeded",

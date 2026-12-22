@@ -3,6 +3,7 @@ import { ChatBubbleLeftEllipsisIcon } from "@heroicons/react/20/solid";
 import { StageState } from "@qltysh/fabro-api-client";
 
 import { stagePath } from "../lib/stage-routes";
+import { backendFallbackReasonText } from "../lib/acp-fallback";
 import { formatTokenCount } from "../lib/format";
 import {
   formatStageLabel,
@@ -39,6 +40,26 @@ function ModelRow({ providerUsed }: { providerUsed: Stage["providerUsed"] }) {
   );
 }
 
+/**
+ * The account an ACP stage's agent ran as, or why the stage ran on the API
+ * agent instead.
+ */
+function AcpRow({ stage }: { stage: Stage }) {
+  if (stage.backendFallback) {
+    return (
+      <PopoverRow label="API agent">
+        <span>{backendFallbackReasonText(stage.backendFallback, null)}</span>
+      </PopoverRow>
+    );
+  }
+  if (!stage.credentialLogin) return null;
+  return (
+    <PopoverRow label="Account">
+      <span className="font-mono">{stage.credentialLogin}</span>
+    </PopoverRow>
+  );
+}
+
 /** The stage's tokens from its projection usage, once any were counted. */
 function TokensRow({ usage }: { usage: Stage["usage"] }) {
   const { input, output } = usage.tokens;
@@ -64,12 +85,18 @@ function StatusTail({ stage }: { stage: Stage }) {
     case "running":
     case "awaiting_input":
     case "failed":
-      return <ModelRow providerUsed={stage.providerUsed} />;
+      return (
+        <>
+          <ModelRow providerUsed={stage.providerUsed} />
+          <AcpRow stage={stage} />
+        </>
+      );
     case "succeeded":
     case "partially_succeeded":
       return (
         <>
           <ModelRow providerUsed={stage.providerUsed} />
+          <AcpRow stage={stage} />
           <TokensRow usage={stage.usage} />
         </>
       );

@@ -1142,6 +1142,8 @@ pub(crate) mod runs {
             visit: std::num::NonZeroU32::new(stage_id.visit())
                 .expect("StageId stores a non-zero visit"),
             provider_used: None,
+            credential_login: None,
+            backend_fallback: None,
             started_at: None,
             graph_visit: None,
             resumed_from_stage_id: None,
