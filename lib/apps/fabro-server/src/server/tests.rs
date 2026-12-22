@@ -9539,6 +9539,40 @@ async fn get_aggregate_usage_saturates_total_cost_across_models() {
     );
 }
 
+/// An ACP stage that reported tokens and no cost stays out of the
+/// aggregate, so the API spend it holds keeps its cost.
+#[test]
+fn aggregate_usage_keeps_api_spend_when_an_acp_stage_reports_no_cost() {
+    let mut accumulator = UsageAccumulator::default();
+    let api = test_priced_usage("gpt-5.4", 100, 10);
+    let rollup = |model: ModelRef, usage: Usage| fabro_types::usage_rollup::ProjectionUsageRollup {
+        stages:            Vec::new(),
+        totals:            usage,
+        by_model:          vec![fabro_types::usage_rollup::ProjectionUsageByModel {
+            model,
+            stages: 1,
+            usage,
+        }],
+        timing:            fabro_types::RunTiming::wall_only(1000),
+        usage_visit_count: 1,
+    };
+    accumulate_usage_rollup(&mut accumulator, &rollup(api.model.clone(), api.usage));
+    let unpriced = Usage::from(TokenCounts {
+        input: 50,
+        output: 5,
+        ..TokenCounts::default()
+    });
+    accumulate_usage_rollup(
+        &mut accumulator,
+        &rollup(ModelRef::acp("claude-sonnet-5-5"), unpriced),
+    );
+
+    assert_eq!(accumulator.total_runs, 2);
+    assert_eq!(accumulator.by_model.len(), 1, "no acp row");
+    let total = fabro_types::sum_usage(accumulator.by_model.values().map(|row| row.usage));
+    assert_eq!(total.cost, api.usage.cost);
+}
+
 #[test]
 fn aggregate_usage_counts_projection_rollup_usage_visits() {
     let mut accumulator = UsageAccumulator::default();
