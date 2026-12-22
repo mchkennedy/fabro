@@ -17,10 +17,10 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use fabro_types::{
     BlockedReason, CodingAgentEvent, CodingEvent, ContextWindowCountMethod, ContextWindowSnapshot,
-    ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, ModelRef,
-    PendingInterviewRecord, ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource,
-    SkillSummary, StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory,
-    ToolSource, ToolSummary, timing,
+    ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, PendingInterviewRecord,
+    ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource, SkillSummary,
+    StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory, ToolSource,
+    ToolSummary, timing,
 };
 use lithos_llm::types::{ReasoningEffort, Speed, Usage};
 use pebble_coding_agent::events::{ErrorData, ErrorKind};
@@ -1100,6 +1100,7 @@ pub(super) fn acp_context_window(
 
 #[cfg(test)]
 mod tests {
+    use fabro_types::ModelRef;
     use petri_attractor_steps::{acp, fallback, parallel, pebble, prompt};
     use serde_json::json;
 
