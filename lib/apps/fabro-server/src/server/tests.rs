@@ -11309,6 +11309,16 @@ async fn admitted_node_model(
     run_id: &str,
     name: &str,
 ) -> (Option<String>, Option<String>) {
+    fn find(value: &serde_json::Value, key: &str) -> Option<String> {
+        match value {
+            serde_json::Value::Object(map) => map
+                .get(key)
+                .and_then(|value| value.as_str().map(str::to_string))
+                .or_else(|| map.values().find_map(|value| find(value, key))),
+            serde_json::Value::Array(items) => items.iter().find_map(|value| find(value, key)),
+            _ => None,
+        }
+    }
     let run_id: RunId = run_id.parse().unwrap();
     let projection = state.load_run_projection(&run_id).await.unwrap();
     let graphs =
@@ -11322,16 +11332,6 @@ async fn admitted_node_model(
         .iter()
         .find(|node| node["name"] == name)
         .unwrap_or_else(|| panic!("no admitted node {name}: {graph}"));
-    fn find(value: &serde_json::Value, key: &str) -> Option<String> {
-        match value {
-            serde_json::Value::Object(map) => map
-                .get(key)
-                .and_then(|value| value.as_str().map(str::to_string))
-                .or_else(|| map.values().find_map(|value| find(value, key))),
-            serde_json::Value::Array(items) => items.iter().find_map(|value| find(value, key)),
-            _ => None,
-        }
-    }
     (find(node, "model"), find(node, "provider"))
 }
 

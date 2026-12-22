@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::routing::put;
 use chrono::Utc;
 use fabro_api::types::{
     RunModelChoice, RunModelDefault, RunModelDefaultSource, UpdateRunModelDefaultRequest,
@@ -42,7 +43,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 pub(super) fn settings_routes() -> Router<Arc<AppState>> {
     Router::new().route(
         "/settings/run-model",
-        axum::routing::put(update_run_model_default).delete(reset_run_model_default),
+        put(update_run_model_default).delete(reset_run_model_default),
     )
 }
 
@@ -344,6 +345,10 @@ async fn reset_run_model_default(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Used as a `map_err` adapter, which hands the error over by value."
+)]
 fn store_error(err: RunModelDefaultStoreError) -> ApiError {
     error!(error = %err, "Default model store operation failed");
     ApiError::new(

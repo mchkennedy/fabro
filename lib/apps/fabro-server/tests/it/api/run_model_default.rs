@@ -113,8 +113,8 @@ async fn run_default_rows(app: &axum::Router) -> Vec<(String, String)> {
         for model in page["data"].as_array().expect("models") {
             if model["run_default"] == json!(true) {
                 rows.push((
-                    model["provider"].as_str().unwrap().to_string(),
-                    model["id"].as_str().unwrap().to_string(),
+                    model["provider"].as_str().expect("a provider").to_string(),
+                    model["id"].as_str().expect("a model id").to_string(),
                 ));
             }
         }

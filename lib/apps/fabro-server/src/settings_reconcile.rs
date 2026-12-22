@@ -259,16 +259,15 @@ async fn reconcile_run_model_default(
         name:     model.and_then(|model| model.name.as_deref()),
     })?;
 
-    match load_row(pool, SCOPE_RUN_MODEL_DEFAULT).await? {
-        // First boot with this scope: record the baseline without clearing a
-        // default saved before it.
-        None => {}
-        Some(row) if row.fingerprint == fingerprint => return Ok(()),
-        Some(_) => {
-            if run_model_default.get().is_some() {
-                run_model_default.clear().await?;
-                info!("Cleared stored default model because [run.model] changed in settings.toml");
-            }
+    // With no row yet (the first pass with this scope), record the baseline
+    // without clearing a default saved before it.
+    if let Some(row) = load_row(pool, SCOPE_RUN_MODEL_DEFAULT).await? {
+        if row.fingerprint == fingerprint {
+            return Ok(());
+        }
+        if run_model_default.get().is_some() {
+            run_model_default.clear().await?;
+            info!("Cleared stored default model because [run.model] changed in settings.toml");
         }
     }
     upsert_row(
