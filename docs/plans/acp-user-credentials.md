@@ -5,8 +5,8 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0 to 3 done (steps 0 to 10); phase 4 done (steps 11 to 13); phase 5
-under way (steps 14 and 15 done).
+phases 0 to 3 done (steps 0 to 10); phase 4 done (steps 11 to 13); phase 5 done
+(steps 14 to 16).
 
 ## Problem
 
@@ -1244,4 +1244,24 @@ owner must push that branch and pin it before merging.
   `GitHubPublisher::for_run` as `acp`. The supervisor's and the handler's
   writer-choice unit tests now pass `dev` as the acting user on the
   dev-token-only test server; their assertions are unchanged.
+
+### Step 16: detection and host one-shots
+
+- The new variant is `HostEnvironment::AllowlistEmptyHome(PathBuf)`: the
+  allowlist with `HOME` set to a directory the caller keeps empty.
+  `HostEnvironment` is no longer `Copy`. `complete_text` (run title, pull
+  request text) uses it with a fresh empty directory unless the launch is
+  on the host's own sign-in, which keeps `Allowlist` and the real `HOME`.
+- Detection decides through `acp_launch` too, with settings naming the
+  catalog agent by `catalog_id`, so it starts the agent exactly as a run
+  acting for the requester would. A requester for whom the agent is
+  unavailable gets 422 with code `acp_detect_needs_credential` and a
+  message pointing at the profile page; the reason (`no_credentials`,
+  `agent_has_no_slots`) is in the message. On a `local` environment an
+  agent not on the host's own sign-in gets an empty `HOME` for the
+  detection, put in the command's `env` (the host sandbox's process takes
+  it from there).
+- Detection still needs only a signed-in user, not `ServerConfigure`: it
+  stores what the agent offers but does not change the agent's revision.
+  The plan does not say otherwise.
 

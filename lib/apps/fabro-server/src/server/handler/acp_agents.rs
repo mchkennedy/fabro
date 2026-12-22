@@ -13,8 +13,8 @@ use fabro_api::types::{
     UpdateRunAgentDefaultRequest,
 };
 use fabro_types::{
-    AcpAgentDefinition, AcpAgentDraft, AcpAgentId, AcpAgentReplace, AcpAgentView, AgentBackend,
-    RunAgentDefaultSetting,
+    AcpAgentDefinition, AcpAgentDraft, AcpAgentId, AcpAgentReplace, AcpAgentView, ActingUser,
+    AgentBackend, RunAgentDefaultSetting,
 };
 use serde::Serialize;
 use tracing::info;
@@ -134,7 +134,7 @@ async fn delete_acp_agent(
 /// on the agent and return the agent. The body is optional: an empty one
 /// uses the `default` environment.
 async fn detect_acp_agent_options(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     body: Bytes,
@@ -152,10 +152,16 @@ async fn detect_acp_agent_options(
     let Some(agent) = state.acp_agent_store().get(&id) else {
         return Err(ApiError::not_found(format!("acp agent not found: {id}")));
     };
-    let options = acp_agent_detect::detect(&state, &agent, &environment_id)
+    let requester = ActingUser::new(user.identity.clone(), user.login.clone());
+    let options = acp_agent_detect::detect(&state, &agent, &environment_id, &requester)
         .await
         .map_err(|err| match err {
             DetectError::EnvironmentNotFound { .. } => ApiError::not_found(err.to_string()),
+            DetectError::NeedsCredential { .. } => ApiError::with_code(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                err.detail(),
+                "acp_detect_needs_credential",
+            ),
             DetectError::Environment { .. }
             | DetectError::Sandbox { .. }
             | DetectError::Agent { .. } => {

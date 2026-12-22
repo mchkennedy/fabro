@@ -5459,6 +5459,9 @@ paths:
         reads the models, reasoning efforts and session modes it offers, stores
         them on the agent and returns the updated definition. The sandbox is
         removed afterwards. This can take as long as creating a sandbox takes.
+        The agent starts on the caller's own credentials for it, as a run
+        acting for them would; a caller without them gets 422 with the code
+        `acp_detect_needs_credential`.
       parameters:
         - $ref: "#/components/parameters/AcpAgentId"
       requestBody:
@@ -5496,7 +5499,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: The sandbox could not be created, or the agent did not start or answer; the error detail says which
+          description: >-
+            The caller has no credentials for the agent
+            (`acp_detect_needs_credential`), the sandbox could not be created,
+            or the agent did not start or answer; the error detail says which
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"

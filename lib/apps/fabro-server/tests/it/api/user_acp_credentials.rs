@@ -193,3 +193,65 @@ async fn a_slotless_agent_is_the_hosts_own_sign_in_only_on_a_dev_token_only_serv
         "agent_has_no_slots"
     );
 }
+
+#[tokio::test]
+async fn detection_starts_the_agent_on_the_requesters_credentials_or_says_it_needs_them() {
+    let (app, state, _dir) = multi_user_app("");
+    sign_in(&state, ALICE, false).await;
+    sign_in(&state, BOB, false).await;
+    let agent = fabro_acp::test_support::ScriptedAcpAgent::new();
+    let command = agent.command();
+    let mut line = vec![command.program.clone()];
+    line.extend(command.args.iter().cloned());
+    let body = json!({
+        "id": "scripted",
+        "display_name": "Scripted",
+        "command": line,
+        "credential_env": ["SCRIPTED_TOKEN"],
+    });
+    let response = send(&app, "POST", "/api/v1/acp-agents", None, Some(body)).await;
+    assert_eq!(status_of(&response), StatusCode::CREATED);
+    let response = send(
+        &app,
+        "PUT",
+        "/api/v1/user/acp-credentials/scripted",
+        Some(&bearer(ALICE)),
+        Some(json!({ "values": { "SCRIPTED_TOKEN": MARKER } })),
+    )
+    .await;
+    assert_eq!(status_of(&response), StatusCode::OK);
+    let detect = json!({ "environment_id": "local" });
+
+    let response = send(
+        &app,
+        "POST",
+        "/api/v1/acp-agents/scripted/detect",
+        Some(&bearer(BOB)),
+        Some(detect.clone()),
+    )
+    .await;
+    let refused = response_json(response, StatusCode::UNPROCESSABLE_ENTITY, "bob detects").await;
+    assert_eq!(refused["errors"][0]["code"], "acp_detect_needs_credential");
+    assert!(
+        refused.to_string().contains("needs your credential"),
+        "{refused}"
+    );
+
+    let response = send(
+        &app,
+        "POST",
+        "/api/v1/acp-agents/scripted/detect",
+        Some(&bearer(ALICE)),
+        Some(detect),
+    )
+    .await;
+    let detected = response_json(response, StatusCode::OK, "alice detects").await;
+    assert!(!detected.to_string().contains(MARKER), "{detected}");
+    let environment = agent.environment();
+    assert_eq!(environment["SCRIPTED_TOKEN"], MARKER);
+    assert_ne!(
+        environment.get("HOME").map(std::ffi::OsString::from),
+        std::env::var_os("HOME"),
+        "a host detection on a user's credentials gets an empty HOME"
+    );
+}

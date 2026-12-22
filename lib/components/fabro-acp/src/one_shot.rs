@@ -3,7 +3,10 @@
 //!
 //! The agent starts on the host in an empty temporary directory from a
 //! cleared environment ([`HostEnvironment::Allowlist`]) plus the `env` its
-//! config names, so it sees no Fabro secret it was not given. The session is
+//! config names and the user's credentials, so it sees no Fabro secret it
+//! was not given. Unless it is meant to use the host's own sign-in, its
+//! `HOME` is another empty directory
+//! ([`HostEnvironment::AllowlistEmptyHome`]). The session is
 //! tool-free by construction: no file system or terminal capability is
 //! advertised and every permission request is rejected ([`RejectAll`]). An
 //! agent may still run tools it never asks about; it runs them in the empty
@@ -43,7 +46,16 @@ pub async fn complete_text(
 ) -> Result<Completion, AcpError> {
     let command = &launch.command;
     let workspace = tempfile::tempdir()?;
-    let transport = HostTransport::new(workspace.path(), HostEnvironment::Allowlist);
+    // An agent meant to use the host's own sign-in keeps the real `HOME`;
+    // any other gets an empty one, so it runs on the user's credentials in
+    // its `env` and never on the server account's.
+    let home = tempfile::tempdir()?;
+    let environment = if launch.host_sign_in {
+        HostEnvironment::Allowlist
+    } else {
+        HostEnvironment::AllowlistEmptyHome(home.path().to_path_buf())
+    };
+    let transport = HostTransport::new(workspace.path(), environment);
     let mut config = SessionConfig::new(Arc::new(RejectAll));
     config.handshake_timeout = timeout;
     config.sensitive.clone_from(&launch.sensitive);
@@ -227,6 +239,41 @@ mod tests {
         assert!(
             std::error::Error::source(&error).is_some(),
             "the io cause is kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_launch_on_a_users_credentials_gets_an_empty_home() {
+        let agent = ScriptedAcpAgent::new().reply("A short title");
+        let mut launch = agent.launch();
+        launch.host_sign_in = false;
+        launch
+            .command
+            .env
+            .insert("SCRIPTED_TOKEN".into(), "user-token".into());
+        launch.sensitive = vec!["user-token".into()];
+        complete_text(&launch, "Name this run.", Duration::from_secs(20))
+            .await
+            .expect("the agent answers");
+        let environment = agent.environment();
+        let home = std::path::PathBuf::from(&environment["HOME"]);
+        assert_ne!(
+            Some(home.as_os_str()),
+            std::env::var_os("HOME").as_deref(),
+            "not the server account's HOME"
+        );
+        assert_eq!(environment["SCRIPTED_TOKEN"], "user-token");
+
+        complete_text(&agent.launch(), "Name this run.", Duration::from_secs(20))
+            .await
+            .expect("the agent answers");
+        assert_eq!(
+            agent
+                .environment()
+                .get("HOME")
+                .map(std::ffi::OsString::from),
+            std::env::var_os("HOME"),
+            "the host's own sign-in keeps the real HOME"
         );
     }
 }

@@ -7,6 +7,10 @@
 //! agent's process, not to the sandbox; the environment's own `env` is not
 //! applied (it may name vault secrets, and a detection reads no secret).
 //!
+//! The agent starts on the requesting user's credentials for it, as a run
+//! acting for them would; a user without them is told so rather than the
+//! agent starting on the server account's own sign-in.
+//!
 //! The session is tool-free, as a run title's is: every permission request
 //! is rejected, and no prompt is sent. The agent answers `initialize` and
 //! `session/new` and is stopped.
@@ -16,19 +20,20 @@ use std::time::Duration;
 
 use chrono::Utc;
 use fabro_acp::{
-    AcpCommand, AcpError, AcpSession, AgentInfo, OptionValue, RejectAll, SandboxTransport,
+    AcpCommand, AcpError, AcpSession, AgentInfo, Launch, OptionValue, RejectAll, SandboxTransport,
     SessionConfig,
 };
 use fabro_environment::EnvironmentId;
-use fabro_types::settings::run::{DockerfileSource, EnvironmentSettings};
-use fabro_types::{AcpAgentDefinition, AcpAgentOptionValue, AcpAgentOptions};
+use fabro_types::acp_availability::AcpUnavailableReason;
+use fabro_types::settings::run::{AcpAgentSettings, DockerfileSource, EnvironmentSettings};
+use fabro_types::{AcpAgentDefinition, AcpAgentOptionValue, AcpAgentOptions, ActingUser};
 use fabro_util::error;
 use sandbox_driver::{SandboxProvider, SandboxSource, SandboxSpec};
 use tokio::time;
 use tracing::{debug, warn};
 
 use crate::sandbox_access;
-use crate::server::AppState;
+use crate::server::{AppState, acp_launch};
 
 /// The environment a detection runs in when the request names none.
 pub(crate) const DEFAULT_ENVIRONMENT_ID: &str = "default";
@@ -74,6 +79,16 @@ pub(crate) enum DetectError {
     /// of the agent's stderr when it exited.
     #[error("{step} failed: {reason}")]
     Agent { step: String, reason: String },
+    /// The agent needs each user's own account, and the requesting user has
+    /// no credentials for it (or it names no slot to hold them).
+    #[error(
+        "detecting what `{agent}` offers needs your credential for it ({reason}): add it on your \
+         profile page under ACP credentials, then detect again"
+    )]
+    NeedsCredential {
+        agent:  String,
+        reason: AcpUnavailableReason,
+    },
 }
 
 impl DetectError {
@@ -103,12 +118,14 @@ impl DetectError {
 }
 
 /// Detect what `agent` offers in a fresh sandbox of the environment
-/// `environment_id`. The work runs on its own task: a client that goes away
-/// mid-detection does not leave the sandbox behind.
+/// `environment_id`, started on `user`'s credentials for it as a run acting
+/// for them would start it. The work runs on its own task: a client that
+/// goes away mid-detection does not leave the sandbox behind.
 pub(crate) async fn detect(
     state: &AppState,
     agent: &AcpAgentDefinition,
     environment_id: &str,
+    user: &ActingUser,
 ) -> Result<AcpAgentOptions, DetectError> {
     let not_found = || DetectError::EnvironmentNotFound {
         id: environment_id.to_string(),
@@ -127,9 +144,40 @@ pub(crate) async fn detect(
     let provider = sandbox_access::connect_provider(&environment.settings.provider, &access)
         .await
         .map_err(|err| unusable(error::collect_chain(&err).join(": ")))?;
-    let command = agent_command(agent);
+    let launch = match acp_launch::for_user(state, &agent_settings(agent), Some(user)).await {
+        Ok(Launch::Acp(launch)) => launch,
+        Ok(Launch::Api { reason }) => {
+            return Err(DetectError::NeedsCredential {
+                agent: agent.id.to_string(),
+                reason,
+            });
+        }
+        Err(err) => {
+            return Err(DetectError::Agent {
+                step:   "starting the agent".to_string(),
+                reason: error::collect_chain(&err).join(": "),
+            });
+        }
+    };
+    let mut command = launch.command;
+    // On the host, an agent not meant to use the host's own sign-in gets an
+    // empty `HOME`, kept for the detection, as a run's does.
+    let home = if environment.settings.provider.is_local() && !launch.host_sign_in {
+        let home = tempfile::tempdir().map_err(|err| DetectError::Sandbox {
+            step:   "creating the agent's empty HOME",
+            reason: err.to_string(),
+        })?;
+        command.env.insert(
+            "HOME".to_string(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        Some(home)
+    } else {
+        None
+    };
     let environment_id = environment_id.to_string();
     let task = tokio::spawn(async move {
+        let _home = home;
         detect_with_provider(
             provider.as_ref(),
             &spec,
@@ -147,15 +195,15 @@ pub(crate) async fn detect(
     })
 }
 
-/// How the catalog agent starts. Its model and reasoning effort are not
-/// selected: a detection reads what the agent offers as it opens.
-fn agent_command(agent: &AcpAgentDefinition) -> AcpCommand {
-    let entry = agent.catalog_entry();
-    AcpCommand {
-        program: entry.config.command,
-        args: entry.config.args,
-        env: entry.config.env,
-        ..AcpCommand::default()
+/// How the catalog agent starts, as settings naming it would: its command
+/// and `env`, and its catalog id so its credential slots apply. Its model
+/// and reasoning effort are not selected: a detection reads what the agent
+/// offers as it opens.
+fn agent_settings(agent: &AcpAgentDefinition) -> AcpAgentSettings {
+    AcpAgentSettings {
+        config: Some(Box::new(agent.catalog_entry().config)),
+        catalog_id: Some(agent.id.as_str().into()),
+        ..AcpAgentSettings::default()
     }
 }
 

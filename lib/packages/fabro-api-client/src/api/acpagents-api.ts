@@ -130,7 +130,7 @@ export const ACPAgentsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * Starts the agent in a short-lived sandbox created from an environment, reads the models, reasoning efforts and session modes it offers, stores them on the agent and returns the updated definition. The sandbox is removed afterwards. This can take as long as creating a sandbox takes.
+         * Starts the agent in a short-lived sandbox created from an environment, reads the models, reasoning efforts and session modes it offers, stores them on the agent and returns the updated definition. The sandbox is removed afterwards. This can take as long as creating a sandbox takes. The agent starts on the caller\'s own credentials for it, as a run acting for them would; a caller without them gets 422 with the code `acp_detect_needs_credential`.
          * @summary Detect ACP agent options
          * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
          * @param {DetectAcpAgentOptionsRequest} [detectAcpAgentOptionsRequest]
@@ -449,7 +449,7 @@ export const ACPAgentsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Starts the agent in a short-lived sandbox created from an environment, reads the models, reasoning efforts and session modes it offers, stores them on the agent and returns the updated definition. The sandbox is removed afterwards. This can take as long as creating a sandbox takes.
+         * Starts the agent in a short-lived sandbox created from an environment, reads the models, reasoning efforts and session modes it offers, stores them on the agent and returns the updated definition. The sandbox is removed afterwards. This can take as long as creating a sandbox takes. The agent starts on the caller\'s own credentials for it, as a run acting for them would; a caller without them gets 422 with the code `acp_detect_needs_credential`.
          * @summary Detect ACP agent options
          * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
          * @param {DetectAcpAgentOptionsRequest} [detectAcpAgentOptionsRequest]
@@ -570,7 +570,7 @@ export const ACPAgentsApiFactory = function (configuration?: Configuration, base
             return localVarFp.deleteAcpAgent(id, ifMatch, options).then((request) => request(axios, basePath));
         },
         /**
-         * Starts the agent in a short-lived sandbox created from an environment, reads the models, reasoning efforts and session modes it offers, stores them on the agent and returns the updated definition. The sandbox is removed afterwards. This can take as long as creating a sandbox takes.
+         * Starts the agent in a short-lived sandbox created from an environment, reads the models, reasoning efforts and session modes it offers, stores them on the agent and returns the updated definition. The sandbox is removed afterwards. This can take as long as creating a sandbox takes. The agent starts on the caller\'s own credentials for it, as a run acting for them would; a caller without them gets 422 with the code `acp_detect_needs_credential`.
          * @summary Detect ACP agent options
          * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
          * @param {DetectAcpAgentOptionsRequest} [detectAcpAgentOptionsRequest]
@@ -670,7 +670,7 @@ export class ACPAgentsApi extends BaseAPI {
     }
 
     /**
-     * Starts the agent in a short-lived sandbox created from an environment, reads the models, reasoning efforts and session modes it offers, stores them on the agent and returns the updated definition. The sandbox is removed afterwards. This can take as long as creating a sandbox takes.
+     * Starts the agent in a short-lived sandbox created from an environment, reads the models, reasoning efforts and session modes it offers, stores them on the agent and returns the updated definition. The sandbox is removed afterwards. This can take as long as creating a sandbox takes. The agent starts on the caller\'s own credentials for it, as a run acting for them would; a caller without them gets 422 with the code `acp_detect_needs_credential`.
      * @summary Detect ACP agent options
      * @param {string} id Stable ACP agent identifier, the value of &#x60;[run.agent.acp] id&#x60;.
      * @param {DetectAcpAgentOptionsRequest} [detectAcpAgentOptionsRequest]
