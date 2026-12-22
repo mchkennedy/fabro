@@ -847,6 +847,41 @@ function acpExchangeOf(item: RunStreamItem): UnknownRecord | undefined {
   return getObject(custom, "event");
 }
 
+/** The `attractor.acp.model` progress kind: the model an ACP session was selected on. */
+export const ACP_MODEL_EVENT = "attractor.acp.model";
+
+/** A name an ACP agent gives for its model, when it is one: not blank, not `default`. */
+function acpModelName(value: string | undefined): string | undefined {
+  const name = value?.trim();
+  if (!name || name.toLowerCase() === "default") return undefined;
+  return name;
+}
+
+/**
+ * The model names a stage's ACP session was selected on or reported
+ * (`attractor.acp.model`, and a `usage_update`'s `_meta["_claude/model"]` or
+ * `_meta.model`). A stage's ACP identity names either one of these or the
+ * agent's program: this is how the two are told apart.
+ */
+export function acpModelNamesOf(items: PetriStream): Set<string> {
+  const names = new Set<string>();
+  for (const item of items) {
+    if (petriEventName(item) !== "step.progress.recorded") continue;
+    const custom = getObject(getObject(petriBody(item), "ev"), "custom");
+    let name: string | undefined;
+    if (getString(custom, "kind") === ACP_MODEL_EVENT) {
+      name = acpModelName(getString(custom, "model"));
+    } else {
+      const update = getObject(acpExchangeOf(item), "update");
+      if (getString(update, "sessionUpdate") !== "usage_update") continue;
+      const meta = getObject(update, "_meta");
+      name = acpModelName(getString(meta, "_claude/model") ?? getString(meta, "model"));
+    }
+    if (name) names.add(name);
+  }
+  return names;
+}
+
 function isAcpInterrupt(item: RunStreamItem): boolean {
   if (petriEventName(item) !== "step.progress.recorded") return false;
   const custom = getObject(getObject(petriBody(item), "ev"), "custom");

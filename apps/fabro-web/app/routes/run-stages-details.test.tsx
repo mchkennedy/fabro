@@ -149,6 +149,33 @@ describe("ModelUsagePopover usage", () => {
   });
 });
 
+describe("ModelUsagePopover on ACP", () => {
+  const acpUsed = (model: string): StageModelUsage => ({ mode: "acp", provider: "acp", model });
+
+  test("labels the agent's program Agent", () => {
+    const html = renderToStaticMarkup(
+      <ModelUsagePopover
+        providerUsed={acpUsed("claude-code-acp")}
+        usage={makeUsage()}
+        acpModelNames={new Set(["claude-sonnet-5-5"])}
+      />,
+    );
+    expect(html).toContain("claude-code-acp");
+    expect(html).toMatch(/Agent<\/[^>]+>(<[^>]+>)*claude-code-acp/);
+  });
+
+  test("labels a model the agent was selected on or reported Model", () => {
+    const html = renderToStaticMarkup(
+      <ModelUsagePopover
+        providerUsed={acpUsed("claude-sonnet-5-5")}
+        usage={makeUsage()}
+        acpModelNames={new Set(["claude-sonnet-5-5"])}
+      />,
+    );
+    expect(html).toMatch(/Model<\/[^>]+>(<[^>]+>)*claude-sonnet-5-5/);
+  });
+});
+
 describe("StageMcpServers", () => {
   test("names the offered servers and why the others were not offered", () => {
     const html = renderToStaticMarkup(
