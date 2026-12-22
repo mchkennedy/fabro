@@ -17,10 +17,10 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use fabro_types::{
     BlockedReason, CodingAgentEvent, CodingEvent, ContextWindowCountMethod, ContextWindowSnapshot,
-    ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, PendingInterviewRecord,
-    ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource, SkillSummary,
-    StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory, ToolSource,
-    ToolSummary, timing,
+    ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, ModelRef,
+    PendingInterviewRecord, ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource,
+    SkillSummary, StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory,
+    ToolSource, ToolSummary, timing,
 };
 use lithos_llm::types::{ReasoningEffort, Speed, Usage};
 use pebble_coding_agent::events::{ErrorData, ErrorKind};
@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::debug;
 
-use super::model::{model_ref, split_model};
+use super::model::{acp_model_name, model_ref, set_acp_stage_model, split_model};
 use super::{FiringKey, RunView, apply_status};
 use crate::interview::question_type;
 
@@ -583,6 +583,9 @@ fn fold_prompt(
             .provider_used
             .as_ref()
             .is_some_and(|used| used.mode == StageModelUsage::MODE_ACP && used.model.is_some());
+        // The program is the only name known here: it names the stage's
+        // model only while nothing more specific has.
+        set_acp_stage_model(stage, agent.as_deref(), false);
         if !named {
             stage.provider_used = Some(StageModelUsage::new(
                 StageModelUsage::MODE_ACP,
@@ -615,6 +618,9 @@ fn fold_acp_model(
     reasoning_effort: Option<&str>,
 ) {
     if let Some(model) = model {
+        // `default` (what Claude Code answers from `session/new`) is not a
+        // model name: the program stays the stage's model.
+        set_acp_stage_model(stage, Some(&model), true);
         stage.provider_used = Some(StageModelUsage {
             reasoning_effort: reasoning_effort.and_then(acp_reasoning_effort),
             ..StageModelUsage::new(
@@ -1029,14 +1035,14 @@ fn acp_reported_model(update: &Value) -> Option<String> {
         .pointer("/_meta/_claude~1model")
         .or_else(|| update.pointer("/_meta/model"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("default"))
+        .and_then(acp_model_name)
         .map(str::to_owned)
 }
 
 /// The model the agent reports onto the stage's ACP identity, keeping the
 /// effort its selection named, and onto the agent's route.
 fn set_acp_model(stage: &mut StageProjection, session_id: &str, model: String) {
+    set_acp_stage_model(stage, Some(&model), true);
     match stage.provider_used.as_mut() {
         Some(used) if used.mode == StageModelUsage::MODE_ACP => {
             used.model = Some(model.clone());
@@ -1467,6 +1473,48 @@ mod tests {
             stage
                 .agent
                 .is_none_or(|agent| agent.totals.context_window.is_none())
+        );
+    }
+
+    /// The stage's `model` is the identity its usage goes under: the
+    /// program until the agent names more, never the `default` alias, and
+    /// the model a `usage_update` reports once there is one.
+    #[test]
+    fn an_acp_stage_names_its_model_under_acp() {
+        let prompt = |stage: &mut StageProjection| {
+            fold_prompt(
+                stage,
+                Some("Write the spec.".to_string()),
+                None,
+                Some("acp"),
+                Some("claude-code-acp".to_string()),
+                instant(0),
+            );
+        };
+        let mut fresh = acp_stage();
+        prompt(&mut fresh);
+        assert_eq!(fresh.model, Some(ModelRef::acp("claude-code-acp")));
+
+        let mut aliased = acp_stage();
+        fold_acp_model(&mut aliased, Some("default".to_string()), Some("high"));
+        prompt(&mut aliased);
+        assert_eq!(
+            aliased.model,
+            Some(ModelRef::acp("claude-code-acp")),
+            "`default` is not a model"
+        );
+        for (at, event) in exchanges().into_iter().take(6) {
+            fold_acp(&mut aliased, &event, at);
+        }
+        assert_eq!(aliased.model, Some(ModelRef::acp("claude-sonnet-5-5")));
+
+        let mut selected = acp_stage();
+        fold_acp_model(&mut selected, Some("opus".to_string()), None);
+        prompt(&mut selected);
+        assert_eq!(
+            selected.model,
+            Some(ModelRef::acp("opus")),
+            "the selection stays"
         );
     }
 

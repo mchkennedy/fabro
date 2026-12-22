@@ -16,7 +16,7 @@ use fabro_petri::projection::{Item, RunView};
 use fabro_petri::runtime::RuntimeSpec;
 use fabro_store::platform_records::{PlatformRecord, RunCreatedRecord, StoredPlatformRecord};
 use fabro_types::{
-    RunId, StageId, StageModelUsage, StageProjection, test_support as types_support,
+    ModelRef, RunId, StageId, StageModelUsage, StageProjection, test_support as types_support,
 };
 use petri_execution::events::replay_run;
 use petri_execution::host::{self, HostRun};
@@ -216,7 +216,11 @@ fn assert_on_acp(stages: &[StageProjection]) {
         );
         assert_eq!(stage.usage.tokens.input, 10, "{:?}", stage.usage);
         assert_eq!(stage.usage.tokens.output, 5, "{:?}", stage.usage);
-        assert!(stage.model.is_none(), "an ACP stage names no model");
+        assert_eq!(
+            stage.model,
+            Some(ModelRef::acp("python3")),
+            "an ACP stage's usage goes under its agent's program"
+        );
     }
 }
 
