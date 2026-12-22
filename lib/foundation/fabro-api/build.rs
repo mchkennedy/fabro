@@ -753,6 +753,7 @@ fn main() {
         ("RunSandbox", "fabro_types::RunSandbox", &[]),
         ("SandboxDetails", "fabro_types::SandboxDetails", &[]),
         ("SandboxInfo", "fabro_types::SandboxInfo", &[]),
+        ("SandboxUsage", "fabro_types::SandboxUsage", &[]),
         (
             "SandboxProviderLookupError",
             "fabro_types::SandboxProviderLookupError",

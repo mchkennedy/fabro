@@ -28,6 +28,10 @@ import type { SandboxInfo } from '../models';
 // @ts-ignore
 import type { SandboxListResponse } from '../models';
 // @ts-ignore
+import type { SandboxMetrics } from '../models';
+// @ts-ignore
+import type { SandboxProviderAccount } from '../models';
+// @ts-ignore
 import type { SandboxSizeListResponse } from '../models';
 /**
  * SandboxesApi - axios parameter creator
@@ -111,6 +115,51 @@ export const SandboxesApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
+         * The run sandbox\'s CPU, memory and disk load over time, oldest point first, as its provider samples it. Only Boat samples its sandboxes.
+         * @summary Retrieve Run Sandbox Metrics
+         * @param {string} id Unique run identifier (ULID).
+         * @param {RetrieveRunSandboxMetricsRangeEnum} [range] How far back the series reaches.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        retrieveRunSandboxMetrics: async (id: string, range?: RetrieveRunSandboxMetricsRangeEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('retrieveRunSandboxMetrics', 'id', id)
+            const localVarPath = `/api/v1/runs/{id}/sandbox/metrics`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (range !== undefined) {
+                localVarQueryParameter['range'] = range;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Retrieves a Fabro-managed sandbox by provider-native id by searching all configured sandbox providers.
          * @summary Retrieve Sandbox
          * @param {string} id
@@ -122,6 +171,46 @@ export const SandboxesApiAxiosParamCreator = function (configuration?: Configura
             assertParamExists('retrieveSandbox', 'id', id)
             const localVarPath = `/api/v1/sandboxes/{id}`
                 .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The state of the account the server\'s credential for a sandbox provider belongs to, and what it spent on Fabro\'s runs in the last 31 days. Only Boat has an account; other providers answer 404.
+         * @summary Retrieve Sandbox Provider Account
+         * @param {string} kind
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        retrieveSandboxProviderAccount: async (kind: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'kind' is not null or undefined
+            assertParamExists('retrieveSandboxProviderAccount', 'kind', kind)
+            const localVarPath = `/api/v1/sandbox-providers/{kind}/account`
+                .replace(`{${"kind"}}`, encodeURIComponent(String(kind)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -185,6 +274,20 @@ export const SandboxesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The run sandbox\'s CPU, memory and disk load over time, oldest point first, as its provider samples it. Only Boat samples its sandboxes.
+         * @summary Retrieve Run Sandbox Metrics
+         * @param {string} id Unique run identifier (ULID).
+         * @param {RetrieveRunSandboxMetricsRangeEnum} [range] How far back the series reaches.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async retrieveRunSandboxMetrics(id: string, range?: RetrieveRunSandboxMetricsRangeEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SandboxMetrics>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.retrieveRunSandboxMetrics(id, range, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['SandboxesApi.retrieveRunSandboxMetrics']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Retrieves a Fabro-managed sandbox by provider-native id by searching all configured sandbox providers.
          * @summary Retrieve Sandbox
          * @param {string} id
@@ -195,6 +298,19 @@ export const SandboxesApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.retrieveSandbox(id, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['SandboxesApi.retrieveSandbox']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The state of the account the server\'s credential for a sandbox provider belongs to, and what it spent on Fabro\'s runs in the last 31 days. Only Boat has an account; other providers answer 404.
+         * @summary Retrieve Sandbox Provider Account
+         * @param {string} kind
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async retrieveSandboxProviderAccount(kind: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SandboxProviderAccount>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.retrieveSandboxProviderAccount(kind, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['SandboxesApi.retrieveSandboxProviderAccount']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
     }
@@ -226,6 +342,17 @@ export const SandboxesApiFactory = function (configuration?: Configuration, base
             return localVarFp.listSandboxes(options).then((request) => request(axios, basePath));
         },
         /**
+         * The run sandbox\'s CPU, memory and disk load over time, oldest point first, as its provider samples it. Only Boat samples its sandboxes.
+         * @summary Retrieve Run Sandbox Metrics
+         * @param {string} id Unique run identifier (ULID).
+         * @param {RetrieveRunSandboxMetricsRangeEnum} [range] How far back the series reaches.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        retrieveRunSandboxMetrics(id: string, range?: RetrieveRunSandboxMetricsRangeEnum, options?: RawAxiosRequestConfig): AxiosPromise<SandboxMetrics> {
+            return localVarFp.retrieveRunSandboxMetrics(id, range, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Retrieves a Fabro-managed sandbox by provider-native id by searching all configured sandbox providers.
          * @summary Retrieve Sandbox
          * @param {string} id
@@ -234,6 +361,16 @@ export const SandboxesApiFactory = function (configuration?: Configuration, base
          */
         retrieveSandbox(id: string, options?: RawAxiosRequestConfig): AxiosPromise<SandboxInfo> {
             return localVarFp.retrieveSandbox(id, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The state of the account the server\'s credential for a sandbox provider belongs to, and what it spent on Fabro\'s runs in the last 31 days. Only Boat has an account; other providers answer 404.
+         * @summary Retrieve Sandbox Provider Account
+         * @param {string} kind
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        retrieveSandboxProviderAccount(kind: string, options?: RawAxiosRequestConfig): AxiosPromise<SandboxProviderAccount> {
+            return localVarFp.retrieveSandboxProviderAccount(kind, options).then((request) => request(axios, basePath));
         },
     };
 };
@@ -264,6 +401,18 @@ export class SandboxesApi extends BaseAPI {
     }
 
     /**
+     * The run sandbox\'s CPU, memory and disk load over time, oldest point first, as its provider samples it. Only Boat samples its sandboxes.
+     * @summary Retrieve Run Sandbox Metrics
+     * @param {string} id Unique run identifier (ULID).
+     * @param {RetrieveRunSandboxMetricsRangeEnum} [range] How far back the series reaches.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public retrieveRunSandboxMetrics(id: string, range?: RetrieveRunSandboxMetricsRangeEnum, options?: RawAxiosRequestConfig) {
+        return SandboxesApiFp(this.configuration).retrieveRunSandboxMetrics(id, range, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Retrieves a Fabro-managed sandbox by provider-native id by searching all configured sandbox providers.
      * @summary Retrieve Sandbox
      * @param {string} id
@@ -273,4 +422,22 @@ export class SandboxesApi extends BaseAPI {
     public retrieveSandbox(id: string, options?: RawAxiosRequestConfig) {
         return SandboxesApiFp(this.configuration).retrieveSandbox(id, options).then((request) => request(this.axios, this.basePath));
     }
+
+    /**
+     * The state of the account the server\'s credential for a sandbox provider belongs to, and what it spent on Fabro\'s runs in the last 31 days. Only Boat has an account; other providers answer 404.
+     * @summary Retrieve Sandbox Provider Account
+     * @param {string} kind
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public retrieveSandboxProviderAccount(kind: string, options?: RawAxiosRequestConfig) {
+        return SandboxesApiFp(this.configuration).retrieveSandboxProviderAccount(kind, options).then((request) => request(this.axios, this.basePath));
+    }
 }
+
+export const RetrieveRunSandboxMetricsRangeEnum = {
+    _1H: '1h',
+    _24H: '24h',
+    _1W: '1w'
+} as const;
+export type RetrieveRunSandboxMetricsRangeEnum = typeof RetrieveRunSandboxMetricsRangeEnum[keyof typeof RetrieveRunSandboxMetricsRangeEnum];

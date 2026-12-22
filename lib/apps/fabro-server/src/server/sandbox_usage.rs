@@ -207,6 +207,22 @@ fn stored_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredSandboxUsage> {
     })
 }
 
+/// The sum of the rows' costs, when every row has one.
+pub(crate) fn total_cost(rows: &[SandboxUsage]) -> Option<Cost> {
+    if rows.is_empty() {
+        return None;
+    }
+    rows.iter()
+        .map(|row| row.cost)
+        .try_fold(0_u64, |sum, cost| {
+            Some(sum.saturating_add(cost?.usd_micros))
+        })
+        .map(|usd_micros| Cost {
+            usd_micros,
+            source: CostSource::Provider,
+        })
+}
+
 /// Where a provider's per-sandbox usage comes from.
 #[async_trait]
 pub(crate) trait UsageSource: Send + Sync {
@@ -779,5 +795,15 @@ mod tests {
             Utc::now(),
         );
         assert!(!deleted.running);
+    }
+
+    #[test]
+    fn a_total_cost_needs_every_rows_cost() {
+        let rows = vec![usage("bx_1", 10, false), usage("bx_2", 20, false)];
+        assert_eq!(total_cost(&rows).map(|cost| cost.usd_micros), Some(300));
+        let mut unpriced = rows;
+        unpriced[1].cost = None;
+        assert_eq!(total_cost(&unpriced), None);
+        assert_eq!(total_cost(&[]), None);
     }
 }

@@ -1289,3 +1289,26 @@ live):
 - **Step 14, cost.** A row's cost is Boat's own `dollars` (list price) in
   micro-dollars, with source `provider`; `machine_seconds` is
   `seconds / billingMultiplier`.
+- **Step 15, the API.** `RunUsage` gained `sandboxes` (required, the
+  stored rows) and `sandbox_cost` (absent unless every row has a cost).
+  `SandboxUsage` is `fabro_types::SandboxUsage` through `with_replacement`,
+  tested in `fabro-api/tests/sandbox_usage_round_trip.rs`; its optional
+  fields are left out when absent rather than sent as `null`, because the
+  spec is OpenAPI 3.1 and its validator ignores `nullable`.
+- **Step 15, the account endpoint** is
+  `GET /api/v1/sandbox-providers/{kind}/account`
+  (`retrieveSandboxProviderAccount`), not a Boat-only literal path, to sit
+  beside the sizes endpoint; a provider other than Boat answers 404. The
+  plan's `ok` member is dropped (the status code says it). The spend is
+  the sum of the labelled groups of `usage_by_label("petri.run")` over
+  the last 31 days (Boat's longest window), leaving out the group without
+  a value (unlabelled sandboxes, and ones whose labels Boat erased).
+- **Step 15, the metrics endpoint** `GET /api/v1/runs/{id}/sandbox/metrics`
+  defaults `range` to `1h` (the plan named none; Boat's default is
+  `24h`). It answers 409 coded `metrics_unavailable` for a provider other
+  than Boat, for no key, for monitoring off and for a sandbox Boat
+  forgot, and 502 for other Boat errors. The handler is tested at the
+  client level (`boat_sandbox_metrics`) against `fake_boat`, not through
+  a run carrying a Boat sandbox record. Each point carries CPU, memory and
+  disk percentages and memory megabytes; the disk gigabytes and the
+  process list are not passed on.

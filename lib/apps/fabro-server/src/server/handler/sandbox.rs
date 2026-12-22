@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::Context as _;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use chrono::{DateTime, Utc};
+use fabro_api::types::{SandboxMetricPoint, SandboxMetrics, SandboxMetricsRange};
 use fabro_redact::SecretRedactor;
 use fabro_store::RunProjection;
 use fabro_types::settings::Size;
@@ -18,6 +19,8 @@ use sandbox_driver::{
     FileKind, Isolation, ListeningPort, PtyOptions, PtySize, Resources, Sandbox, SandboxState,
     SandboxStatus, Services as _,
 };
+use sandbox_driver_boat::BoatClient;
+use sandbox_driver_boat::client::{MetricsRange, SandboxMetrics as BoatMetrics};
 
 use super::super::{
     ApiError, AppState, Bytes, HeaderMap, IntoResponse, Json, NamedTempFile, Path,
@@ -74,6 +77,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/runs/{id}/sandbox/start", post(start_run_sandbox))
         .route("/runs/{id}/sandbox/vnc", post(create_sandbox_vnc_preview))
         .route("/runs/{id}/sandbox/services", get(list_sandbox_services))
+        .route(
+            "/runs/{id}/sandbox/metrics",
+            get(retrieve_run_sandbox_metrics),
+        )
         .route("/runs/{id}/sandbox/files", get(list_sandbox_files))
         .route(
             "/runs/{id}/sandbox/file",
@@ -108,6 +115,120 @@ async fn retrieve_run_sandbox(
             Json::<SandboxDetails>(details).into_response()
         }
         Err(err) => err.into_response(),
+    }
+}
+
+const METRICS_UNAVAILABLE_CODE: &str = "metrics_unavailable";
+
+#[derive(serde::Deserialize)]
+struct SandboxMetricsParams {
+    #[serde(default)]
+    range: Option<String>,
+}
+
+/// The run sandbox's load over time, as its provider samples it. Only Boat
+/// keeps a series; a deleted Boat sandbox answers an empty one.
+async fn retrieve_run_sandbox_metrics(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(params): Query<SandboxMetricsParams>,
+) -> Response {
+    let id = match parse_run_id_path(&id) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let range = match params
+        .range
+        .as_deref()
+        .unwrap_or("1h")
+        .parse::<MetricsRange>()
+    {
+        Ok(range) => range,
+        Err(_) => return ApiError::bad_request("range must be 1h, 24h or 1w").into_response(),
+    };
+    let (_projection, record) = match load_run_sandbox(&state, &id).await {
+        Ok(loaded) => loaded,
+        Err(response) => return response,
+    };
+    match run_sandbox_metrics(&state, &record, range).await {
+        Ok(metrics) => Json(metrics).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+fn metrics_unavailable(detail: impl Into<String>) -> ApiError {
+    ApiError::with_code(StatusCode::CONFLICT, detail, METRICS_UNAVAILABLE_CODE)
+}
+
+async fn run_sandbox_metrics(
+    state: &AppState,
+    record: &RunSandboxInstance,
+    range: MetricsRange,
+) -> Result<SandboxMetrics, ApiError> {
+    if record.provider != SandboxProviderKind::BOAT {
+        return Err(metrics_unavailable(format!(
+            "The {} sandbox provider keeps no load series.",
+            record.provider
+        )));
+    }
+    let access = state
+        .provider_access()
+        .await
+        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    let Some(credentials) = access.boat else {
+        return Err(metrics_unavailable(
+            "Boat's metrics need its API key: add BOAT_API_KEY in Settings > Sandboxes.",
+        ));
+    };
+    let client = credentials.client().map_err(|err| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            format!("failed to connect to Boat: {err}"),
+        )
+    })?;
+    boat_sandbox_metrics(&client, &record.runtime.id, range).await
+}
+
+async fn boat_sandbox_metrics(
+    client: &BoatClient,
+    sandbox_id: &str,
+    range: MetricsRange,
+) -> Result<SandboxMetrics, ApiError> {
+    match client.metrics(sandbox_id, range).await {
+        Ok(metrics) => Ok(api_metrics(range, &metrics)),
+        Err(err) if err.code() == Some("monitoring_off") => Err(metrics_unavailable(
+            "This Boat sandbox was created with monitoring off.",
+        )),
+        Err(err) if err.is_not_found() => {
+            Err(metrics_unavailable("Boat no longer knows this sandbox."))
+        }
+        Err(err) => Err(ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())),
+    }
+}
+
+fn api_metrics(range: MetricsRange, metrics: &BoatMetrics) -> SandboxMetrics {
+    let range = match range {
+        MetricsRange::Hour => SandboxMetricsRange::X1h,
+        MetricsRange::Day => SandboxMetricsRange::X24h,
+        MetricsRange::Week => SandboxMetricsRange::X1w,
+    };
+    SandboxMetrics {
+        range,
+        series: metrics
+            .series
+            .iter()
+            .filter_map(|point| {
+                Some(SandboxMetricPoint {
+                    ts:           DateTime::from_timestamp_millis(point.ts)?,
+                    cpu_pct:      point.cpu_pct,
+                    mem_pct:      point.mem_pct,
+                    disk_pct:     point.disk_pct,
+                    mem_used_mb:  point.mem_used_mb,
+                    mem_total_mb: point.mem_total_mb,
+                })
+            })
+            .collect(),
     }
 }
 
@@ -969,6 +1090,44 @@ mod tests {
             Some("This sandbox has no SSH access; use the terminal on the run's Sandbox tab.")
         );
         assert!(fake.requests_to("POST", "/resume").is_empty());
+    }
+
+    #[tokio::test]
+    async fn boat_metrics_are_the_series_and_monitoring_off_is_a_conflict() {
+        use sandbox_driver_boat::fake_boat::InjectedFailure;
+        let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+        let sandbox = a_stopped_boat_sandbox(&fake).await;
+        let id = sandbox.id().as_str();
+
+        let metrics = boat_sandbox_metrics(&fake.client(), id, MetricsRange::Day)
+            .await
+            .unwrap();
+        assert_eq!(metrics.range, SandboxMetricsRange::X24h);
+        assert_eq!(metrics.series.len(), 2);
+        assert_eq!(metrics.series[1].cpu_pct, Some(12.5));
+        assert_eq!(
+            metrics.series[1].ts,
+            DateTime::from_timestamp_millis(1_796_558_400_000).unwrap()
+        );
+        assert_eq!(fake.requests_to("GET", "/metrics")[0].query, "range=24h");
+
+        fake.inject(InjectedFailure::new(
+            "GET",
+            "/metrics",
+            409,
+            "monitoring_off",
+        ));
+        let error = boat_sandbox_metrics(&fake.client(), id, MetricsRange::Hour)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), Some(METRICS_UNAVAILABLE_CODE));
+
+        fake.inject(InjectedFailure::new("GET", "/metrics", 500, "internal"));
+        let error = boat_sandbox_metrics(&fake.client(), id, MetricsRange::Hour)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
     }
 
     #[tokio::test]
