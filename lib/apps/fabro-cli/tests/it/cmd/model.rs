@@ -151,7 +151,8 @@ fn list_with_filters_renders_server_models_table() {
                             },
                             "estimated_output_tps": null,
                             "default": false,
-                            "configured": false
+                            "configured": false,
+                            "run_default": true
                         }
                     ],
                     "meta": { "has_more": false }
@@ -167,9 +168,9 @@ fn list_with_filters_renders_server_models_table() {
     success: true
     exit_code: 0
     ----- stdout -----
-    MODEL         PROVIDER  ALIASES                CONTEXT         COST     SPEED 
-     fixture-128k  fixture   stable, fixture-alias     128k  $1.2 / $3.4  88 tok/s 
-     fixture-1m    fixture                               1m        - / -         -
+    MODEL                 PROVIDER  ALIASES                CONTEXT         COST     SPEED 
+     fixture-128k          fixture   stable, fixture-alias     128k  $1.2 / $3.4  88 tok/s 
+     fixture-1m (default)  fixture                               1m        - / -         -
     ----- stderr -----
     ");
     mock.assert();
