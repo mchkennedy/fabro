@@ -18,6 +18,7 @@ use fabro_store::platform_records::{PlatformRecord, RunCreatedRecord, StoredPlat
 use fabro_types::{
     ModelRef, RunId, StageId, StageModelUsage, StageProjection, test_support as types_support,
 };
+use lithos_llm::types::{Cost, CostSource};
 use petri_execution::events::replay_run;
 use petri_execution::host::{self, HostRun};
 use petri_runtime::executor::Retention;
@@ -326,6 +327,37 @@ async fn an_acp_agent_stage_projects_its_session_like_a_pebble_stage() {
     let agent = review.agent.as_ref().expect("the agent projection");
     assert_eq!(agent.tools["Read"].calls, 2);
     assert!(review.timing.is_some(), "the finished stage's timing");
+}
+
+/// An agent that reports its session's cost on `usage_update`: the finished
+/// agent stage's usage carries that cost as the agent reported it, under its
+/// ACP identity, beside the tokens its turns reported.
+#[tokio::test]
+async fn an_acp_agent_stage_keeps_the_cost_its_agent_reported() {
+    let quote = |text: &str| serde_json::to_string(text).expect("a string serializes");
+    let settings = format!(
+        "_version = 1\n\n[run.agent]\nbackend = \"acp\"\n\n[run.agent.acp.config]\n\
+         command = \"python3\"\nargs = [{script}]\n\
+         env = {{ ACP_REPLIES = {replies}, ACP_COST = \"0.125\" }}\n",
+        script = quote(&agent_script().display().to_string()),
+        replies = quote(&replies()),
+    );
+
+    let stages = run_and_project("", "", Some(settings)).await;
+    // The agent stage's two turns (the answer, then its repair): the cost
+    // is the session's cumulative figure after the second.
+    let review = &stages[2];
+    assert_eq!(
+        review.usage.cost,
+        Some(Cost {
+            usd_micros: 250_000,
+            source:     CostSource::Provider,
+        }),
+        "{:?}",
+        review.usage
+    );
+    assert_eq!(review.usage.tokens.input, 20, "{:?}", review.usage);
+    assert_eq!(review.model, Some(ModelRef::acp("python3")));
 }
 
 /// A catalog agent named by `id`, with the catalog's default model and

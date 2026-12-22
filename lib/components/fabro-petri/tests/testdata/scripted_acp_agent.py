@@ -12,6 +12,8 @@
 # report what Claude Code reports around its answer: its slash commands, a
 # Read call created with an empty input and given its input and result as
 # updates, and a usage_update with the context window and the model.
+# ACP_COST, a number of US dollars, makes each turn send a usage_update with
+# the session's cumulative cost: that many dollars per turn so far.
 import json
 import os
 import sys
@@ -107,6 +109,11 @@ def prompt_turn(message):
     TURNS["count"] += 1
     if os.environ.get("ACP_TELEMETRY"):
         telemetry(TURNS["count"])
+    if os.environ.get("ACP_COST"):
+        update({
+            "sessionUpdate": "usage_update", "used": 100 * TURNS["count"], "size": 200000,
+            "cost": {"amount": float(os.environ["ACP_COST"]) * TURNS["count"], "currency": "USD"},
+        })
     send({
         "jsonrpc": "2.0",
         "method": "session/update",

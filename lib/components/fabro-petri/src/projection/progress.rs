@@ -22,7 +22,7 @@ use fabro_types::{
     StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory, ToolSource,
     ToolSummary, timing,
 };
-use lithos_llm::types::{ReasoningEffort, Speed, Usage};
+use lithos_llm::types::{Cost, CostSource, ReasoningEffort, Speed, Usage};
 use pebble_coding_agent::events::{ErrorData, ErrorKind};
 use pebble_coding_agent::mcp::parse_qualified_name;
 use pebble_coding_agent::projection::{
@@ -720,6 +720,14 @@ pub(super) fn fold_acp(stage: &mut StageProjection, event: &Value, at: DateTime<
             if let Some(model) = acp_reported_model(update) {
                 set_acp_model(stage, session_id, model);
             }
+            // The session's cost so far, while the stage runs: cumulative,
+            // so it replaces. `step.finished` then sets the stage's usage
+            // from `acp.usage`.
+            if stage.completion.is_none() {
+                if let Some(cost) = acp_reported_cost(update) {
+                    stage.usage.cost = Some(cost);
+                }
+            }
             if let (Some(used), Some(size)) = (
                 update.get("used").and_then(Value::as_u64),
                 update.get("size").and_then(Value::as_u64),
@@ -1037,6 +1045,31 @@ fn acp_reported_model(update: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .and_then(acp_model_name)
         .map(str::to_owned)
+}
+
+/// The session's cumulative cost a `usage_update` carries, when it is in US
+/// dollars, finite and not negative: converted to micros exactly as Petri
+/// converts it (rounded to the nearest), so the live figure and the final
+/// one cannot differ.
+fn acp_reported_cost(update: &Value) -> Option<Cost> {
+    let cost = update.get("cost")?;
+    if cost.get("currency").and_then(Value::as_str) != Some("USD") {
+        return None;
+    }
+    let amount = cost
+        .get("amount")
+        .and_then(Value::as_f64)
+        .filter(|amount| amount.is_finite() && *amount >= 0.0)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded and non-negative; saturates on out-of-range values, as Petri's does"
+    )]
+    let usd_micros = (amount * 1_000_000.0).round() as u64;
+    Some(Cost {
+        usd_micros,
+        source: CostSource::Provider,
+    })
 }
 
 /// The model the agent reports onto the stage's ACP identity, keeping the
@@ -1475,6 +1508,69 @@ mod tests {
                 .agent
                 .is_none_or(|agent| agent.totals.context_window.is_none())
         );
+    }
+
+    fn usage_update(cost: Value) -> Value {
+        json!({ "method": "session/update", "session_id": "s", "seq": 1, "update": {
+            "sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": cost,
+        }})
+    }
+
+    /// A USD cost on a `usage_update` is the running stage's cost so far,
+    /// reported by the agent; a later one replaces it.
+    #[test]
+    fn an_acp_usage_update_in_usd_sets_the_live_cost() {
+        let mut stage = acp_stage();
+        fold_acp(
+            &mut stage,
+            &usage_update(json!({ "amount": 0.25, "currency": "USD" })),
+            instant(0),
+        );
+        fold_acp(
+            &mut stage,
+            &usage_update(json!({ "amount": 0.4567891, "currency": "USD" })),
+            instant(1),
+        );
+        assert_eq!(
+            stage.usage.cost,
+            Some(Cost {
+                usd_micros: 456_789,
+                source:     CostSource::Provider,
+            })
+        );
+        assert_eq!(stage.usage.tokens.total(), 0, "no tokens live");
+    }
+
+    #[test]
+    fn an_acp_usage_update_cost_that_is_not_usd_money_sets_none() {
+        for cost in [
+            json!({ "amount": 0.25, "currency": "EUR" }),
+            json!({ "amount": -0.25, "currency": "USD" }),
+            json!({ "amount": "NaN", "currency": "USD" }),
+            json!({ "currency": "USD" }),
+            json!(null),
+        ] {
+            let mut stage = acp_stage();
+            fold_acp(&mut stage, &usage_update(cost.clone()), instant(0));
+            assert_eq!(stage.usage.cost, None, "{cost}");
+        }
+    }
+
+    #[test]
+    fn an_acp_usage_update_after_completion_changes_nothing() {
+        let mut stage = acp_stage();
+        stage.completion = Some(fabro_types::StageCompletion {
+            outcome:        fabro_types::StageOutcome::Succeeded,
+            notes:          None,
+            failure_reason: None,
+            timestamp:      instant(0),
+        });
+        fold_acp(
+            &mut stage,
+            &usage_update(json!({ "amount": 0.25, "currency": "USD" })),
+            instant(1),
+        );
+        assert_eq!(stage.usage.cost, None);
     }
 
     /// The stage's `model` is the identity its usage goes under: the
