@@ -2282,4 +2282,46 @@ mod server_tests {
         let body: Value = serde_json::from_slice(&body).unwrap();
         assert_ne!(body["backend"], "acp", "{status}: {body}");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_runs_title_is_written_on_its_creators_credentials_before_it_starts() {
+        let agent = ScriptedAcpAgent::new().reply(r#"{"title": "Alice names her run"}"#);
+        let fixture = multi_user_fixture(&agent).await;
+        let path = fabro_types::WorkflowPath::new("workflow.fabro").unwrap();
+        let version = fabro_types::WorkflowVersion::new(
+            path.clone(),
+            std::collections::BTreeMap::from([(path, DOT.to_string())]),
+            std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        let id =
+            crate::test_support::test_register_workflow_version(&fixture.app, &version, None).await;
+        let workspace = tempfile::tempdir().unwrap();
+        let intent = json!({"workflow_version_id": id, "target": {"kind": "folder", "path": workspace.path()}, "environment_id": "local", "args": {"dry_run": true}});
+        let created = json_response(
+            &fixture.app,
+            as_user(post_json("/runs", &intent), "1001", "alice"),
+            StatusCode::CREATED,
+        )
+        .await;
+        let run_id = created["id"].as_str().unwrap().to_string();
+        for _ in 0..500 {
+            let run = json_response(
+                &fixture.app,
+                get(&format!("/runs/{run_id}")),
+                StatusCode::OK,
+            )
+            .await;
+            if run["title"] == "Alice names her run" {
+                assert_eq!(
+                    agent.environment()["CLAUDE_CODE_OAUTH_TOKEN"],
+                    ALICE_TOKEN,
+                    "the title is written on alice's credentials"
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the run's title was not written by its creator's agent");
+    }
 }

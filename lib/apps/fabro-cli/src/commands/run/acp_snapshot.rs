@@ -8,9 +8,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use fabro_acp::{AcpError, Launch, LaunchFor};
 use fabro_acp_agent_store::{AcpAgentStore, UserAcpCredentialStore, UserCredentialValues};
 use fabro_config::Storage;
 use fabro_db::Database;
+use fabro_types::settings::run::AcpAgentSettings;
 use fabro_types::{AcpAgentFields, AcpAgentId, ActingUser};
 
 /// The acting user's credentials and the agent catalog, as they were when
@@ -48,4 +50,28 @@ pub(super) async fn load(
         credentials,
         agents,
     })
+}
+
+impl AcpSnapshot {
+    /// Whether the run's own ACP agent (`settings`) starts for
+    /// `acting_user` outside a stage, as for the pull request text: the
+    /// decision [`fabro_acp::acp_launch`] makes, over this snapshot.
+    pub(super) fn launch(
+        &self,
+        settings: &AcpAgentSettings,
+        acting_user: Option<&ActingUser>,
+        dev_token_only: bool,
+    ) -> Result<Launch, AcpError> {
+        let agent = settings
+            .catalog_id
+            .as_deref()
+            .and_then(|id| AcpAgentId::new(id).ok());
+        let values = agent.as_ref().and_then(|id| self.credentials.get(id));
+        fabro_acp::acp_launch(settings, LaunchFor {
+            agent: agent.as_ref().and_then(|id| self.agents.get(id)),
+            user: acting_user,
+            values,
+            dev_token_only,
+        })
+    }
 }

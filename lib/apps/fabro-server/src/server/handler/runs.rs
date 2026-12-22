@@ -28,10 +28,10 @@ use fabro_store::{
 };
 use fabro_types::diagnostic::Severity;
 use fabro_types::{
-    AutomationRef, ContextWindowStaleness, ManifestPath, Principal, Run, RunClientProvenance,
-    RunId, RunProvenance, RunServerProvenance, RunStatus, RunStatusKind, RunTarget,
-    SandboxProviderKind, StageContextWindow, StageContextWindowUnavailableReason, StageHandler,
-    StageModelUsage, StageProjection, ValidatedRunTarget, json_scalar_to_toml_value,
+    ActingUser, AutomationRef, ContextWindowStaleness, ManifestPath, Principal, Run,
+    RunClientProvenance, RunId, RunProvenance, RunServerProvenance, RunStatus, RunStatusKind,
+    RunTarget, SandboxProviderKind, StageContextWindow, StageContextWindowUnavailableReason,
+    StageHandler, StageModelUsage, StageProjection, ValidatedRunTarget, json_scalar_to_toml_value,
     parse_blob_ref,
 };
 use fabro_util::error as error_util;
@@ -42,11 +42,12 @@ use strum::VariantArray as _;
 use tokio::fs;
 use tracing::info;
 
+use super::super::acting_user::{self, ActingUserInput};
 use super::super::{
-    AppState, DeleteRunOutcome, ListResponse, RunExecutionMode, VariableError, answer_from_request,
-    api_question_from_pending_interview, clamp_page_limit, clamp_page_offset, default_page_limit,
-    delete_run_internal, load_pending_interview, managed_run, parse_run_id_path,
-    parse_stage_id_path, petri_runs, reject_if_archived, run_records,
+    AppState, DeleteRunOutcome, ListResponse, RunExecutionMode, VariableError, acp_launch,
+    answer_from_request, api_question_from_pending_interview, clamp_page_limit, clamp_page_offset,
+    default_page_limit, delete_run_internal, load_pending_interview, managed_run,
+    parse_run_id_path, parse_stage_id_path, petri_runs, reject_if_archived, run_records,
     submit_pending_interview_answer,
 };
 use crate::error::ApiError;
@@ -710,11 +711,16 @@ pub(crate) async fn create_run_from_intent(
         return response;
     }
     let prepared = prepared.with_web_url(state.run_web_url(&run_id));
+    // Whom the run's ACP agent would write its title for: whoever created
+    // it, since it has not started and so acts for nobody yet.
+    let creator =
+        acting_user::resolve_acting_user(&state, ActingUserInput::from_principal(&actor)).await;
     Box::pin(finalize_created_run(
         state,
         prepared,
         explicit_title_supplied,
         entrypoint,
+        creator,
     ))
     .await
 }
@@ -743,6 +749,7 @@ async fn finalize_created_run(
     prepared: run_compiler::PreparedRun,
     explicit_title_supplied: bool,
     title_generation_target: ManifestPath,
+    creator: Option<ActingUser>,
 ) -> Response {
     // Resolve once: we need both the provider IDs (for the run create input
     // and ask-fabro-readiness) and the LLM client itself (for the spawned
@@ -836,8 +843,15 @@ async fn finalize_created_run(
     if !explicit_title_supplied {
         let run_spec = &created.spec;
         // A run whose settings put its LLM uses on an ACP agent has the agent
-        // write its title too; otherwise a small model of a ready provider.
-        let backend = match run_title_generation::acp_backend(&run_spec.settings.run.agent) {
+        // write its title too, when the agent starts for whoever created the
+        // run; otherwise a small model of a ready provider.
+        let acp_title = match fabro_acp::run_agent_settings(&run_spec.settings.run.agent) {
+            Some(settings) => run_title_generation::acp_backend(
+                acp_launch::for_user(&state, settings, creator.as_ref()).await,
+            ),
+            None => None,
+        };
+        let backend = match acp_title {
             Some(backend) => Some(backend),
             None if ready_provider_ids.is_empty() => None,
             None => llm_client_for_title.and_then(|llm_result| {

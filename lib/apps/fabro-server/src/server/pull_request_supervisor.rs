@@ -9,14 +9,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use fabro_acp::AcpCommand;
-use fabro_llm::credentials::CredentialProvider;
-use fabro_llm::lithos_catalog::Catalog;
+use fabro_acp::Launch;
 use fabro_store::platform_records::{
     PlatformRecord, PullRequestCreatedRecord, PullRequestFailedRecord,
 };
 use fabro_types::settings::run::RunAgentSettings;
-use fabro_types::{AgentBackend, PullRequestCreation, PullRequestCreationId, RunId};
+use fabro_types::{ActingUser, AgentBackend, PullRequestCreation, PullRequestCreationId, RunId};
 use tokio::task::{self, JoinHandle, JoinSet};
 use tokio::time;
 use tracing::{Instrument as _, info_span, warn};
@@ -24,7 +22,7 @@ use tracing::{Instrument as _, info_span, warn};
 use super::handler::pull_requests::{
     RunPrInputs, load_server_github_credentials, server_github_context,
 };
-use super::{AppState, pull_request, run_records};
+use super::{AppState, acp_launch, pull_request, run_records};
 
 const PULL_REQUEST_CREATION_TIMEOUT: Duration = Duration::from_mins(10);
 const PULL_REQUEST_CREATION_SCAN_INTERVAL: Duration = Duration::from_secs(30);
@@ -177,13 +175,14 @@ async fn attempt_pull_request_creation(
         Ok(github) => github,
         Err(err) => return Ok(Err(err.detail().to_string())),
     };
-    let catalog = state.catalog();
     let writer = match pull_request_writer(
+        state,
         creation,
         &run_state.spec.settings.run.agent,
-        Arc::clone(&state.llm_source),
-        catalog,
-    ) {
+        run_state.acting_user.as_ref(),
+    )
+    .await
+    {
         Ok(writer) => writer,
         Err(err) => return Ok(Err(err)),
     };
@@ -244,27 +243,36 @@ async fn attempt_pull_request_creation(
 }
 
 /// What writes a creation's pull request text: the run's ACP agent (as its
-/// settings name it now) for a creation on the ACP backend, the creation's
-/// model on the API otherwise, whatever the run's backend.
-fn pull_request_writer<'a>(
+/// settings name it now, for the run's acting user now) for a creation on
+/// the ACP backend, the creation's model on the API otherwise, whatever the
+/// run's backend.
+async fn pull_request_writer<'a>(
+    state: &AppState,
     creation: &'a PullRequestCreation,
     agent: &RunAgentSettings,
-    llm_source: Arc<dyn CredentialProvider>,
-    catalog: Arc<Catalog>,
+    acting_user: Option<&ActingUser>,
 ) -> Result<pull_request::PrWriter<'a>, String> {
     match creation.backend {
-        AgentBackend::Acp => match AcpCommand::for_run(agent) {
-            Ok(Some(command)) => Ok(pull_request::PrWriter::Acp(command)),
-            Ok(None) => {
-                Err("The run no longer names an ACP agent in `[run.agent.acp]`.".to_string())
+        AgentBackend::Acp => {
+            let Some(settings) = fabro_acp::run_agent_settings(agent) else {
+                return Err(
+                    "The run no longer names an ACP agent in `[run.agent.acp]`.".to_string()
+                );
+            };
+            match acp_launch::for_user(state, settings, acting_user).await {
+                Ok(Launch::Acp(launch)) => Ok(pull_request::PrWriter::Acp(launch)),
+                Ok(Launch::Api { reason }) => Err(format!(
+                    "The run's ACP agent can no longer start for the run's acting user \
+                     ({reason}); request the pull request again to have it written on the API."
+                )),
+                Err(err) => Err(format!("The run's ACP agent cannot start: {err}")),
             }
-            Err(err) => Err(format!("The run's ACP agent cannot start: {err}")),
-        },
+        }
         AgentBackend::Api => match creation.model.as_deref() {
             Some(model) => Ok(pull_request::PrWriter::Api {
                 model,
-                llm_source,
-                catalog,
+                llm_source: Arc::clone(&state.llm_source),
+                catalog: state.catalog(),
             }),
             None => Err("The pull request creation names no model to write it.".to_string()),
         },
@@ -477,11 +485,10 @@ mod tests {
     }
 
     mod writer {
-        use std::sync::Arc;
-
         use fabro_types::settings::run::{AcpAgentSettings, RunAgentSettings};
         use fabro_types::{
-            AgentBackend, PullRequestCreation, PullRequestCreationId, PullRequestCreationStatus,
+            ActingUser, AgentBackend, IdpIdentity, PullRequestCreation, PullRequestCreationId,
+            PullRequestCreationStatus,
         };
 
         use super::super::pull_request_writer;
@@ -513,55 +520,55 @@ mod tests {
             }
         }
 
-        fn select(
+        /// The writer for a run acting for `dev` on a dev-token-only server.
+        async fn select(
             creation: &PullRequestCreation,
             agent: &RunAgentSettings,
         ) -> Result<&'static str, String> {
             let state = crate::test_support::test_app_state();
-            pull_request_writer(
-                creation,
-                agent,
-                Arc::clone(&state.llm_source),
-                state.catalog(),
-            )
-            .map(|writer| match writer {
-                PrWriter::Api { .. } => "api",
-                PrWriter::Acp(_) => "acp",
-            })
+            let dev = ActingUser::new(IdpIdentity::dev(), "dev".to_string());
+            pull_request_writer(&state, creation, agent, Some(&dev))
+                .await
+                .map(|writer| match writer {
+                    PrWriter::Api { .. } => "api",
+                    PrWriter::Acp(_) => "acp",
+                })
         }
 
-        #[test]
-        fn an_acp_creation_writes_through_the_runs_agent() {
+        #[tokio::test]
+        async fn an_acp_creation_writes_through_the_runs_agent() {
             assert_eq!(
-                select(&creation(None, AgentBackend::Acp), &acp_agent()),
+                select(&creation(None, AgentBackend::Acp), &acp_agent()).await,
                 Ok("acp")
             );
         }
 
-        #[test]
-        fn an_api_creation_writes_through_its_model_even_on_an_acp_run() {
+        #[tokio::test]
+        async fn an_api_creation_writes_through_its_model_even_on_an_acp_run() {
             assert_eq!(
-                select(&creation(Some("gpt-5.4"), AgentBackend::Api), &acp_agent()),
+                select(&creation(Some("gpt-5.4"), AgentBackend::Api), &acp_agent()).await,
                 Ok("api")
             );
         }
 
-        #[test]
-        fn an_acp_creation_fails_when_the_run_no_longer_names_an_agent() {
+        #[tokio::test]
+        async fn an_acp_creation_fails_when_the_run_no_longer_names_an_agent() {
             let err = select(
                 &creation(None, AgentBackend::Acp),
                 &RunAgentSettings::default(),
             )
+            .await
             .unwrap_err();
             assert!(err.contains("no longer names an ACP agent"), "{err}");
         }
 
-        #[test]
-        fn an_api_creation_without_a_model_fails() {
+        #[tokio::test]
+        async fn an_api_creation_without_a_model_fails() {
             let err = select(
                 &creation(None, AgentBackend::Api),
                 &RunAgentSettings::default(),
             )
+            .await
             .unwrap_err();
             assert!(err.contains("names no model"), "{err}");
         }

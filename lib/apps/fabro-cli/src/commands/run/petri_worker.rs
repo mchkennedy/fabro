@@ -204,6 +204,11 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
         run_mcp,
     )
     .await?;
+    let pr_acp = publish::acp_writer(
+        &worker.run_state.spec.settings.run.agent,
+        worker.run_state.acting_user.as_ref(),
+        |settings, user| acp.launch(settings, user, worker.dev_token_only),
+    );
     runtime.acp_check = Some(AcpCheck {
         agents:         acp.agents,
         acting_user:    worker.run_state.acting_user.clone(),
@@ -264,6 +269,7 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
         Arc::new(catalog),
         Arc::clone(&records),
         worker.client.clone_for_reuse(),
+        pr_acp,
     )
     .map(|publisher| Arc::new(publisher) as Arc<dyn RunPublisher>);
     let hooks = HooksSpec::for_run(

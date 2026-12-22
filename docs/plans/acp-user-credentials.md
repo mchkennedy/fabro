@@ -6,7 +6,7 @@ Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
 phases 0 to 3 done (steps 0 to 10); phase 4 done (steps 11 to 13); phase 5
-under way (step 14 done).
+under way (steps 14 and 15 done).
 
 ## Problem
 
@@ -1222,4 +1222,26 @@ owner must push that branch and pin it before merging.
   own on the next turn. It does not otherwise show the owner: each viewer
   creates their own session, so the panel only meets another's through a
   shared browser.
+
+### Step 15: run title and pull request text
+
+- `complete_text` (the one-shot turn behind both) takes an `AcpLaunch`
+  rather than an `AcpCommand`, and masks the launch's sensitive values in
+  the answer. `PrWriter::Acp` and `TitleBackend::Acp` hold the launch.
+- The title acts for whoever created the run, resolved at create with the
+  section 4 resolver (`ActingUserInput::from_principal`), since the run has
+  not started and its projection acts for nobody. A worker creating a child
+  run passes the parent run's acting user; an automation or a webhook names
+  nobody, so its run's title is written on the API.
+- Server pull request text: a request without a model goes to the agent only
+  when it starts for the run's acting user (the projection's), else it is
+  recorded on the API with the catalog's default model. A creation recorded
+  on the ACP backend whose acting user has since lost the agent fails with a
+  message to request it again (which then goes to the API); it does not
+  silently switch backends, since the creation record names its backend.
+- Worker: the decision is made once when the worker starts, over the same
+  snapshot the stage check reads (`AcpSnapshot::launch`), and handed to
+  `GitHubPublisher::for_run` as `acp`. The supervisor's and the handler's
+  writer-choice unit tests now pass `dev` as the acting user on the
+  dev-token-only test server; their assertions are unchanged.
 

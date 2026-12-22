@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use fabro_acp::{self as acp, AcpCommand};
+use fabro_acp::{self as acp, AcpLaunch};
 use fabro_github::{self as github_app, ssh_url_to_https};
 use fabro_llm::credentials::CredentialProvider;
 use fabro_llm::lithos_catalog::Catalog;
@@ -308,7 +308,8 @@ pub enum PrWriter<'a> {
         llm_source: Arc<dyn CredentialProvider>,
         catalog:    Arc<Catalog>,
     },
-    Acp(AcpCommand),
+    /// The run's ACP agent, as it starts for the run's acting user.
+    Acp(AcpLaunch),
 }
 
 /// How long the ACP agent has to start, open a session and write the pull
@@ -351,8 +352,8 @@ pub async fn build_pr_content(
             )
             .await
         }
-        PrWriter::Acp(command) => {
-            build_pr_content_with_acp(diff, goal, &command, conclusion, run_state).await
+        PrWriter::Acp(launch) => {
+            build_pr_content_with_acp(diff, goal, &launch, conclusion, run_state).await
         }
     }
 }
@@ -463,11 +464,11 @@ async fn build_pr_content_with_client(
 async fn build_pr_content_with_acp(
     diff: &str,
     goal: &str,
-    command: &AcpCommand,
+    launch: &AcpLaunch,
     conclusion: Option<&Conclusion>,
     run_state: Option<&RunProjection>,
 ) -> Result<PrContent, String> {
-    info!(agent = %command.program, "Building PR content on the ACP agent");
+    info!(agent = %launch.command.program, "Building PR content on the ACP agent");
 
     let context = PrContext::new(conclusion, run_state);
     // The agent's context window is its own: size the sections as for a
@@ -479,7 +480,7 @@ async fn build_pr_content_with_acp(
         context.prompt(goal, diff, &caps),
         *PR_CONTENT_SCHEMA
     );
-    let completion = acp::complete_text(command, &prompt, ACP_PR_TIMEOUT)
+    let completion = acp::complete_text(launch, &prompt, ACP_PR_TIMEOUT)
         .await
         .map_err(|e| {
             format!(
@@ -493,7 +494,9 @@ async fn build_pr_content_with_acp(
         .map_err(|e| format!("Failed to deserialize PR content: {e}"))?;
 
     // The model the agent ran on, when it says; else the agent itself.
-    let model = completion.model.unwrap_or_else(|| command.program.clone());
+    let model = completion
+        .model
+        .unwrap_or_else(|| launch.command.program.clone());
     Ok(context.finish(generated, goal, &model))
 }
 
@@ -1224,7 +1227,7 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
             RunId::new(),
             "diff --git a/src/lib.rs b/src/lib.rs\n+fn new_feature() {}\n",
             "Implement feature",
-            PrWriter::Acp(agent.command()),
+            PrWriter::Acp(agent.launch()),
             Some(&make_test_conclusion()),
             None,
         )
@@ -1256,7 +1259,7 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
             RunId::new(),
             "diff",
             "Fix bug",
-            PrWriter::Acp(prose.command()),
+            PrWriter::Acp(prose.launch()),
             None,
             None,
         )
@@ -1269,7 +1272,7 @@ capabilities = { text = true, tools = true, response_format = { json_object = tr
             RunId::new(),
             "diff",
             "Fix bug",
-            PrWriter::Acp(refused.command()),
+            PrWriter::Acp(refused.launch()),
             None,
             None,
         )
