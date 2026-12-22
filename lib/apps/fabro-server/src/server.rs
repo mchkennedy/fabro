@@ -1937,6 +1937,28 @@ impl AppState {
         }
     }
 
+    /// The model a run's stages use when nothing more specific names one,
+    /// resolved against the catalog and the given ready providers, and what
+    /// the callers that are not runs use instead when it is not ready.
+    pub(crate) fn default_model_for(
+        &self,
+        ready: &std::collections::HashSet<ProviderId>,
+    ) -> run_model_default::DefaultModel {
+        let run = self.manifest_run_defaults();
+        run_model_default::resolve_default_model(
+            &self.catalog(),
+            run.model.as_ref(),
+            self.stores.run_model_default.get().is_some(),
+            ready,
+        )
+    }
+
+    /// [`Self::default_model_for`] the providers ready now.
+    pub(crate) async fn default_model(&self) -> run_model_default::DefaultModel {
+        let ready = self.ready_llm_provider_ids().await.into_iter().collect();
+        self.default_model_for(&ready)
+    }
+
     pub(crate) async fn ask_fabro_readiness(&self) -> AskFabroReadiness {
         let provider_ids = self.ready_llm_provider_ids().await;
         let default_model = if provider_ids.is_empty() {

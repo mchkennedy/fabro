@@ -7,13 +7,15 @@
 //! applies on every read. Node, stylesheet, launch, graph and `workflow.toml`
 //! choices still win over the result, as they do over the file.
 
+use std::collections::HashSet;
 use std::sync::{RwLock, RwLockReadGuard};
 
 use chrono::{DateTime, Utc};
 use fabro_config::{RunLayer, RunModelLayer};
 use fabro_db::DbPool;
+use fabro_llm::selection;
 use fabro_types::RunModelDefaultSetting;
-use lithos_llm::catalog::{ModelId, ProviderId};
+use lithos_llm::catalog::{Catalog, ModelId, Offering, ProviderId};
 use sqlx::Row as _;
 use tokio::sync::Mutex;
 
@@ -154,6 +156,132 @@ pub(crate) fn overlay(file: &RunLayer, stored: &RunModelDefaultSetting) -> RunLa
     run
 }
 
+/// Where the default model comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultModelSource {
+    /// Chosen in the web UI.
+    Web,
+    /// `[run.model]` of `settings.toml` (or `fabro server start --model`).
+    SettingsFile,
+    /// Nothing names one: the default of the highest-priority ready provider.
+    Automatic,
+}
+
+/// A catalog offering by its canonical ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModelChoice {
+    pub(crate) provider: ProviderId,
+    pub(crate) model:    ModelId,
+}
+
+impl ModelChoice {
+    fn from_offering(offering: &Offering<'_>) -> Self {
+        Self {
+            provider: offering.provider.id().clone(),
+            model:    ModelId::new(offering.model.id().to_string()),
+        }
+    }
+
+    /// The provider-qualified selector, `provider/model`.
+    pub(crate) fn qualified(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
+}
+
+/// The model a run's stages use when nothing more specific names one, and
+/// what the callers that are not runs use instead when it is not ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DefaultModel {
+    /// The resolved default, or `None` when nothing resolves.
+    pub(crate) resolved:   Option<ModelChoice>,
+    /// The text `[run.model]` holds, for showing a value that does not
+    /// resolve. `None` when it names nothing.
+    pub(crate) configured: Option<String>,
+    pub(crate) source:     DefaultModelSource,
+    /// The resolved default's provider has a working credential.
+    pub(crate) ready:      bool,
+    /// What Ask Fabro, pull request text and completions use right now: the
+    /// default when it is ready, the automatic choice when it is not, `None`
+    /// when no provider is ready.
+    pub(crate) in_use:     Option<ModelChoice>,
+}
+
+/// Resolve the overlaid `[run.model]` against the catalog. `stored` says
+/// whether the web UI's value is laid over it; `ready` is the set of
+/// providers with a working credential.
+pub(crate) fn resolve_default_model(
+    catalog: &Catalog,
+    model: Option<&RunModelLayer>,
+    stored: bool,
+    ready: &HashSet<ProviderId>,
+) -> DefaultModel {
+    let provider = model
+        .and_then(|model| model.provider.as_deref())
+        .map(str::trim)
+        .filter(|provider| !provider.is_empty());
+    let name = model
+        .and_then(|model| model.name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let automatic = || {
+        selection::select_default(catalog, ready)
+            .ok()
+            .map(|offering| ModelChoice::from_offering(&offering))
+    };
+    if provider.is_none() && name.is_none() {
+        let resolved = automatic();
+        return DefaultModel {
+            ready: resolved.is_some(),
+            in_use: resolved.clone(),
+            resolved,
+            configured: None,
+            source: DefaultModelSource::Automatic,
+        };
+    }
+    let source = if stored {
+        DefaultModelSource::Web
+    } else {
+        DefaultModelSource::SettingsFile
+    };
+    let configured = Some(match (provider, name) {
+        (Some(provider), Some(name)) if !name.starts_with(&format!("{provider}/")) => {
+            format!("{provider}/{name}")
+        }
+        (_, Some(name)) => name.to_string(),
+        (Some(provider), None) => provider.to_string(),
+        (None, None) => unreachable!("handled above"),
+    });
+    let explicit = provider.map(ProviderId::new);
+    let resolve = |eligible: &HashSet<ProviderId>| match name {
+        Some(name) => selection::select(catalog, name, explicit.as_ref(), eligible)
+            .ok()
+            .map(|offering| ModelChoice::from_offering(&offering)),
+        None => selection::resolve_selection(catalog, None, explicit.as_ref(), eligible)
+            .ok()
+            .map(|selected| ModelChoice {
+                provider: selected.provider,
+                model:    ModelId::new(selected.model),
+            }),
+    };
+    if let Some(resolved) = resolve(ready) {
+        return DefaultModel {
+            in_use: Some(resolved.clone()),
+            resolved: Some(resolved),
+            configured,
+            source,
+            ready: true,
+        };
+    }
+    let enabled = catalog.enabled_provider_ids().into_iter().collect();
+    DefaultModel {
+        resolved: resolve(&enabled),
+        configured,
+        source,
+        ready: false,
+        in_use: automatic(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +367,147 @@ mod tests {
         assert_eq!(reloaded.get(), None);
         let again = RunModelDefaultStore::load(pool).await.unwrap();
         assert_eq!(again.get(), None);
+    }
+
+    fn ids(ids: &[&str]) -> HashSet<ProviderId> {
+        ids.iter().map(|id| ProviderId::new(*id)).collect()
+    }
+
+    fn model_layer(provider: Option<&str>, name: Option<&str>) -> RunModelLayer {
+        RunModelLayer {
+            provider: provider.map(str::to_string),
+            name: name.map(str::to_string),
+            ..RunModelLayer::default()
+        }
+    }
+
+    fn choice(provider: &str, model: &str) -> ModelChoice {
+        ModelChoice {
+            provider: ProviderId::new(provider),
+            model:    ModelId::new(model),
+        }
+    }
+
+    fn automatic_for(catalog: &Catalog, ready: &HashSet<ProviderId>) -> ModelChoice {
+        ModelChoice::from_offering(&selection::select_default(catalog, ready).unwrap())
+    }
+
+    #[test]
+    fn a_web_value_resolves_to_its_ids_and_says_so() {
+        let catalog = fabro_llm::test_support::test_catalog();
+        let file = RunLayer::default();
+        let run = overlay(&file, &stored("anthropic", "claude-sonnet-5.5"));
+        let ready = ids(&["openai", "anthropic"]);
+        let default = resolve_default_model(&catalog, run.model.as_ref(), true, &ready);
+        assert_eq!(default, DefaultModel {
+            resolved:   Some(choice("anthropic", "claude-sonnet-5.5")),
+            configured: Some("anthropic/claude-sonnet-5.5".to_string()),
+            source:     DefaultModelSource::Web,
+            ready:      true,
+            in_use:     Some(choice("anthropic", "claude-sonnet-5.5")),
+        });
+    }
+
+    #[test]
+    fn a_file_value_with_a_provider_resolves_on_that_provider() {
+        let catalog = fabro_llm::test_support::test_catalog();
+        let model = model_layer(Some("openai"), Some("gpt-5.4"));
+        let default = resolve_default_model(
+            &catalog,
+            Some(&model),
+            false,
+            &ids(&["openai", "anthropic"]),
+        );
+        assert_eq!(default.resolved, Some(choice("openai", "gpt-5.4")));
+        assert_eq!(default.configured.as_deref(), Some("openai/gpt-5.4"));
+        assert_eq!(default.source, DefaultModelSource::SettingsFile);
+        assert!(default.ready);
+    }
+
+    #[test]
+    fn a_file_alias_with_no_provider_is_resolved_not_copied() {
+        let catalog = fabro_llm::test_support::test_catalog();
+        let model = model_layer(None, Some("sonnet"));
+        let default = resolve_default_model(
+            &catalog,
+            Some(&model),
+            false,
+            &ids(&["openai", "anthropic"]),
+        );
+        assert_eq!(
+            default.resolved,
+            Some(choice("anthropic", "claude-sonnet-5.5"))
+        );
+        assert_eq!(default.configured.as_deref(), Some("sonnet"));
+    }
+
+    #[test]
+    fn a_provider_alone_resolves_to_its_default() {
+        let catalog = fabro_llm::test_support::test_catalog();
+        let ready = ids(&["openai", "anthropic"]);
+        let model = model_layer(Some("openai"), None);
+        let default = resolve_default_model(&catalog, Some(&model), false, &ready);
+        assert_eq!(
+            default.resolved,
+            Some(automatic_for(&catalog, &ids(&["openai"])))
+        );
+        assert_eq!(default.configured.as_deref(), Some("openai"));
+        assert!(default.ready);
+    }
+
+    #[test]
+    fn nothing_named_is_the_automatic_choice() {
+        let catalog = fabro_llm::test_support::test_catalog();
+        let ready = ids(&["openai", "anthropic"]);
+        let default = resolve_default_model(&catalog, None, false, &ready);
+        assert_eq!(default.source, DefaultModelSource::Automatic);
+        assert_eq!(default.resolved, Some(automatic_for(&catalog, &ready)));
+        assert_eq!(default.in_use, default.resolved);
+        assert!(default.ready);
+        assert_eq!(default.configured, None);
+
+        let none = resolve_default_model(&catalog, None, false, &HashSet::new());
+        assert_eq!(none.resolved, None);
+        assert_eq!(none.in_use, None);
+        assert!(!none.ready);
+    }
+
+    #[test]
+    fn a_default_whose_provider_has_no_key_is_not_ready_and_the_helpers_fall_back() {
+        let catalog = fabro_llm::test_support::test_catalog();
+        let run = overlay(
+            &RunLayer::default(),
+            &stored("anthropic", "claude-sonnet-5.5"),
+        );
+        let ready = ids(&["openai"]);
+        let default = resolve_default_model(&catalog, run.model.as_ref(), true, &ready);
+        assert_eq!(
+            default.resolved,
+            Some(choice("anthropic", "claude-sonnet-5.5"))
+        );
+        assert!(!default.ready);
+        assert_eq!(default.in_use, Some(automatic_for(&catalog, &ready)));
+        assert_eq!(default.in_use.unwrap().provider, ProviderId::new("openai"));
+    }
+
+    #[test]
+    fn a_value_that_does_not_resolve_keeps_its_text() {
+        let catalog = fabro_llm::test_support::test_catalog();
+        let ready = ids(&["openai"]);
+        let typo = model_layer(None, Some("gtp-5.4"));
+        let default = resolve_default_model(&catalog, Some(&typo), false, &ready);
+        assert_eq!(default.resolved, None);
+        assert_eq!(default.configured.as_deref(), Some("gtp-5.4"));
+        assert!(!default.ready);
+        assert_eq!(default.in_use, Some(automatic_for(&catalog, &ready)));
+
+        // A pass-through id pinned to a provider is not a catalog model.
+        let passthrough = model_layer(Some("openai"), Some("private-preview"));
+        let default = resolve_default_model(&catalog, Some(&passthrough), false, &ready);
+        assert_eq!(default.resolved, None);
+        assert_eq!(
+            default.configured.as_deref(),
+            Some("openai/private-preview")
+        );
     }
 }
