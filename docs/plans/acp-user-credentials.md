@@ -5,7 +5,7 @@ Spec: none. The requirements are in this plan.
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Being built on `feat/acp-user-credentials`:
-phases 0 and 1 done, steps 3 and 4 done.
+phases 0, 1 and 2 done.
 
 ## Problem
 
@@ -984,4 +984,17 @@ Petri, section 7:
 - The admin's delete takes `{ issuer, subject }` (`UserIdentityRequest`)
   and answers 204, without saying how many values it deleted.
 - A value of only whitespace is refused (422), as a name that is not a slot.
+
+### Step 5: profile page, agent form, CLI
+
+- The CLI reads a value from stdin, or from a hidden prompt when stdin is a
+  terminal; it takes no value argument, so the value stays out of shell
+  history. `remove` (alias `rm`) deletes every value for the agent.
+- The agent form takes slot names in one text field, separated by spaces or
+  commas, beside an "Account" select for `per_user` or `none`; the slot field
+  is hidden for `none`.
+- The web tests that used `ANTHROPIC_API_KEY` as an ordinary env key now use
+  `ANTHROPIC_BASE_URL`, since the server refuses the former in `env`.
+- Step 1 added `fabro user` without updating the top-level help snapshot
+  (`tests/it/cmd/fabro.rs`); this step updates it for `user` and `acp`.
 

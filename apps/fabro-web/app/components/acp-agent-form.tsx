@@ -4,6 +4,7 @@ import type {
   AcpAgent,
   AcpAgentOptionValue,
   AcpAgentOptions,
+  AcpCredentialMode,
   CreateAcpAgentRequest,
   ReplaceAcpAgentRequest,
 } from "@qltysh/fabro-api-client";
@@ -28,6 +29,9 @@ export interface AcpAgentFormValues {
   description: string;
   command: string;
   env: AcpAgentEnvEntry[];
+  /** Credential slot names, separated by spaces or commas. */
+  credentialEnv: string;
+  credentials: AcpCredentialMode;
   model: string;
   reasoningEffort: string;
   readOnlyMode: string;
@@ -43,6 +47,8 @@ export function defaultAcpAgentFormValues(): AcpAgentFormValues {
     description:     "",
     command:         "",
     env:             [],
+    credentialEnv:   "",
+    credentials:     "per_user",
     model:           "",
     reasoningEffort: "",
     readOnlyMode:    "",
@@ -56,6 +62,8 @@ export function acpAgentToFormValues(agent: AcpAgent): AcpAgentFormValues {
     description:     agent.description ?? "",
     command:         commandToInput(agent.command),
     env:             agent.env_keys.map((key) => ({ key, value: "", stored: true })),
+    credentialEnv:   (agent.credential_env ?? []).join(" "),
+    credentials:     agent.credentials ?? "per_user",
     model:           agent.model ?? "",
     reasoningEffort: agent.reasoning_effort ?? "",
     readOnlyMode:    agent.read_only_mode ?? "",
@@ -97,8 +105,18 @@ export function replaceAcpAgentRequestFromForm(
   };
 }
 
+export function credentialEnvFromInput(input: string): string[] {
+  const names: string[] = [];
+  for (const name of input.split(/[\s,]+/)) {
+    if (name !== "" && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
 function settingsFromForm(values: AcpAgentFormValues) {
   return {
+    credential_env:   credentialEnvFromInput(values.credentialEnv),
+    credentials:      values.credentials,
     display_name:     values.displayName.trim(),
     description:      values.description.trim() || null,
     model:            values.model.trim() || null,
@@ -246,12 +264,48 @@ export function AcpAgentFormFields({
           title="Environment variables"
           help={
             lockId
-              ? "Variables set for the agent process. Stored values are write-only and are not shown: leave one blank to keep it, enter a value to overwrite it, or remove the row to delete it."
-              : "Variables set for the agent process. Values are write-only once saved."
+              ? "Variables set for the agent process, the same for every user. Stored values are write-only and are not shown: leave one blank to keep it, enter a value to overwrite it, or remove the row to delete it. An account credential goes in a credential slot, not here."
+              : "Variables set for the agent process, the same for every user. Values are write-only once saved. An account credential goes in a credential slot, not here."
           }
         >
           <EnvEditor entries={values.env} onChange={(env) => patch({ env })} />
         </Row>
+      </Panel>
+
+      <Panel title="Credentials">
+        <Row
+          title="Account"
+          help="Whether each user connects their own account for this agent, or the agent needs none (a local model behind ACP)."
+        >
+          <select
+            name="credentials"
+            aria-label="Account"
+            value={values.credentials}
+            onChange={(e) => patch({ credentials: e.target.value as AcpCredentialMode })}
+            className={INPUT_CLASS}
+          >
+            <option value="per_user">Each user&apos;s own account</option>
+            <option value="none">No account needed</option>
+          </select>
+        </Row>
+        {values.credentials === "per_user" ? (
+          <Row
+            title="Credential slots"
+            help="The environment variables that carry the account credential, such as CLAUDE_CODE_OAUTH_TOKEN. Each user stores their own values in Profile → ACP credentials, and a run uses the values of the user it acts for. Separate names with spaces."
+          >
+            <input
+              type="text"
+              name="credential_env"
+              aria-label="Credential slots"
+              value={values.credentialEnv}
+              onChange={(e) => patch({ credentialEnv: e.target.value })}
+              placeholder="CLAUDE_CODE_OAUTH_TOKEN"
+              autoComplete="off"
+              spellCheck={false}
+              className={`${INPUT_CLASS} font-mono`}
+            />
+          </Row>
+        ) : null}
       </Panel>
 
       {detection}
@@ -334,7 +388,7 @@ function EnvEditor({
               aria-label="Key"
               value={entry.key}
               onChange={(e) => update(index, { key: e.target.value })}
-              placeholder="ANTHROPIC_API_KEY"
+              placeholder="ANTHROPIC_BASE_URL"
               autoComplete="off"
               spellCheck={false}
               className={`${INPUT_CLASS} font-mono`}

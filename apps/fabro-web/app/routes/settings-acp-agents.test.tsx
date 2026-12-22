@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type {
   AcpAgentListResponse,
   RunAgentDefault,
+  UserAcpCredentialListResponse,
   UpdateRunAgentDefaultRequest,
 } from "@qltysh/fabro-api-client";
 import TestRenderer, { act } from "react-test-renderer";
@@ -12,6 +13,7 @@ import { setupReactTestEnv, textContent } from "../lib/test-utils";
 
 let agents: AcpAgentListResponse | undefined;
 let runDefault: RunAgentDefault | undefined;
+let yourCredentials: UserAcpCredentialListResponse | undefined;
 let runDefaultMutations: unknown[][] = [];
 let updates: UpdateRunAgentDefaultRequest[] = [];
 let resets = 0;
@@ -22,6 +24,7 @@ let teardown: () => void;
 
 mock.module("../lib/queries", () => ({
   useAcpAgents: () => ({ data: agents }),
+  useUserAcpCredentials: () => ({ data: yourCredentials }),
   useRunAgentDefault: () => ({
     data:   runDefault,
     mutate: (...args: unknown[]) => {
@@ -138,6 +141,7 @@ describe("SettingsAcpAgents route", () => {
       acp_command:  null,
       source:       "settings_file",
     };
+    yourCredentials = undefined;
     runDefaultMutations = [];
     updates = [];
     resets = 0;
@@ -307,6 +311,26 @@ describe("SettingsAcpAgents route", () => {
     expect(textContent(renderer.root)).toContain("unknown ACP agent: claude");
     expect(runDefaultMutations).toHaveLength(0);
     expect(button("Save").props.disabled).toBe(false);
+  });
+
+  test("says on each row whether the reader's credentials are connected", () => {
+    const slot = { name: "CLAUDE_CODE_OAUTH_TOKEN", set: true, updated_at: null };
+    yourCredentials = {
+      data: [
+        { agent_id: "claude", display_name: "Claude", credentials: "per_user", slots: [slot], status: "available" },
+        {
+          agent_id:     "antigravity",
+          display_name: "Antigravity",
+          credentials:  "per_user",
+          slots:        [{ ...slot, set: false }],
+          status:       "no_credentials",
+        },
+      ],
+    };
+    const text = render();
+
+    expect(text).toContain("Your credentials connected");
+    expect(text).toContain("Your credentials missing");
   });
 
   test("shows a non-admin the agents read-only", () => {

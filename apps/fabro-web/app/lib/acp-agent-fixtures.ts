@@ -8,7 +8,7 @@ export function makeAcpAgent(overrides: Partial<AcpAgent> = {}): AcpAgent {
     display_name:     "Claude",
     description:      "Claude Code through claude-agent-acp.",
     command:          ["claude-agent-acp"],
-    env_keys:         ["ANTHROPIC_API_KEY"],
+    env_keys:         ["ANTHROPIC_BASE_URL"],
     credential_env:   [],
     credentials:      "per_user",
     model:            null,

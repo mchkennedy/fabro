@@ -7,6 +7,7 @@ import type {
   AuthConfigResponse,
   AuthMeResponse,
   AuthSessionsResponse,
+  UserAcpCredentialListResponse,
   Automation,
   AutomationListResponse,
   BoardColumn,
@@ -91,6 +92,7 @@ import {
   secretsApi,
   settingsApi,
   systemApi,
+  usersApi,
   variablesApi,
   workflowsApi,
   type PaginatedEnvelope,
@@ -146,6 +148,15 @@ export function useAuthSessions() {
   return useSWR<AuthSessionsResponse>(
     queryKeys.auth.sessions(),
     () => apiData(() => authApi.listAuthSessions()),
+  );
+}
+
+/** The caller's own ACP credentials, by agent: which slots they set and
+ * whether each agent can start for them. Never a value. */
+export function useUserAcpCredentials() {
+  return useSWR<UserAcpCredentialListResponse>(
+    queryKeys.user.acpCredentials(),
+    () => apiData(() => usersApi.listUserAcpCredentials()),
   );
 }
 

@@ -37,7 +37,7 @@ describe("ACP agent form helpers", () => {
       model:           "opus",
       reasoningEffort: "",
       readOnlyMode:    "plan",
-      env:             [{ key: "ANTHROPIC_API_KEY", value: "", stored: true }],
+      env:             [{ key: "ANTHROPIC_BASE_URL", value: "", stored: true }],
     });
   });
 
@@ -49,12 +49,14 @@ describe("ACP agent form helpers", () => {
       command:     "  agy   acp ",
       model:       " opus ",
       env:         [
-        { key: " ANTHROPIC_API_KEY ", value: "sk-1", stored: false },
+        { key: " ANTHROPIC_BASE_URL ", value: "sk-1", stored: false },
         { key: "", value: "ignored", stored: false },
       ],
     }));
 
     expect(request).toEqual({
+      credential_env:   [],
+      credentials:      "per_user",
       id:               "claude",
       display_name:     "Claude",
       description:      null,
@@ -62,7 +64,7 @@ describe("ACP agent form helpers", () => {
       model:            "opus",
       reasoning_effort: null,
       read_only_mode:   null,
-      env:              { ANTHROPIC_API_KEY: "sk-1" },
+      env:              { ANTHROPIC_BASE_URL: "sk-1" },
     });
   });
 
@@ -119,7 +121,7 @@ describe("ACP agent form helpers", () => {
     expect(hasUnsavedLaunchChanges({ ...form, command: "agy acp" }, agent)).toBe(true);
     expect(hasUnsavedLaunchChanges({ ...form, env: [] }, agent)).toBe(true);
     expect(hasUnsavedLaunchChanges(
-      { ...form, env: [{ key: "ANTHROPIC_API_KEY", value: "sk-2", stored: true }] },
+      { ...form, env: [{ key: "ANTHROPIC_BASE_URL", value: "sk-2", stored: true }] },
       agent,
     )).toBe(true);
     expect(hasUnsavedLaunchChanges(
@@ -130,5 +132,19 @@ describe("ACP agent form helpers", () => {
       { ...form, env: [...form.env, { key: "", value: "", stored: false }] },
       agent,
     )).toBe(false);
+  });
+
+  test("names credential slots once each and carries the account mode", () => {
+    const request = createAcpAgentRequestFromForm(values({
+      credentialEnv: " CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY  CLAUDE_CODE_OAUTH_TOKEN ",
+    }));
+    expect(request.credential_env).toEqual(["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]);
+    expect(request.credentials).toBe("per_user");
+
+    const agent = makeAcpAgent({ credential_env: ["CLAUDE_CODE_OAUTH_TOKEN"], credentials: "none" });
+    const form = acpAgentToFormValues(agent);
+    expect(form.credentialEnv).toBe("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(form.credentials).toBe("none");
+    expect(replaceAcpAgentRequestFromForm(form, agent).credentials).toBe("none");
   });
 });

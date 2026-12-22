@@ -1,3 +1,4 @@
+mod acp_credentials;
 mod approve;
 mod archive;
 mod artifact_cp;

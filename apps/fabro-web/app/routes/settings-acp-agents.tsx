@@ -7,6 +7,7 @@ import { EllipsisVerticalIcon } from "@heroicons/react/20/solid";
 import {
   RunAgentBackend,
   type AcpAgent,
+  type AcpCredentialStatus,
   type RunAgentDefault,
 } from "@qltysh/fabro-api-client";
 
@@ -33,7 +34,7 @@ import { ApiError, acpAgentsApi, apiData } from "../lib/api-client";
 import { useMayConfigureServer } from "../lib/flags";
 import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
 import { queryKeys } from "../lib/query-keys";
-import { useAcpAgents, useRunAgentDefault } from "../lib/queries";
+import { useAcpAgents, useRunAgentDefault, useUserAcpCredentials } from "../lib/queries";
 
 const MENU_ITEM_CLASS =
   "flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-fg-3 transition-colors data-focus:bg-overlay data-focus:text-fg data-focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60";
@@ -301,6 +302,9 @@ function AcpAgentsPanel({
   const toast = useToast();
   const [pendingDelete, setPendingDelete] = useState<AcpAgent | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const yourCredentials = useUserAcpCredentials();
+  const yourStatus = (id: string) =>
+    yourCredentials.data?.data.find((entry) => entry.agent_id === id)?.status;
 
   async function confirmDelete() {
     if (!pendingDelete) return;
@@ -357,6 +361,7 @@ function AcpAgentsPanel({
               key={agent.id}
               agent={agent}
               isDefault={agent.id === defaultAgentId}
+              yourStatus={yourStatus(agent.id)}
               disabled={deleting}
               onDelete={() => setPendingDelete(agent)}
             />
@@ -387,11 +392,14 @@ function AcpAgentsPanel({
 function AcpAgentRow({
   agent,
   isDefault,
+  yourStatus,
   disabled,
   onDelete,
 }: {
   agent: AcpAgent;
   isDefault: boolean;
+  /** Whether the agent can start for the reader; absent while loading. */
+  yourStatus?: AcpCredentialStatus;
   disabled: boolean;
   onDelete: () => void;
 }) {
@@ -433,6 +441,18 @@ function AcpAgentRow({
         ) : (
           <Muted>Options not detected</Muted>
         )}
+        {yourStatus && agent.credentials === "per_user" ? (
+          <div className="mt-0.5 truncate">
+            Your credentials{" "}
+            {yourStatus === "available" ? (
+              <span className="text-fg-2">connected</span>
+            ) : (
+              <Link to="/profile/acp-credentials" className="text-teal-300 hover:underline">
+                missing
+              </Link>
+            )}
+          </div>
+        ) : null}
       </div>
       <RowMenu agent={agent} disabled={disabled} onDelete={onDelete} />
     </div>

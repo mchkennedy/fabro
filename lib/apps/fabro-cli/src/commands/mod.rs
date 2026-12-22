@@ -1,3 +1,4 @@
+pub(crate) mod acp;
 pub(crate) mod artifact;
 pub(crate) mod auth;
 pub(crate) mod cli_reference;

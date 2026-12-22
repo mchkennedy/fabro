@@ -812,6 +812,50 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// The caller's own ACP credentials, by agent. Never a value.
+    pub async fn list_user_acp_credentials(&self) -> Result<Vec<types::UserAcpCredentialAgent>> {
+        let response = self
+            .send_api(|client| async move { client.list_user_acp_credentials().send().await })
+            .await?;
+        Ok(response.into_inner().data)
+    }
+
+    /// Store the caller's values for some of an ACP agent's credential slots.
+    pub async fn set_user_acp_credentials(
+        &self,
+        agent: &str,
+        values: std::collections::HashMap<String, String>,
+    ) -> Result<types::UserAcpCredentialAgent> {
+        let body = types::SetUserAcpCredentialsRequest { values };
+        let response = self
+            .send_api(|client| {
+                let body = body.clone();
+                async move {
+                    client
+                        .set_user_acp_credentials()
+                        .id(agent.to_string())
+                        .body(body)
+                        .send()
+                        .await
+                }
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
+    /// Delete every value the caller stored for an ACP agent.
+    pub async fn delete_user_acp_credentials(&self, agent: &str) -> Result<()> {
+        self.send_api(|client| async move {
+            client
+                .delete_user_acp_credentials()
+                .id(agent.to_string())
+                .send()
+                .await
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn list_variables(&self) -> Result<Vec<types::Variable>> {
         let response = self
             .send_api(|client| async move { client.list_variables().send().await })

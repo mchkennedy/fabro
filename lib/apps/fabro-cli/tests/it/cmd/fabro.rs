@@ -48,6 +48,8 @@ fn help() {
       pr          Pull request operations
       parent      Manage run parent links
       secret      Manage server-owned secrets
+      user        Manage the server's users
+      acp         Manage your own ACP agent credentials
       variable    Manage server-owned variables
       settings    Inspect effective settings
       workflow    Workflow operations

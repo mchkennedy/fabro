@@ -114,7 +114,7 @@ function apiError(status: number, message: string) {
 describe("SettingsAcpAgentsEdit route", () => {
   beforeEach(() => {
     teardown = setupReactTestEnv();
-    agent = makeAcpAgent({ env_keys: ["ANTHROPIC_API_KEY", "OLD_FLAG", "REGION"] });
+    agent = makeAcpAgent({ env_keys: ["ANTHROPIC_BASE_URL", "OLD_FLAG", "REGION"] });
     replaced = [];
     detections = [];
     replaceFailure = null;
@@ -129,9 +129,9 @@ describe("SettingsAcpAgentsEdit route", () => {
   test("shows stored variable names with blank write-only values", () => {
     const text = render();
 
-    expect(text).toContain("ANTHROPIC_API_KEY");
+    expect(text).toContain("ANTHROPIC_BASE_URL");
     expect(text).toContain("OLD_FLAG");
-    expect(field("New value for ANTHROPIC_API_KEY").props.value).toBe("");
+    expect(field("New value for ANTHROPIC_BASE_URL").props.value).toBe("");
     expect(renderer.root.findAllByProps({ "aria-label": "ACP agent ID" })).toHaveLength(0);
   });
 
@@ -151,6 +151,8 @@ describe("SettingsAcpAgentsEdit route", () => {
     expect(replaced[0].id).toBe("claude");
     expect(replaced[0].ifMatch).toBe("a".repeat(64));
     expect(replaced[0].body).toEqual({
+      credential_env:    [],
+      credentials:       "per_user",
       display_name:      "Claude Code",
       description:       "Claude Code through claude-agent-acp.",
       command:           ["claude-agent-acp"],
@@ -158,7 +160,7 @@ describe("SettingsAcpAgentsEdit route", () => {
       reasoning_effort:  null,
       read_only_mode:    null,
       env:               { REGION: "eu", EXTRA: "1" },
-      preserve_env_keys: ["ANTHROPIC_API_KEY"],
+      preserve_env_keys: ["ANTHROPIC_BASE_URL"],
     });
     expect(textContent(renderer.root)).toContain("list page");
   });
@@ -269,7 +271,7 @@ describe("SettingsAcpAgentsEdit route", () => {
     expect(detections).toHaveLength(0);
 
     await type("Command", "claude-agent-acp");
-    await type("New value for ANTHROPIC_API_KEY", "sk-2");
+    await type("New value for ANTHROPIC_BASE_URL", "sk-2");
     expect(button("Detect models").props.disabled).toBe(true);
   });
 

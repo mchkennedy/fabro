@@ -37,6 +37,9 @@ export const queryKeys = {
     sessions: () => ["auth", "sessions"] as const,
     loginDevToken: () => ["auth", "login-dev-token"] as const,
   },
+  user: {
+    acpCredentials: () => ["user", "acp-credentials"] as const,
+  },
   system: {
     info: () => ["system", "info"] as const,
     integrations: () => ["system", "integrations"] as const,

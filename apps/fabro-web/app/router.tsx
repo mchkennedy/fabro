@@ -65,6 +65,7 @@ import * as SettingsStorage from "./routes/settings-storage";
 import * as SettingsLiveEvents from "./routes/settings-live-events";
 import * as Profile from "./routes/profile";
 import * as ProfileOverview from "./routes/profile-overview";
+import * as ProfileAcpCredentials from "./routes/profile-acp-credentials";
 import * as ProfileSessions from "./routes/profile-sessions";
 import AppShellModule from "./layouts/app-shell";
 
@@ -197,6 +198,7 @@ export const routes: RouteObject[] = [
             children: [
               indexRoute(ProfileOverview),
               route("sessions", ProfileSessions),
+              route("acp-credentials", ProfileAcpCredentials),
             ],
           }),
         ],

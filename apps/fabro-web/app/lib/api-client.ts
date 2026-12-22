@@ -26,6 +26,7 @@ import {
   SessionsApi,
   SettingsApi,
   SystemApi,
+  UsersApi,
   VariablesApi,
   WorkflowsApi,
 } from "@qltysh/fabro-api-client";
@@ -174,6 +175,11 @@ export const settingsApi = new SettingsApi(
   generatedAxios,
 );
 export const systemApi = new SystemApi(
+  generatedApiConfiguration,
+  "",
+  generatedAxios,
+);
+export const usersApi = new UsersApi(
   generatedApiConfiguration,
   "",
   generatedAxios,
