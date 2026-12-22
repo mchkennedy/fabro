@@ -138,14 +138,13 @@ async fn retrieve_run_sandbox_metrics(
         Ok(id) => id,
         Err(response) => return response,
     };
-    let range = match params
+    let Ok(range) = params
         .range
         .as_deref()
         .unwrap_or("1h")
         .parse::<MetricsRange>()
-    {
-        Ok(range) => range,
-        Err(_) => return ApiError::bad_request("range must be 1h, 24h or 1w").into_response(),
+    else {
+        return ApiError::bad_request("range must be 1h, 24h or 1w").into_response();
     };
     let (_projection, record) = match load_run_sandbox(&state, &id).await {
         Ok(loaded) => loaded,

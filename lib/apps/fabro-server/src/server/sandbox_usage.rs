@@ -31,6 +31,7 @@ use lithos_llm::types::{Cost, CostSource};
 use sandbox_driver_boat::BoatClient;
 use sandbox_driver_boat::client::SandboxUsageReport;
 use sqlx::Row as _;
+use sqlx::sqlite::SqliteRow;
 use tokio::task::JoinHandle;
 use tokio::time;
 
@@ -180,7 +181,7 @@ fn sql_uint(value: Option<i64>) -> Option<u64> {
     value.and_then(|value| u64::try_from(value).ok())
 }
 
-fn stored_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredSandboxUsage> {
+fn stored_row(row: &SqliteRow) -> Result<StoredSandboxUsage> {
     let provider: String = row.try_get("provider")?;
     let captured_at_ms: i64 = row.try_get("captured_at_ms")?;
     Ok(StoredSandboxUsage {

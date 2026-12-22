@@ -882,7 +882,7 @@ fn usage_by_label(state: &FakeState, query: &str) -> Response {
         group.1 += sandbox.billed;
     }
     let mut groups: Vec<_> = groups.into_iter().collect();
-    groups.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+    groups.sort_by_key(|group| std::cmp::Reverse(group.1.1));
     let total = groups
         .iter()
         .fold((0, 0), |acc, (_, (n, s))| (acc.0 + n, acc.1 + s));

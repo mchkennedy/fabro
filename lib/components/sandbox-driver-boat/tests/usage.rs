@@ -22,7 +22,7 @@ async fn usage_asks_for_the_peaks_and_outlives_the_sandbox() {
     let id = sandbox.id().as_str().to_owned();
     fake.set_billed_seconds(&id, 4980);
 
-    let since = UNIX_EPOCH + Duration::from_secs(1_756_684_800);
+    let since = UNIX_EPOCH + Duration::from_hours(487_968);
     let usage = fake.client().usage(&id, Some(since)).await.unwrap();
     assert_eq!(usage.sandbox_id, id);
     assert_eq!(usage.seconds, 4980);
