@@ -205,6 +205,11 @@ fn assert_on_acp(stages: &[StageProjection]) {
     assert_eq!(used.provider.as_deref(), Some("acp"), "{used:?}");
     assert_eq!(review.usage.tokens.input, 20, "{:?}", review.usage);
     assert_eq!(review.usage.tokens.output, 10, "{:?}", review.usage);
+    assert_eq!(
+        review.model,
+        Some(ModelRef::acp("python3")),
+        "its usage goes under the agent's program: {used:?}"
+    );
     for stage in prompts {
         let used = stage.provider_used.as_ref().expect("the ACP identity");
         assert_eq!(used.mode, StageModelUsage::MODE_ACP, "{used:?}");
