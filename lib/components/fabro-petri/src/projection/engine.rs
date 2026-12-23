@@ -474,6 +474,12 @@ fn apply_metrics(stage: &mut StageProjection, metrics: &Metrics, at: DateTime<Ut
             ));
         }
     }
+    // A finished ACP stage whose events named no model (no program, no
+    // selection, no report) still goes under the ACP identity in the stored
+    // projection, so readers need not know the fallback.
+    if stage.model.is_none() {
+        stage.model = stage.usage_model();
+    }
 }
 
 /// A coding agent's usage onto its finished stage: the root session's own
@@ -782,6 +788,7 @@ mod tests {
         assert_eq!(used.mode, StageModelUsage::MODE_ACP);
         assert_eq!(used.provider.as_deref(), Some("acp"));
         assert_eq!(used.model, None);
+        assert_eq!(stage.model, Some(ModelRef::acp("acp")));
     }
 
     /// A prompt stage on ACP reports both `prompt.usage` and the session's
@@ -804,6 +811,7 @@ mod tests {
         apply_metrics(&mut stage, &metrics, finished_at());
 
         assert_eq!(stage.usage, usage(5_000, 0));
+        assert_eq!(stage.model, Some(ModelRef::acp("claude-code-acp")));
         assert_eq!(
             stage.provider_used.and_then(|used| used.model).as_deref(),
             Some("claude-code-acp")

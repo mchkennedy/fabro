@@ -156,6 +156,7 @@ use crate::project_catalog::ProjectCatalogCache;
 use crate::project_setup::ProjectSetup;
 use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
+use crate::run_model_default::RunModelDefaultStore;
 use crate::sandbox_access::{
     self, DAYTONA_CREDENTIAL_PROBE_TIMEOUT, DaytonaCredentials, DaytonaKeyCheck, ProviderAccess,
     SandboxInventory, SandboxReadError,
@@ -173,7 +174,7 @@ use crate::worker_token::{
 };
 use crate::{
     canonical_host, demo, diagnostics, project_attention, run_agent_default, run_manifest,
-    security_headers, settings_reconcile, static_files, web_auth,
+    run_model_default, security_headers, settings_reconcile, static_files, web_auth,
 };
 
 pub(crate) mod acp_launch;
@@ -1426,6 +1427,8 @@ pub(crate) struct AppStores {
     pub(crate) acp_agents:           Arc<AcpAgentStore>,
     /// Each user's own values for ACP agents' credential slots.
     pub(crate) user_acp_credentials: Arc<UserAcpCredentialStore>,
+    /// The default model for runs the web UI stored.
+    pub(crate) run_model_default:    Arc<RunModelDefaultStore>,
     pub(crate) vault:                Arc<SecretStore>,
     pub(crate) variables:            Arc<VariableStore>,
 }
@@ -1551,6 +1554,10 @@ impl AppState {
 
     pub(crate) fn acp_agent_store(&self) -> &AcpAgentStore {
         &self.stores.acp_agents
+    }
+
+    pub(crate) fn run_model_default_store(&self) -> &RunModelDefaultStore {
+        &self.stores.run_model_default
     }
 
     pub(crate) async fn materialize_automation_run(
@@ -1725,7 +1732,10 @@ pub(crate) fn accumulate_concluded_run_usage(
 fn accumulate_usage_rollup(accumulator: &mut UsageAccumulator, rollup: &ProjectionUsageRollup) {
     accumulator.total_runs += 1;
     accumulator.total_timing = accumulator.total_timing.saturating_add(&rollup.timing);
-    for model in &rollup.by_model {
+    // API spend only: an ACP agent's usage is billed by the agent, and one
+    // that reports tokens with no cost would blank the summed cost of every
+    // API model (`Usage::saturating_add` drops it).
+    for model in rollup.by_model.iter().filter(|model| !model.model.is_acp()) {
         let entry = accumulator.by_model.entry(model.model.clone()).or_default();
         entry.stages += model.stages;
         entry.usage = entry.usage.saturating_add(model.usage);
@@ -1752,6 +1762,7 @@ impl AppState {
             &reconciled,
             &self.stores.acp_agents,
             &self.stores.mcp_servers,
+            &self.stores.run_model_default,
         ))
     }
 
@@ -1941,15 +1952,37 @@ impl AppState {
         }
     }
 
+    /// The model a run's stages use when nothing more specific names one,
+    /// resolved against the catalog and the given ready providers, and what
+    /// the callers that are not runs use instead when it is not ready.
+    pub(crate) fn default_model_for(
+        &self,
+        ready: &std::collections::HashSet<ProviderId>,
+    ) -> run_model_default::DefaultModel {
+        let run = self.manifest_run_defaults();
+        run_model_default::resolve_default_model(
+            &self.catalog(),
+            run.model.as_ref(),
+            self.stores.run_model_default.get().is_some(),
+            ready,
+        )
+    }
+
+    /// [`Self::default_model_for`] the providers ready now.
+    pub(crate) async fn default_model(&self) -> run_model_default::DefaultModel {
+        let ready = self.ready_llm_provider_ids().await.into_iter().collect();
+        self.default_model_for(&ready)
+    }
+
     pub(crate) async fn ask_fabro_readiness(&self) -> AskFabroReadiness {
-        let provider_ids = self.ready_llm_provider_ids().await;
-        let default_model = if provider_ids.is_empty() {
-            None
-        } else {
-            self.catalog()
-                .default_offering_for(&provider_ids)
-                .map(|entry| entry.model.id().to_string())
-        };
+        // The default model for runs when it is ready, the automatic choice
+        // when it is not. Qualified, so a session created with it keeps the
+        // provider rather than routing the bare id by priority again.
+        let default_model = self
+            .default_model()
+            .await
+            .in_use
+            .map(|choice| choice.qualified());
         AskFabroReadiness { default_model }
     }
 
@@ -2283,6 +2316,7 @@ impl AppState {
         let reconcile_mcp_servers = Arc::clone(&self.stores.mcp_servers);
         let reconcile_environments = Arc::clone(&self.stores.environments);
         let reconcile_integrations = Arc::clone(&self.stores.integration_settings);
+        let reconcile_run_model_default = Arc::clone(&self.stores.run_model_default);
         let reconcile_server = Arc::clone(&server_settings);
         let reconcile_run = Arc::clone(&manifest_run_defaults);
         let outcome = load_store_blocking("settings.toml reconciliation", move || async move {
@@ -2293,6 +2327,7 @@ impl AppState {
                 mcp_servers:          &reconcile_mcp_servers,
                 environments:         &reconcile_environments,
                 integration_settings: &reconcile_integrations,
+                run_model_default:    &reconcile_run_model_default,
             };
             settings_reconcile::reconcile_settings_file(
                 &stores,
@@ -2357,6 +2392,7 @@ impl AppState {
             mcp_servers:          &self.stores.mcp_servers,
             environments:         &self.stores.environments,
             integration_settings: &self.stores.integration_settings,
+            run_model_default:    &self.stores.run_model_default,
         };
         let outcome = settings_reconcile::reconcile_settings_file(
             &stores,
@@ -2993,6 +3029,7 @@ fn effective_manifest_run_defaults(
     reconciled: &settings_reconcile::ReconciledSettingsRefs,
     acp_agents: &AcpAgentStore,
     mcp_servers: &McpServerStore,
+    run_model_default: &RunModelDefaultStore,
 ) -> RunLayer {
     let mut effective = match acp_agents.default_run_agent() {
         Some(stored) => run_agent_default::overlay(file, &stored),
@@ -3006,6 +3043,9 @@ fn effective_manifest_run_defaults(
     run_agent_default::overlay_reconciled_mcps(&mut effective, &reconciled.mcp_server_ids, |id| {
         mcp_servers.get(id).is_some()
     });
+    if let Some(stored) = run_model_default.get() {
+        effective = run_model_default::overlay(&effective, &stored);
+    }
     effective
 }
 
@@ -3225,6 +3265,15 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         })
         .context("load acp agents")?,
     );
+    let run_model_default_pool = db_pool.clone();
+    let run_model_default_store = Arc::new(
+        load_store_blocking("default model store", move || async move {
+            RunModelDefaultStore::load(run_model_default_pool)
+                .await
+                .map_err(anyhow::Error::new)
+        })
+        .context("load the default model for runs")?,
+    );
     let variables = Arc::new(VariableStore::new(db_pool.clone()));
     let petri_runs = PetriRuns::new(db_pool.clone());
     // Petri's records live on the shared pool; the view tables live where the
@@ -3257,6 +3306,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         let reconcile_mcp_servers = Arc::clone(&mcp_server_store);
         let reconcile_environments = Arc::clone(&environment_store);
         let reconcile_integrations = Arc::clone(&integration_settings_store);
+        let reconcile_run_model_default = Arc::clone(&run_model_default_store);
         let reconcile_server = Arc::clone(&current_server_settings);
         let reconcile_run = Arc::clone(&current_manifest_run_defaults);
         let reconcile_envs = resolved_settings.manifest_environment_defaults;
@@ -3269,6 +3319,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
                 mcp_servers:          &reconcile_mcp_servers,
                 environments:         &reconcile_environments,
                 integration_settings: &reconcile_integrations,
+                run_model_default:    &reconcile_run_model_default,
             };
             settings_reconcile::reconcile_settings_file(
                 &stores,
@@ -3287,6 +3338,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             &startup_reconciliation.refs,
             &acp_agent_store,
             &mcp_server_store,
+            &run_model_default_store,
         );
         resolve_manifest_run_settings_with_catalog(
             &effective,
@@ -3411,6 +3463,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             mcp_servers: mcp_server_store,
             acp_agents: acp_agent_store,
             user_acp_credentials,
+            run_model_default: run_model_default_store,
             vault: secret_store,
             variables,
         },

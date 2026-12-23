@@ -148,7 +148,7 @@ pub fn projected_usage(state: &RunProjection) -> Usage {
 fn run_models(state: &RunProjection) -> Vec<RunModel> {
     let mut models = state
         .iter_stages()
-        .filter_map(|(_, stage)| stage.model.as_ref())
+        .filter_map(|(_, stage)| stage.usage_model())
         .map(|model| RunModel {
             provider: Some(model.provider.to_string()),
             name:     model.model_id.to_string(),
@@ -161,4 +161,44 @@ fn run_models(state: &RunProjection) -> Vec<RunModel> {
     });
     models.dedup_by(|left, right| left.provider == right.provider && left.name == right.name);
     models
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use fabro_types::{
+        ModelRef, RunModel, RunProjection, StageModelUsage, first_event_seq, test_support,
+    };
+
+    use super::run_models;
+
+    /// A run made only of ACP stages lists their models, stored before or
+    /// after ACP stages carried a `model`, under provider `acp`.
+    #[test]
+    fn an_acp_only_run_lists_its_models() {
+        let mut state = RunProjection::new(
+            "Deliver".to_string(),
+            test_support::test_run_spec(),
+            Utc::now(),
+        );
+        let stage = state.stage_entry("review", 1, first_event_seq(1));
+        stage.model = Some(ModelRef::acp("claude-sonnet-5-5"));
+        let stage = state.stage_entry("plan", 1, first_event_seq(2));
+        stage.provider_used = Some(StageModelUsage::new(
+            StageModelUsage::MODE_ACP,
+            Some("acp".to_string()),
+            Some("gemini-3-pro".to_string()),
+        ));
+
+        assert_eq!(run_models(&state), [
+            RunModel {
+                provider: Some("acp".to_string()),
+                name:     "claude-sonnet-5-5".to_string(),
+            },
+            RunModel {
+                provider: Some("acp".to_string()),
+                name:     "gemini-3-pro".to_string(),
+            },
+        ]);
+    }
 }

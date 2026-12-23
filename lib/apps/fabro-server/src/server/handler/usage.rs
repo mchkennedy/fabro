@@ -4,8 +4,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use fabro_types::usage_rollup::usage_rollup_from_projection;
 use fabro_types::{
-    RunGraph, RunProjection, StageHandler, StageId, StageProjection, StageState, StageTiming,
-    usage_is_empty,
+    ModelRef, RunGraph, RunProjection, StageHandler, StageId, StageProjection, StageState,
+    StageTiming, usage_is_empty,
 };
 
 use super::super::{
@@ -158,7 +158,12 @@ async fn get_run_usage(
             let rollup_stage = rollup_by_node.get(row.node_id.as_str());
             RunUsageStage {
                 usage:      rollup_stage.map(|stage| stage.usage).unwrap_or_default(),
-                model:      rollup_stage.and_then(|stage| stage.model.as_ref()).cloned(),
+                // The rollup's model when it has one; else what the latest
+                // visit already names, so a stage in flight that has
+                // reported nothing yet shows its model.
+                model:      rollup_stage
+                    .and_then(|stage| stage.model.clone())
+                    .or(row.model),
                 timing:     row.timing,
                 stage:      UsageStageRef {
                     name: stage_display_name(graph, &row.node_id),
@@ -187,6 +192,8 @@ struct LiveUsageRow {
     timing:       StageTiming,
     started_at:   Option<DateTime<Utc>>,
     state:        Option<StageState>,
+    /// The latest visit's [`usage_model`](StageProjection::usage_model).
+    model:        Option<ModelRef>,
     latest_visit: u32,
 }
 
@@ -207,6 +214,7 @@ fn live_usage_rows(projection: &RunProjection, now: DateTime<Utc>) -> Vec<LiveUs
                 timing:       StageTiming::default(),
                 started_at:   None,
                 state:        None,
+                model:        None,
                 latest_visit: 0,
             });
             index
@@ -219,6 +227,7 @@ fn live_usage_rows(projection: &RunProjection, now: DateTime<Utc>) -> Vec<LiveUs
             row.latest_visit = stage_id.visit();
             row.started_at = stage.started_at;
             row.state = Some(stage.effective_state());
+            row.model = stage.usage_model();
         }
     }
 
@@ -234,9 +243,45 @@ fn stage_has_usage_row(stage: &StageProjection) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use fabro_types::{RunGraph, RunGraphNode, StageHandler};
+    use chrono::Utc;
+    use fabro_types::{
+        ModelRef, RunGraph, RunGraphNode, RunProjection, StageHandler, StageModelUsage, StageState,
+        first_event_seq, test_support,
+    };
 
-    use super::{humanize_segment, stage_display_name};
+    use super::{humanize_segment, live_usage_rows, stage_display_name};
+
+    /// A stage in flight that has reported nothing yet names the model the
+    /// projection knows, old (only `provider_used`) or new (`model`).
+    #[test]
+    fn an_in_flight_acp_stage_names_its_model_before_any_usage() {
+        let now = Utc::now();
+        let mut projection =
+            RunProjection::new("Test run".to_string(), test_support::test_run_spec(), now);
+        let stage = projection.stage_entry("review", 1, first_event_seq(1));
+        stage.started_at = Some(now);
+        stage.state = StageState::Running;
+        stage.model = Some(ModelRef::acp("claude-sonnet-5-5"));
+        let stage = projection.stage_entry("plan", 1, first_event_seq(2));
+        stage.started_at = Some(now);
+        stage.state = StageState::Running;
+        stage.provider_used = Some(StageModelUsage::new(
+            StageModelUsage::MODE_ACP,
+            Some("acp".to_string()),
+            Some("claude-code-acp".to_string()),
+        ));
+
+        let rows = live_usage_rows(&projection, now);
+
+        let models: Vec<_> = rows
+            .iter()
+            .map(|row| (row.node_id.as_str(), row.model.clone()))
+            .collect();
+        assert_eq!(models, [
+            ("review", Some(ModelRef::acp("claude-sonnet-5-5"))),
+            ("plan", Some(ModelRef::acp("claude-code-acp"))),
+        ]);
+    }
 
     fn graph(nodes: &[(&str, &str, StageHandler)]) -> RunGraph {
         let mut graph = RunGraph::new("deliver");

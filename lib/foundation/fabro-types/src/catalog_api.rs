@@ -68,6 +68,10 @@ pub struct Model {
     /// provider. Stamped per request; never implies the credential works.
     #[serde(default)]
     pub configured:           bool,
+    /// Whether this offering is the server's default model for runs.
+    /// Stamped per request, where the default is in reach.
+    #[serde(default)]
+    pub run_default:          bool,
 }
 
 /// An LLM provider with effective configuration and configured status.
@@ -92,4 +96,22 @@ pub struct Provider {
     /// provider reads one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_secret_name: Option<String>,
+}
+
+/// The server's default model for runs as the web UI stored it: the model a
+/// run's stages use when the workflow and the run name none. Both ids are
+/// canonical catalog ids. It overlays `[run.model]` of `settings.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunModelDefaultSetting {
+    pub provider: ProviderId,
+    pub model:    ModelId,
+}
+
+impl RunModelDefaultSetting {
+    /// The provider-qualified selector, `provider/model`, which pins the
+    /// route wherever a model selector is read.
+    #[must_use]
+    pub fn qualified(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
 }

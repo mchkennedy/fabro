@@ -16,6 +16,7 @@ use fabro_util::printer::Printer;
 use fabro_util::terminal::Styles;
 use fabro_util::text::strip_goal_decoration;
 use indicatif::HumanDuration;
+use lithos_llm::types::Usage;
 
 use crate::server_client;
 use crate::shared::{format_tokens_human, format_usd_micros, print_diagnostics, relative_path};
@@ -209,59 +210,8 @@ pub(crate) fn print_run_conclusion(
     );
 
     if let Some(usage) = conclusion.usage {
-        let total_tokens = usage.total_tokens();
-        let cost_usd_micros = usage.cost.map(|cost| cost.usd_micros);
-        if total_tokens > 0 {
-            if let Some(total_usd_micros) = cost_usd_micros {
-                if total_usd_micros > 0 {
-                    fabro_util::printerr!(
-                        printer,
-                        "{}",
-                        styles.dim.apply_to(format!(
-                            "Cost:      {} ({} toks)",
-                            format_usd_micros(total_usd_micros),
-                            format_tokens_human(total_tokens)
-                        ))
-                    );
-                }
-            } else {
-                fabro_util::printerr!(
-                    printer,
-                    "{}",
-                    styles
-                        .dim
-                        .apply_to(format!("Toks:      {}", format_tokens_human(total_tokens)))
-                );
-            }
-            if usage.tokens.cache_read > 0 || usage.tokens.cache_write > 0 {
-                fabro_util::printerr!(
-                    printer,
-                    "{}",
-                    styles.dim.apply_to(format!(
-                        "Cache:     {} read, {} write",
-                        format_tokens_human(usage.tokens.cache_read),
-                        format_tokens_human(usage.tokens.cache_write),
-                    )),
-                );
-            }
-            if usage.tokens.reasoning > 0 {
-                fabro_util::printerr!(
-                    printer,
-                    "{}",
-                    styles.dim.apply_to(format!(
-                        "Reasoning: {} tokens",
-                        format_tokens_human(usage.tokens.reasoning),
-                    )),
-                );
-            }
-        } else if cost_usd_micros.is_none() {
-            fabro_util::printerr!(
-                printer,
-                "{}",
-                styles
-                    .dim
-                    .apply_to(format!("Toks:      {}", format_tokens_human(total_tokens)))
-            );
+        for line in usage_lines(&usage) {
+            fabro_util::printerr!(printer, "{}", styles.dim.apply_to(line));
         }
     }
 
@@ -283,6 +233,47 @@ pub(crate) fn print_run_conclusion(
             fabro_util::printerr!(printer, "{} {url}", styles.bold.apply_to("Pull request:"));
         }
     }
+}
+
+/// The run summary's usage lines: the cost with the tokens, or the cost
+/// alone when the run reported a cost and no tokens (an ACP agent may), or
+/// the tokens alone when nothing priced them; then the cache and reasoning
+/// breakdowns.
+fn usage_lines(usage: &Usage) -> Vec<String> {
+    let total_tokens = usage.total_tokens();
+    let cost_usd_micros = usage
+        .cost
+        .map(|cost| cost.usd_micros)
+        .filter(|micros| *micros > 0);
+    let mut lines = Vec::new();
+    match (total_tokens > 0, cost_usd_micros) {
+        (true, Some(micros)) => lines.push(format!(
+            "Cost:      {} ({} toks)",
+            format_usd_micros(micros),
+            format_tokens_human(total_tokens)
+        )),
+        (false, Some(micros)) => lines.push(format!("Cost:      {}", format_usd_micros(micros))),
+        (_, None) if usage.cost.is_none() => {
+            lines.push(format!("Toks:      {}", format_tokens_human(total_tokens)));
+        }
+        (_, None) => {}
+    }
+    if total_tokens > 0 {
+        if usage.tokens.cache_read > 0 || usage.tokens.cache_write > 0 {
+            lines.push(format!(
+                "Cache:     {} read, {} write",
+                format_tokens_human(usage.tokens.cache_read),
+                format_tokens_human(usage.tokens.cache_write),
+            ));
+        }
+        if usage.tokens.reasoning > 0 {
+            lines.push(format!(
+                "Reasoning: {} tokens",
+                format_tokens_human(usage.tokens.reasoning),
+            ));
+        }
+    }
+    lines
 }
 
 pub(crate) fn print_final_output(output: Option<&str>, styles: &Styles, printer: Printer) {
@@ -421,4 +412,44 @@ async fn print_assets_with_client(
         ))
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
+
+    use super::usage_lines;
+
+    fn cost(usd_micros: u64) -> Cost {
+        Cost {
+            usd_micros,
+            source: CostSource::Provider,
+        }
+    }
+
+    /// An ACP agent may report a cost and no tokens: the summary prints it.
+    #[test]
+    fn a_cost_with_no_tokens_is_printed() {
+        let usage = Usage {
+            tokens: TokenCounts::default(),
+            cost:   Some(cost(250_000)),
+        };
+        assert_eq!(usage_lines(&usage), ["Cost:      $0.25"]);
+    }
+
+    #[test]
+    fn tokens_print_with_their_cost_or_alone() {
+        let tokens = TokenCounts {
+            input: 1_000,
+            output: 500,
+            ..TokenCounts::default()
+        };
+        let priced = Usage {
+            tokens,
+            cost: Some(cost(250_000)),
+        };
+        assert_eq!(usage_lines(&priced), ["Cost:      $0.25 (1.5k toks)"]);
+        let unpriced = Usage::from(tokens);
+        assert_eq!(usage_lines(&unpriced), ["Toks:      1.5k"]);
+    }
 }

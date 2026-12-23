@@ -56,7 +56,7 @@ The legacy `acp_command` attribute is rejected; use `acp.command` for shell comm
 
 #### Prompt nodes and prompted fan-ins on ACP
 
-A prompt node (`shape=tab`) or a fan-in with a `prompt` (`shape=tripleoctagon`) on `backend="acp"` runs as one ACP session per attempt: the assembled prompt is the first turn, and an `output_schema` (routing or JSON Schema) is validated and repaired in the same session, up to `output_retries`. A prompt stage promises no tools, so Fabro rejects every permission request the agent makes; an agent may still run tools it never asks about. The stage's response, usage and outcome are recorded as for an API prompt; the stage shows the agent's program in place of a model.
+A prompt node (`shape=tab`) or a fan-in with a `prompt` (`shape=tripleoctagon`) on `backend="acp"` runs as one ACP session per attempt: the assembled prompt is the first turn, and an `output_schema` (routing or JSON Schema) is validated and repaired in the same session, up to `output_retries`. A prompt stage promises no tools, so Fabro rejects every permission request the agent makes; an agent may still run tools it never asks about. The stage's response, usage and outcome are recorded as for an API prompt; the stage shows the agent's program in place of a model until the agent names the model it runs on. On the run's **Usage** tab an ACP stage's usage goes under `acp:<model>`, apart from API usage of the same model, and a token count or cost the agent did not report reads "not reported" ([details](/agents/acp#usage-reporting)).
 
 ```dot
 review [shape=tab, prompt="Review the plan.", backend="acp", acp.command="claude-code-acp"]

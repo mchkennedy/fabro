@@ -351,6 +351,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(acp_agents::routes())
         .merge(user_acp_credentials::routes())
         .merge(user_slack_link::routes())
+        .merge(models::settings_routes())
         .merge(environments::routes())
         .merge(sandbox::routes())
         .merge(sandboxes::routes())

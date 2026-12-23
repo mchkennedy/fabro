@@ -22,7 +22,7 @@ use fabro_types::{
     StageBackendFallback, StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory,
     ToolSource, ToolSummary, timing,
 };
-use lithos_llm::types::{ReasoningEffort, Speed, Usage};
+use lithos_llm::types::{Cost, CostSource, ReasoningEffort, Speed, Usage};
 use pebble_coding_agent::events::{ErrorData, ErrorKind};
 use pebble_coding_agent::mcp::parse_qualified_name;
 use pebble_coding_agent::projection::{
@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::debug;
 
-use super::model::{model_ref, split_model};
+use super::model::{acp_model_name, model_ref, set_acp_stage_model, split_model};
 use super::{FiringKey, RunView, apply_status};
 use crate::interview::question_type;
 
@@ -622,6 +622,9 @@ fn fold_prompt(
             .provider_used
             .as_ref()
             .is_some_and(|used| used.mode == StageModelUsage::MODE_ACP && used.model.is_some());
+        // The program is the only name known here: it names the stage's
+        // model only while nothing more specific has.
+        set_acp_stage_model(stage, agent.as_deref(), false);
         if !named {
             stage.provider_used = Some(StageModelUsage::new(
                 StageModelUsage::MODE_ACP,
@@ -654,6 +657,9 @@ fn fold_acp_model(
     reasoning_effort: Option<&str>,
 ) {
     if let Some(model) = model {
+        // `default` (what Claude Code answers from `session/new`) is not a
+        // model name: the program stays the stage's model.
+        set_acp_stage_model(stage, Some(&model), true);
         stage.provider_used = Some(StageModelUsage {
             reasoning_effort: reasoning_effort.and_then(acp_reasoning_effort),
             ..StageModelUsage::new(
@@ -752,6 +758,14 @@ pub(super) fn fold_acp(stage: &mut StageProjection, event: &Value, at: DateTime<
             stage.close_open_acp_inference(at);
             if let Some(model) = acp_reported_model(update) {
                 set_acp_model(stage, session_id, model);
+            }
+            // The session's cost so far, while the stage runs: cumulative,
+            // so it replaces. `step.finished` then sets the stage's usage
+            // from `acp.usage`.
+            if stage.completion.is_none() {
+                if let Some(cost) = acp_reported_cost(update) {
+                    stage.usage.cost = Some(cost);
+                }
             }
             if let (Some(used), Some(size)) = (
                 update.get("used").and_then(Value::as_u64),
@@ -1068,14 +1082,39 @@ fn acp_reported_model(update: &Value) -> Option<String> {
         .pointer("/_meta/_claude~1model")
         .or_else(|| update.pointer("/_meta/model"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("default"))
+        .and_then(acp_model_name)
         .map(str::to_owned)
+}
+
+/// The session's cumulative cost a `usage_update` carries, when it is in US
+/// dollars, finite and not negative: converted to micros exactly as Petri
+/// converts it (rounded to the nearest), so the live figure and the final
+/// one cannot differ.
+fn acp_reported_cost(update: &Value) -> Option<Cost> {
+    let cost = update.get("cost")?;
+    if cost.get("currency").and_then(Value::as_str) != Some("USD") {
+        return None;
+    }
+    let amount = cost
+        .get("amount")
+        .and_then(Value::as_f64)
+        .filter(|amount| amount.is_finite() && *amount >= 0.0)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded and non-negative; saturates on out-of-range values, as Petri's does"
+    )]
+    let usd_micros = (amount * 1_000_000.0).round() as u64;
+    Some(Cost {
+        usd_micros,
+        source: CostSource::Provider,
+    })
 }
 
 /// The model the agent reports onto the stage's ACP identity, keeping the
 /// effort its selection named, and onto the agent's route.
 fn set_acp_model(stage: &mut StageProjection, session_id: &str, model: String) {
+    set_acp_stage_model(stage, Some(&model), true);
     match stage.provider_used.as_mut() {
         Some(used) if used.mode == StageModelUsage::MODE_ACP => {
             used.model = Some(model.clone());
@@ -1133,6 +1172,7 @@ pub(super) fn acp_context_window(
 
 #[cfg(test)]
 mod tests {
+    use fabro_types::ModelRef;
     use petri_attractor_steps::{acp, fallback, parallel, pebble, prompt};
     use serde_json::json;
 
@@ -1516,6 +1556,111 @@ mod tests {
             stage
                 .agent
                 .is_none_or(|agent| agent.totals.context_window.is_none())
+        );
+    }
+
+    fn usage_update(cost: &Value) -> Value {
+        json!({ "method": "session/update", "session_id": "s", "seq": 1, "update": {
+            "sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": cost,
+        }})
+    }
+
+    /// A USD cost on a `usage_update` is the running stage's cost so far,
+    /// reported by the agent; a later one replaces it.
+    #[test]
+    fn an_acp_usage_update_in_usd_sets_the_live_cost() {
+        let mut stage = acp_stage();
+        fold_acp(
+            &mut stage,
+            &usage_update(&json!({ "amount": 0.25, "currency": "USD" })),
+            instant(0),
+        );
+        fold_acp(
+            &mut stage,
+            &usage_update(&json!({ "amount": 0.456_789_1, "currency": "USD" })),
+            instant(1),
+        );
+        assert_eq!(
+            stage.usage.cost,
+            Some(Cost {
+                usd_micros: 456_789,
+                source:     CostSource::Provider,
+            })
+        );
+        assert_eq!(stage.usage.tokens.total(), 0, "no tokens live");
+    }
+
+    #[test]
+    fn an_acp_usage_update_cost_that_is_not_usd_money_sets_none() {
+        for cost in [
+            json!({ "amount": 0.25, "currency": "EUR" }),
+            json!({ "amount": -0.25, "currency": "USD" }),
+            json!({ "amount": "NaN", "currency": "USD" }),
+            json!({ "currency": "USD" }),
+            json!(null),
+        ] {
+            let mut stage = acp_stage();
+            fold_acp(&mut stage, &usage_update(&cost), instant(0));
+            assert_eq!(stage.usage.cost, None, "{cost}");
+        }
+    }
+
+    #[test]
+    fn an_acp_usage_update_after_completion_changes_nothing() {
+        let mut stage = acp_stage();
+        stage.completion = Some(fabro_types::StageCompletion {
+            outcome:        fabro_types::StageOutcome::Succeeded,
+            notes:          None,
+            failure_reason: None,
+            timestamp:      instant(0),
+        });
+        fold_acp(
+            &mut stage,
+            &usage_update(&json!({ "amount": 0.25, "currency": "USD" })),
+            instant(1),
+        );
+        assert_eq!(stage.usage.cost, None);
+    }
+
+    /// The stage's `model` is the identity its usage goes under: the
+    /// program until the agent names more, never the `default` alias, and
+    /// the model a `usage_update` reports once there is one.
+    #[test]
+    fn an_acp_stage_names_its_model_under_acp() {
+        let prompt = |stage: &mut StageProjection| {
+            fold_prompt(
+                stage,
+                Some("Write the spec.".to_string()),
+                None,
+                Some("acp"),
+                Some("claude-code-acp".to_string()),
+                instant(0),
+            );
+        };
+        let mut fresh = acp_stage();
+        prompt(&mut fresh);
+        assert_eq!(fresh.model, Some(ModelRef::acp("claude-code-acp")));
+
+        let mut aliased = acp_stage();
+        fold_acp_model(&mut aliased, Some("default".to_string()), Some("high"));
+        prompt(&mut aliased);
+        assert_eq!(
+            aliased.model,
+            Some(ModelRef::acp("claude-code-acp")),
+            "`default` is not a model"
+        );
+        for (at, event) in exchanges().into_iter().take(6) {
+            fold_acp(&mut aliased, &event, at);
+        }
+        assert_eq!(aliased.model, Some(ModelRef::acp("claude-sonnet-5-5")));
+
+        let mut selected = acp_stage();
+        fold_acp_model(&mut selected, Some("opus".to_string()), None);
+        prompt(&mut selected);
+        assert_eq!(
+            selected.model,
+            Some(ModelRef::acp("opus")),
+            "the selection stays"
         );
     }
 

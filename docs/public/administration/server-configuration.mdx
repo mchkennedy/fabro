@@ -79,7 +79,9 @@ max_concurrent_runs = 8
 [server.logging]
 level = "info"
 
-# Run defaults — applied to every run unless overridden by workflow/project config
+# Run defaults — applied to every run unless overridden by workflow/project config.
+# Settings > Models can override [run.model] from the web; a later change to
+# the model named here clears that override.
 [run.model]
 name = "claude-sonnet-4-5"
 provider = "anthropic"

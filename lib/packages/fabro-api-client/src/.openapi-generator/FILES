@@ -563,7 +563,10 @@ models/run-lifecycle.ts
 models/run-links.ts
 models/run-manifest.ts
 models/run-mode.ts
+models/run-model-choice.ts
 models/run-model-controls.ts
+models/run-model-default-source.ts
+models/run-model-default.ts
 models/run-model-settings.ts
 models/run-model.ts
 models/run-namespace.ts
@@ -736,6 +739,7 @@ models/untracked-tag.ts
 models/untracked-tags.ts
 models/update-planned-item-request.ts
 models/update-run-agent-default-request.ts
+models/update-run-model-default-request.ts
 models/update-run-parent-request.ts
 models/update-run-request.ts
 models/update-slack-integration-request.ts

@@ -1,6 +1,7 @@
 //! Reconciles configuration items declared in `settings.toml` into the
 //! server's SQLite-backed configuration stores (`acp_agents`,
-//! `run_agent_default`, `mcp_servers`, `environments`, `integration_settings`).
+//! `run_agent_default`, `run_model_default`, `mcp_servers`, `environments`,
+//! `integration_settings`).
 //!
 //! ACP agents come from two places in the file: every
 //! `[server.acp.agents.<id>]` entry is a catalog agent under that id, and an
@@ -13,8 +14,9 @@
 //! - When `settings.toml` has not changed since the last pass, user edits made
 //!   in the web UI are preserved across reloads and restarts.
 //! - When an administrator modifies `settings.toml`, the changed fingerprint
-//!   triggers an update (or clears stale web overrides for `run_agent_default`
-//!   and Slack) so the web UI and runtime always reflect the config file.
+//!   triggers an update (or clears stale web overrides for `run_agent_default`,
+//!   `run_model_default` and Slack) so the web UI and runtime always reflect
+//!   the config file.
 //! - When an administrator removes or renames an item in `settings.toml`, the
 //!   obsolete row is deleted only if its revision still matches what
 //!   reconciliation wrote (unmodified in the web UI).
@@ -48,10 +50,12 @@ use sqlx::sqlite::SqliteRow;
 use tracing::{info, warn};
 
 use crate::integration_settings::{IntegrationSettingsStore, SlackRuntimeSettings};
+use crate::run_model_default::RunModelDefaultStore;
 
 const SCOPE_ACP_AGENT: &str = "acp_agent";
 const SCOPE_DECLARED_ACP_AGENT_PREFIX: &str = "acp_agent:";
 const SCOPE_RUN_AGENT_DEFAULT: &str = "run_agent_default";
+const SCOPE_RUN_MODEL_DEFAULT: &str = "run_model_default";
 const SCOPE_SLACK_INTEGRATION: &str = "integration:slack";
 const SCOPE_MCP_PREFIX: &str = "mcp_server:";
 const SCOPE_ENV_PREFIX: &str = "environment:";
@@ -89,6 +93,7 @@ pub(crate) struct ReconciliationStores<'a> {
     pub(crate) mcp_servers:          &'a McpServerStore,
     pub(crate) environments:         &'a EnvironmentStore,
     pub(crate) integration_settings: &'a IntegrationSettingsStore,
+    pub(crate) run_model_default:    &'a RunModelDefaultStore,
 }
 
 /// On a server whose only sign-in is the dev token, the `dev` user owns
@@ -133,6 +138,7 @@ pub(crate) async fn reconcile_settings_file(
     // Order matters: clear any stale web `run_agent_default` before reconciling
     // `acp_agents` so an obsolete inline agent is not blocked by FK/default lock.
     reconcile_run_agent_default(stores.pool, stores.acp_agents, run_layer, now_ms).await?;
+    reconcile_run_model_default(stores.pool, stores.run_model_default, run_layer, now_ms).await?;
     let declared_ids = reconcile_declared_acp_agents(
         stores.pool,
         stores.acp_agents,
@@ -371,6 +377,49 @@ async fn reconcile_run_agent_default(
         }
     }
     Ok(())
+}
+
+/// Only the identity of the model the file names: a change to its fallbacks
+/// or controls keeps a default saved from the web; a change to the model
+/// clears it.
+#[derive(Serialize)]
+struct RunModelDefaultFingerprint<'a> {
+    provider: Option<&'a str>,
+    name:     Option<&'a str>,
+}
+
+async fn reconcile_run_model_default(
+    pool: &DbPool,
+    run_model_default: &RunModelDefaultStore,
+    run_layer: &RunLayer,
+    now_ms: i64,
+) -> anyhow::Result<()> {
+    let model = run_layer.model.as_ref();
+    let fingerprint = sha256_json(&RunModelDefaultFingerprint {
+        provider: model.and_then(|model| model.provider.as_deref()),
+        name:     model.and_then(|model| model.name.as_deref()),
+    })?;
+
+    // With no row yet (the first pass with this scope), record the baseline
+    // without clearing a default saved before it.
+    if let Some(row) = load_row(pool, SCOPE_RUN_MODEL_DEFAULT).await? {
+        if row.fingerprint == fingerprint {
+            return Ok(());
+        }
+        if run_model_default.get().is_some() {
+            run_model_default.clear().await?;
+            info!("Cleared stored default model because [run.model] changed in settings.toml");
+        }
+    }
+    upsert_row(
+        pool,
+        SCOPE_RUN_MODEL_DEFAULT,
+        None,
+        &fingerprint,
+        None,
+        now_ms,
+    )
+    .await
 }
 
 async fn reconcile_acp_agent(
@@ -1178,6 +1227,7 @@ mod tests {
         mcp_servers:          McpServerStore,
         environments:         EnvironmentStore,
         integration_settings: IntegrationSettingsStore,
+        run_model_default:    RunModelDefaultStore,
     }
 
     impl TestHarness {
@@ -1195,6 +1245,9 @@ mod tests {
                 .expect("env store");
             let integration_settings = IntegrationSettingsStore::new(pool.clone());
             let user_credentials = UserAcpCredentialStore::new(pool.clone());
+            let run_model_default = RunModelDefaultStore::load(pool.clone())
+                .await
+                .expect("run model default store");
             Self {
                 _dir: dir,
                 pool,
@@ -1203,6 +1256,7 @@ mod tests {
                 mcp_servers,
                 environments,
                 integration_settings,
+                run_model_default,
             }
         }
 
@@ -1214,6 +1268,7 @@ mod tests {
                 mcp_servers:          &self.mcp_servers,
                 environments:         &self.environments,
                 integration_settings: &self.integration_settings,
+                run_model_default:    &self.run_model_default,
             }
         }
 
@@ -1743,6 +1798,93 @@ command = "agy-acp"
                 .get(&AcpAgentId::new("agy-acp").unwrap())
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn changing_the_model_settings_toml_names_clears_the_saved_default_model() {
+        let h = TestHarness::new().await;
+        let initial = r#"
+[run.model]
+provider = "openai"
+name = "gpt-5.4"
+
+[run.model.controls]
+reasoning_effort = "high"
+
+[run.model.fallbacks]
+"gpt-5.4" = ["anthropic"]
+"#;
+        h.reconcile_toml(initial).await;
+        let saved = fabro_types::RunModelDefaultSetting {
+            provider: lithos_llm::catalog::ProviderId::new("anthropic"),
+            model:    lithos_llm::catalog::ModelId::new("claude-sonnet-5.5"),
+        };
+        h.run_model_default
+            .set(saved.clone(), Utc::now())
+            .await
+            .unwrap();
+
+        // The same file, and a file whose fallbacks and controls changed,
+        // keep the saved default.
+        h.reconcile_toml(initial).await;
+        h.reconcile_toml(
+            r#"
+[run.model]
+provider = "openai"
+name = "gpt-5.4"
+
+[run.model.controls]
+reasoning_effort = "low"
+
+[run.model.fallbacks]
+"gpt-5.4" = ["gemini"]
+"#,
+        )
+        .await;
+        assert_eq!(h.run_model_default.get(), Some(saved.clone()));
+
+        // A changed model clears it.
+        h.reconcile_toml(
+            "[run.model]
+provider = \"openai\"
+name = \"gpt-5.5\"
+",
+        )
+        .await;
+        assert_eq!(h.run_model_default.get(), None);
+
+        // So does a changed provider.
+        h.run_model_default
+            .set(saved.clone(), Utc::now())
+            .await
+            .unwrap();
+        h.reconcile_toml(
+            "[run.model]
+name = \"gpt-5.5\"
+",
+        )
+        .await;
+        assert_eq!(h.run_model_default.get(), None);
+    }
+
+    #[tokio::test]
+    async fn the_first_pass_keeps_a_default_model_saved_before_it() {
+        let h = TestHarness::new().await;
+        let saved = fabro_types::RunModelDefaultSetting {
+            provider: lithos_llm::catalog::ProviderId::new("anthropic"),
+            model:    lithos_llm::catalog::ModelId::new("claude-sonnet-5.5"),
+        };
+        h.run_model_default
+            .set(saved.clone(), Utc::now())
+            .await
+            .unwrap();
+        h.reconcile_toml(
+            "[run.model]
+name = \"gpt-5.4\"
+",
+        )
+        .await;
+        assert_eq!(h.run_model_default.get(), Some(saved));
     }
 
     #[tokio::test]

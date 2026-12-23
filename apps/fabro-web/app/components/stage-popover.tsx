@@ -5,6 +5,7 @@ import { StageState } from "@qltysh/fabro-api-client";
 import { stagePath } from "../lib/stage-routes";
 import { backendFallbackReasonText } from "../lib/acp-fallback";
 import { formatTokenCount } from "../lib/format";
+import { hasUsage } from "../lib/usage";
 import {
   formatStageLabel,
   stageStatusLabel,
@@ -62,8 +63,8 @@ function AcpRow({ stage }: { stage: Stage }) {
 
 /** The stage's tokens from its projection usage, once any were counted. */
 function TokensRow({ usage }: { usage: Stage["usage"] }) {
+  if (!hasUsage(usage)) return null;
   const { input, output } = usage.tokens;
-  if (input === undefined && output === undefined) return null;
   const inLabel = formatTokenCount(input ?? 0, { compactDecimal: true });
   const outLabel = formatTokenCount(output ?? 0, { compactDecimal: true });
   return (

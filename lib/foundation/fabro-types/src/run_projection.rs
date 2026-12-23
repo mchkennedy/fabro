@@ -520,6 +520,31 @@ impl StageProjection {
         }
     }
 
+    /// The model this stage's usage is shown under: its own `model`, or for
+    /// an ACP stage recorded without one, `acp:<what provider_used names>`.
+    ///
+    /// The fallback is what lets runs recorded before ACP stages carried a
+    /// `model` show their ACP usage: stored projections are not folded again.
+    /// A blank name or the agent's `default` alias names no model, and the
+    /// stage goes under `acp:acp`.
+    #[must_use]
+    pub fn usage_model(&self) -> Option<ModelRef> {
+        if let Some(model) = &self.model {
+            return Some(model.clone());
+        }
+        let used = self.provider_used.as_ref()?;
+        if used.mode != StageModelUsage::MODE_ACP {
+            return None;
+        }
+        let name = used
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("default"))
+            .unwrap_or(ModelRef::ACP_PROVIDER);
+        Some(ModelRef::acp(name))
+    }
+
     /// Effective lifecycle state for this stage.
     #[must_use]
     pub fn effective_state(&self) -> StageState {
@@ -1173,6 +1198,88 @@ mod iter_stages_tests {
                 .collect();
             assert_eq!(order, vec!["build@1", "verify@1", "verify@2"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_model_tests {
+    use lithos_llm::catalog::{ModelId, ProviderId};
+
+    use crate::{ModelRef, StageModelUsage, StageProjection, first_event_seq};
+
+    fn stage(model: Option<ModelRef>, used: Option<StageModelUsage>) -> StageProjection {
+        let mut stage = StageProjection::new(first_event_seq(1));
+        stage.model = model;
+        stage.provider_used = used;
+        stage
+    }
+
+    fn acp_used(model: Option<&str>) -> StageModelUsage {
+        StageModelUsage::new(
+            StageModelUsage::MODE_ACP,
+            Some("acp".to_string()),
+            model.map(str::to_string),
+        )
+    }
+
+    #[test]
+    fn a_stage_with_a_model_uses_it() {
+        let model = ModelRef::new(ProviderId::new("anthropic"), ModelId::new("claude-x"));
+        let stage = stage(Some(model.clone()), Some(acp_used(Some("other"))));
+        assert_eq!(stage.usage_model(), Some(model));
+    }
+
+    #[test]
+    fn an_acp_stage_without_a_model_goes_under_what_provider_used_names() {
+        let stage = stage(None, Some(acp_used(Some("claude-sonnet-5-5"))));
+        let model = stage.usage_model().expect("a model");
+        assert_eq!(model, ModelRef::acp("claude-sonnet-5-5"));
+        assert!(model.is_acp());
+    }
+
+    #[test]
+    fn an_acp_stage_naming_nothing_goes_under_acp() {
+        for named in [None, Some(""), Some("default"), Some("Default")] {
+            let stage = stage(None, Some(acp_used(named)));
+            assert_eq!(stage.usage_model(), Some(ModelRef::acp("acp")), "{named:?}");
+        }
+    }
+
+    #[test]
+    fn a_stage_that_is_not_acp_has_no_fallback() {
+        let prompt = StageModelUsage::new(
+            StageModelUsage::MODE_PROMPT,
+            None,
+            Some("gpt-5.4".to_string()),
+        );
+        assert_eq!(stage(None, Some(prompt)).usage_model(), None);
+        assert_eq!(stage(None, None).usage_model(), None);
+    }
+
+    /// A projection stored before ACP stages carried a `model` still yields
+    /// its ACP identity once read back.
+    #[test]
+    fn a_stored_acp_stage_from_before_the_change_yields_its_model() {
+        let stored = serde_json::json!({
+            "first_event_seq": 3,
+            "prompt": "Write the spec.",
+            "response": null,
+            "completion": null,
+            "provider_used": { "mode": "acp", "provider": "acp", "model": "claude-sonnet-5-5" },
+            "diff": null,
+            "script_invocation": null,
+            "script_timing": null,
+            "parallel_results": null,
+            "output": null,
+            "usage": { "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0, "long_cache_write": 0 } },
+            "state": "succeeded"
+        });
+        let stage: StageProjection = serde_json::from_value(stored).expect("a stored stage");
+        assert!(stage.model.is_none());
+        assert_eq!(
+            stage.usage_model(),
+            Some(ModelRef::acp("claude-sonnet-5-5"))
+        );
     }
 }
 

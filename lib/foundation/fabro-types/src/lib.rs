@@ -90,7 +90,9 @@ pub use blob_ref::{
     BlobRefEncoding, format_blob_ref, parse_blob_ref, parse_blob_ref_encoded,
     parse_managed_blob_file_ref,
 };
-pub use catalog_api::{Model, ModelControls, ModelCosts, ModelFeatures, ModelLimits, Provider};
+pub use catalog_api::{
+    Model, ModelControls, ModelCosts, ModelFeatures, ModelLimits, Provider, RunModelDefaultSetting,
+};
 pub use checkpoint::Checkpoint;
 pub use command_output::{CommandOutputStream, CommandTermination};
 pub use conclusion::{Conclusion, StageSummary};
