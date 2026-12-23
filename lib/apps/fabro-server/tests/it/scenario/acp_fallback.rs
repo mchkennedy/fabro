@@ -263,7 +263,9 @@ async fn alices_run_with(
     assert!(work["credential_login"].is_null(), "{work}");
     // As the run's settings name it: bare from the file, qualified when
     // saved in Settings → Models.
-    let fallback_model = work["backend_fallback"]["model"].as_str().unwrap_or_default();
+    let fallback_model = work["backend_fallback"]["model"]
+        .as_str()
+        .unwrap_or_default();
     assert!(
         fallback_model == MODEL || fallback_model == format!("openai/{MODEL}"),
         "{work}"
@@ -281,15 +283,23 @@ async fn alices_run_with(
         .as_array()
         .expect("usage rows")
         .iter()
-        .find(|row| row["stage"]["id"].as_str().is_some_and(|id| id.starts_with("work")))
+        .find(|row| {
+            row["stage"]["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("work"))
+        })
         .unwrap_or_else(|| panic!("no work row in {usage}"))
         .clone();
     assert_eq!(row["model"]["provider"], "openai", "{usage}");
     assert_eq!(row["model"]["model_id"], MODEL, "{usage}");
     let by_model = usage["by_model"].as_array().expect("by-model rows");
     assert!(
-        by_model.iter().any(|entry| entry["model"]["provider"] == "openai")
-            && by_model.iter().all(|entry| entry["model"]["provider"] != "acp"),
+        by_model
+            .iter()
+            .any(|entry| entry["model"]["provider"] == "openai")
+            && by_model
+                .iter()
+                .all(|entry| entry["model"]["provider"] != "acp"),
         "the stage's usage is under the API model, with no ACP row: {usage}"
     );
     work

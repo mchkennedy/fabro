@@ -228,8 +228,14 @@ async fn a_user_with_a_stored_value_runs_the_agent_with_it_and_the_stage_names_t
     );
     assert_eq!(ran.stage.credential_login.as_deref(), Some("alice"));
     assert_eq!(ran.stage.backend_fallback, None);
-    let model = ran.stage.usage_model().expect("the stage has a usage identity");
-    assert!(model.is_acp(), "an admitted stage goes under acp:<model>: {model:?}");
+    let model = ran
+        .stage
+        .usage_model()
+        .expect("the stage has a usage identity");
+    assert!(
+        model.is_acp(),
+        "an admitted stage goes under acp:<model>: {model:?}"
+    );
     let text = serde_json::to_string(&ran.events).expect("events serialize");
     assert!(
         !text.contains(ALICE_TOKEN),
@@ -241,7 +247,11 @@ async fn a_user_with_a_stored_value_runs_the_agent_with_it_and_the_stage_names_t
 async fn a_user_with_no_stored_value_runs_the_stage_on_the_api_and_the_stage_says_why() {
     let ran = run_as(bob()).await;
     assert!(ran.seen.is_none(), "the agent never started");
-    let fallback = ran.stage.backend_fallback.clone().expect("the stage fell back");
+    let fallback = ran
+        .stage
+        .backend_fallback
+        .clone()
+        .expect("the stage fell back");
     assert_eq!(fallback.agent.as_deref(), Some("claude"));
     assert_eq!(fallback.reason, "no_credentials");
     assert_eq!(fallback.model.as_deref(), Some("model"));

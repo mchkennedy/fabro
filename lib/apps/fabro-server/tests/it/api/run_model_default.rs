@@ -331,11 +331,23 @@ async fn only_an_admin_sets_or_resets_the_default_and_everyone_reads_it() {
     let (alice, bob) = (bearer(ALICE), bearer(BOB));
 
     let response = send_as(&app, "PUT", &path, Some(&bob), Some(choice.clone())).await;
-    assert_eq!(status_of(&response), StatusCode::FORBIDDEN, "bob is not an admin");
+    assert_eq!(
+        status_of(&response),
+        StatusCode::FORBIDDEN,
+        "bob is not an admin"
+    );
     let response = send_as(&app, "DELETE", &path, Some(&bob), None).await;
-    assert_eq!(status_of(&response), StatusCode::FORBIDDEN, "bob is not an admin");
+    assert_eq!(
+        status_of(&response),
+        StatusCode::FORBIDDEN,
+        "bob is not an admin"
+    );
     let response = send_as(&app, "GET", &path, Some(&bob), None).await;
-    assert_eq!(status_of(&response), StatusCode::OK, "anyone signed in reads it");
+    assert_eq!(
+        status_of(&response),
+        StatusCode::OK,
+        "anyone signed in reads it"
+    );
 
     let response = send_as(&app, "PUT", &path, Some(&alice), Some(choice.clone())).await;
     assert_eq!(status_of(&response), StatusCode::OK, "alice is the admin");
@@ -344,7 +356,11 @@ async fn only_an_admin_sets_or_resets_the_default_and_everyone_reads_it() {
 
     // With no authorization header the request is the dev-token user's.
     let response = send_as(&app, "PUT", &path, None, Some(choice)).await;
-    assert_eq!(status_of(&response), StatusCode::OK, "the dev-token user is an admin");
+    assert_eq!(
+        status_of(&response),
+        StatusCode::OK,
+        "the dev-token user is an admin"
+    );
     let response = send_as(&app, "DELETE", &path, None, None).await;
     assert_eq!(status_of(&response), StatusCode::NO_CONTENT);
 }

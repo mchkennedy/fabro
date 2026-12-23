@@ -657,9 +657,18 @@ mod tests {
 
     #[test]
     fn only_the_host_docker_and_daytona_kinds_have_a_backend() {
-        assert_eq!(backend(&SandboxProviderKind::LOCAL), Some(SandboxBackend::Host));
-        assert_eq!(backend(&SandboxProviderKind::DOCKER), Some(SandboxBackend::Docker));
-        assert_eq!(backend(&SandboxProviderKind::DAYTONA), Some(SandboxBackend::Daytona));
+        assert_eq!(
+            backend(&SandboxProviderKind::LOCAL),
+            Some(SandboxBackend::Host)
+        );
+        assert_eq!(
+            backend(&SandboxProviderKind::DOCKER),
+            Some(SandboxBackend::Docker)
+        );
+        assert_eq!(
+            backend(&SandboxProviderKind::DAYTONA),
+            Some(SandboxBackend::Daytona)
+        );
         let boat = SandboxProviderKind::try_new("boat").expect("a provider kind");
         assert_eq!(backend(&boat), None, "a linked provider is not wired here");
     }

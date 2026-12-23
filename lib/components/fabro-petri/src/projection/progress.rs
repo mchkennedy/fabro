@@ -17,10 +17,10 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use fabro_types::{
     BlockedReason, CodingAgentEvent, CodingEvent, ContextWindowCountMethod, ContextWindowSnapshot,
-    ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, PendingInterviewRecord,
-    ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource, SkillSummary,
-    StageBackendFallback, StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory,
-    ToolSource, ToolSummary, timing,
+    ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, ModelRef,
+    PendingInterviewRecord, ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource,
+    SkillSummary, StageBackendFallback, StageInferenceProjection, StageModelUsage, StageProjection,
+    ToolCategory, ToolSource, ToolSummary, timing,
 };
 use lithos_llm::types::{Cost, CostSource, ReasoningEffort, Speed, Usage};
 use pebble_coding_agent::events::{ErrorData, ErrorKind};
@@ -619,7 +619,7 @@ fn fold_acp_account(stage: &mut StageProjection, account: Option<String>) {
 fn fold_backend_fallback(stage: &mut StageProjection, fallback: StageBackendFallback) {
     stage.credential_login = None;
     stage.backend_fallback = Some(fallback);
-    if stage.model.as_ref().is_some_and(|model| model.is_acp()) {
+    if stage.model.as_ref().is_some_and(ModelRef::is_acp) {
         stage.model = None;
     }
     if stage
@@ -1202,7 +1202,6 @@ pub(super) fn acp_context_window(
 
 #[cfg(test)]
 mod tests {
-    use fabro_types::ModelRef;
     use petri_attractor_steps::{acp, fallback, parallel, pebble, prompt};
     use serde_json::json;
 
@@ -1223,7 +1222,14 @@ mod tests {
         let mut stage = StageProjection::new(fabro_types::first_event_seq(1));
         let at = Utc::now();
         fold_acp_account(&mut stage, Some("alice".to_string()));
-        fold_prompt(&mut stage, None, None, Some("acp"), Some("claude-agent-acp".into()), at);
+        fold_prompt(
+            &mut stage,
+            None,
+            None,
+            Some("acp"),
+            Some("claude-agent-acp".into()),
+            at,
+        );
         assert_eq!(stage.usage_model(), Some(ModelRef::acp("claude-agent-acp")));
         assert_eq!(stage.credential_login.as_deref(), Some("alice"));
 
@@ -1251,9 +1257,23 @@ mod tests {
         // The account may come before or after the attempt's prompt.
         let mut before = stage.clone();
         fold_acp_account(&mut before, Some("alice".to_string()));
-        fold_prompt(&mut before, None, None, Some("acp"), Some("claude-agent-acp".into()), at);
+        fold_prompt(
+            &mut before,
+            None,
+            None,
+            Some("acp"),
+            Some("claude-agent-acp".into()),
+            at,
+        );
         let mut after = stage;
-        fold_prompt(&mut after, None, None, Some("acp"), Some("claude-agent-acp".into()), at);
+        fold_prompt(
+            &mut after,
+            None,
+            None,
+            Some("acp"),
+            Some("claude-agent-acp".into()),
+            at,
+        );
         fold_acp_account(&mut after, Some("alice".to_string()));
         for stage in [before, after] {
             assert_eq!(stage.usage_model(), Some(ModelRef::acp("claude-agent-acp")));
