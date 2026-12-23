@@ -29,7 +29,7 @@ use fabro_db::DbPool;
 use fabro_types::{RunId, RunStatusKind, SandboxProviderKind, SandboxUsage};
 use lithos_llm::types::{Cost, CostSource};
 use sandbox_driver_boat::BoatClient;
-use sandbox_driver_boat::client::SandboxUsageReport;
+use sandbox_driver_boat::client::{LONGEST_USAGE_WINDOW, SandboxUsageReport};
 use sqlx::Row as _;
 use sqlx::sqlite::SqliteRow;
 use tokio::task::JoinHandle;
@@ -266,7 +266,7 @@ impl UsageSource for BoatUsageSource {
     async fn label_total(&self, run_id: RunId) -> Result<Option<u64>> {
         // Boat's window is 31 days at most; a run's sandboxes are older only
         // when the run is, and the comparison is a log line.
-        let since = std::time::SystemTime::now() - Duration::from_hours(31 * 24);
+        let since = std::time::SystemTime::now() - LONGEST_USAGE_WINDOW;
         let usage = self.client.usage_by_label("petri.run", Some(since)).await?;
         let run = run_id.to_string();
         Ok(usage

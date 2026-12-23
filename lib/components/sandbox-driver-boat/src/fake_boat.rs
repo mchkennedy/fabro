@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -41,7 +41,7 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::client::{BoatClient, BoatConfig};
+use crate::client::{BoatClient, BoatConfig, USAGE_WINDOW_LIMIT};
 use crate::provider::BoatProvider;
 use crate::sandbox::Timing;
 
@@ -875,6 +875,26 @@ fn usage_by_label(state: &FakeState, query: &str) -> Response {
             Value::Null,
         );
     };
+    // Boat counts the window up to its own "now" and refuses one that is
+    // longer than the limit, however little.
+    let since = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("since="))
+        .and_then(|since| since.parse::<u64>().ok());
+    if let Some(since) = since {
+        let window = SystemTime::now()
+            .duration_since(UNIX_EPOCH + Duration::from_secs(since))
+            .unwrap_or_default();
+        if window > USAGE_WINDOW_LIMIT {
+            return error(
+                400,
+                "invalid_window",
+                "The window is 31 days at most. Send several requests for a longer time.",
+                None,
+                Value::Null,
+            );
+        }
+    }
     let mut groups: BTreeMap<Option<String>, (u64, u64)> = BTreeMap::new();
     for sandbox in state.sandboxes.values() {
         let group = groups.entry(sandbox.labels.get(key).cloned()).or_default();

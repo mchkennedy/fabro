@@ -664,6 +664,18 @@ pub struct UsageGroup {
     pub dollars:   f64,
 }
 
+/// The longest window `GET /usage` answers for. Boat counts it on its own
+/// clock, up to the moment the request arrives.
+pub const USAGE_WINDOW_LIMIT: Duration = Duration::from_secs(31 * 24 * 60 * 60);
+
+/// The longest window to ask `usage_by_label` for: an hour short of
+/// [`USAGE_WINDOW_LIMIT`]. A window that starts exactly at the limit on this
+/// machine's clock is already past it on Boat's when the request arrives, and
+/// Boat refuses it (`400 invalid_window`); the hour also covers the two
+/// clocks disagreeing.
+pub const LONGEST_USAGE_WINDOW: Duration =
+    Duration::from_secs(USAGE_WINDOW_LIMIT.as_secs() - 60 * 60);
+
 /// A time as the usage endpoints take it: Unix epoch seconds.
 fn epoch_seconds(time: SystemTime) -> String {
     time.duration_since(UNIX_EPOCH)
@@ -1044,7 +1056,9 @@ impl BoatClient {
     }
 
     /// `GET /usage?groupBy=label:<key>` from `since` (the start of the month
-    /// when `None`) to now. Boat's window is 31 days at most.
+    /// when `None`) to now. Boat refuses a window longer than
+    /// [`USAGE_WINDOW_LIMIT`]: start it no earlier than
+    /// [`LONGEST_USAGE_WINDOW`] ago.
     pub async fn usage_by_label(
         &self,
         key: &str,
