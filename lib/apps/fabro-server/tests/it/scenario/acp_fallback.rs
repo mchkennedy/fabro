@@ -49,6 +49,51 @@ async fn a_stage_falls_back_to_the_api_agent_for_a_user_with_no_credentials() {
     assert_eq!(work["backend_fallback"]["agent"], "claude", "{work}");
 }
 
+const PROMPT_DOT: &str = r#"digraph AcpFallbackPrompt {
+    graph [goal="Answer on whichever agent can start"]
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+    work  [shape=tab, label="Work", prompt="Respond with done."]
+    start -> work -> exit
+}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_stage_falls_back_to_the_api_agent_for_a_user_with_no_credentials() {
+    let work = alices_run_on(
+        PROMPT_DOT,
+        Some(AcpAgentSettings {
+            id: Some("claude".into()),
+            ..AcpAgentSettings::default()
+        }),
+        line!(),
+    )
+    .await;
+    assert_eq!(
+        work["backend_fallback"]["reason"], "no_credentials",
+        "{work}"
+    );
+}
+
+/// The API route a refused start falls back to is the default model for
+/// runs, including one saved in Settings → Models over the file's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stage_falls_back_to_the_default_model_saved_for_runs() {
+    let work = alices_run_with(
+        AGENT_DOT,
+        Some(AcpAgentSettings {
+            id: Some("claude".into()),
+            ..AcpAgentSettings::default()
+        }),
+        line!(),
+        Some("gpt-5.4-mini"),
+    )
+    .await;
+    assert_eq!(
+        work["backend_fallback"]["reason"], "no_credentials",
+        "{work}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_inline_agent_falls_back_to_the_api_agent_on_a_server_with_github_sign_in() {
     let work = alices_run_on(INLINE_AGENT_DOT, None, line!()).await;
@@ -72,6 +117,18 @@ const INLINE_AGENT_DOT: &str = r#"digraph AcpInline {
 /// own account. Returns the `work` stage once the run succeeded on the API
 /// twin.
 async fn alices_run_on(dot: &str, acp: Option<AcpAgentSettings>, line: u32) -> Value {
+    alices_run_with(dot, acp, line, None).await
+}
+
+/// As [`alices_run_on`], with the server's `settings.toml` naming
+/// `file_model` when given, and the run's model (`MODEL`) saved as the
+/// default model for runs through the API instead.
+async fn alices_run_with(
+    dot: &str,
+    acp: Option<AcpAgentSettings>,
+    line: u32,
+    file_model: Option<&str>,
+) -> Value {
     let twin = twin_openai().await;
     let namespace = format!("{}::{line}", module_path!());
     TwinScenarios::new(&namespace)
@@ -88,7 +145,7 @@ async fn alices_run_on(dot: &str, acp: Option<AcpAgentSettings>, line: u32) -> V
             }),
             model: Some(RunModelLayer {
                 provider: Some("openai".to_string()),
-                name: Some(MODEL.to_string()),
+                name: Some(file_model.unwrap_or(MODEL).to_string()),
                 ..RunModelLayer::default()
             }),
             agent: acp.map(|acp| RunAgentLayer {
@@ -121,6 +178,18 @@ async fn alices_run_on(dot: &str, acp: Option<AcpAgentSettings>, line: u32) -> V
         .await
         .expect("record alice's sign-in");
     let app = test_app_with_scheduler(Arc::clone(&state));
+    if file_model.is_some() {
+        // The dev-token user (no authorization header) is an admin.
+        let response = send(
+            &app,
+            "PUT",
+            "/api/v1/settings/run-model",
+            None,
+            Some(json!({ "provider": "openai", "model": MODEL })),
+        )
+        .await;
+        assert_eq!(status_of(&response), StatusCode::OK);
+    }
 
     // The catalog agent needs each user's own account; it is never started,
     // so its command need not exist.
@@ -187,6 +256,41 @@ async fn alices_run_on(dot: &str, acp: Option<AcpAgentSettings>, line: u32) -> V
             .iter()
             .any(|request| request["model"] == MODEL),
         "the stage reached the API twin on the run's model: {logs}"
+    );
+
+    // The stage ran on an API model, so its usage goes under that model,
+    // not under `acp:<agent>`, and the stage names no ACP account.
+    assert!(work["credential_login"].is_null(), "{work}");
+    // As the run's settings name it: bare from the file, qualified when
+    // saved in Settings → Models.
+    let fallback_model = work["backend_fallback"]["model"].as_str().unwrap_or_default();
+    assert!(
+        fallback_model == MODEL || fallback_model == format!("openai/{MODEL}"),
+        "{work}"
+    );
+    let response = send(
+        &app,
+        "GET",
+        &format!("/api/v1/runs/{run_id}/usage"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    let usage = response_json(response, StatusCode::OK, "GET /runs/{id}/usage").await;
+    let row = usage["stages"]
+        .as_array()
+        .expect("usage rows")
+        .iter()
+        .find(|row| row["stage"]["id"].as_str().is_some_and(|id| id.starts_with("work")))
+        .unwrap_or_else(|| panic!("no work row in {usage}"))
+        .clone();
+    assert_eq!(row["model"]["provider"], "openai", "{usage}");
+    assert_eq!(row["model"]["model_id"], MODEL, "{usage}");
+    let by_model = usage["by_model"].as_array().expect("by-model rows");
+    assert!(
+        by_model.iter().any(|entry| entry["model"]["provider"] == "openai")
+            && by_model.iter().all(|entry| entry["model"]["provider"] != "acp"),
+        "the stage's usage is under the API model, with no ACP row: {usage}"
     );
     work
 }

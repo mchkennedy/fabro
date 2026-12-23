@@ -1372,3 +1372,31 @@ owner must push that branch and pin it before merging.
   `daytona`; any other kind, a linked provider included, is refused with
   `UnsupportedProvider`. A unit test and a doc comment say so, for the Boat
   branch to replace.
+- Agreement of the three features:
+  - A stage that fell back runs on an API route, and its usage row goes
+    under that model (`GET /runs/{id}/usage`), with no `acp` row in "By
+    model" and no account; the fallback scenario test now checks this for
+    an agent node and a prompt node. An admitted ACP stage goes under
+    `acp:<model>` with its account (`fabro-petri`'s `acp_credentials`).
+  - Found and fixed: a retry that changes backend kept the earlier
+    attempt's identity in one direction. An attempt that fell back set the
+    API model; a retry admitted on ACP whose agent names no model only
+    fills an empty model, so the stage showed alice's account beside the
+    API model. `attractor.acp.account` now replaces a non-ACP model with
+    the ACP identity, and `agent.backend.fallback` drops an ACP model and an
+    ACP `provider_used`, so the usage row, the account, the fallback and
+    the popover all describe the last start (unit tests in
+    `projection/progress.rs`, both event orders).
+  - The API model: a refused start falls back to the run's `[run.model]`,
+    which carries the default model saved in Settings → Models (new
+    scenario test: the file names `gpt-5.4-mini`, the saved default
+    `openai/gpt-5.4` is what the twin receives). The fallback event names
+    the model as the settings do, so it is qualified when saved from the
+    web. Ask Fabro on the API and the server's pull request text already
+    went through `default_model()` (`default_model_for(..).in_use` and
+    `pull_request_text_model`, with its "no LLM model is available" 400)
+    once the ACP launch says `Api`; the worker's pull request text uses the
+    run's settings (`run_model_selector`, which joins provider and name)
+    and then the catalog's default, as the default model branch left it:
+    the worker cannot reach `AppState`. Run titles keep the small model,
+    which that branch left out of scope.

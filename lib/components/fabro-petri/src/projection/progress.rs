@@ -149,8 +149,7 @@ impl RunView {
                     // admitted retry clears an earlier fallback, and back.
                     Progress::AcpAccount { account } => {
                         if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
-                            stage.credential_login = account;
-                            stage.backend_fallback = None;
+                            fold_acp_account(stage, account);
                         }
                     }
                     Progress::BackendFallback {
@@ -159,8 +158,7 @@ impl RunView {
                         model,
                     } => {
                         if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
-                            stage.credential_login = None;
-                            stage.backend_fallback = Some(StageBackendFallback {
+                            fold_backend_fallback(stage, StageBackendFallback {
                                 agent,
                                 reason,
                                 model,
@@ -598,6 +596,38 @@ fn close_inference(stage: &mut StageProjection, session_id: &str, at: DateTime<U
     }
     if let Some(inference) = stage.inference.take() {
         stage.accumulate_inference_ms(timing::elapsed_ms(inference.started_at, at));
+    }
+}
+
+/// The host admitted the stage's ACP agent for this attempt. The stage's
+/// usage identity follows the attempt: a model an earlier attempt that fell
+/// back ran on (an API model) gives way to the agent's, so the usage row,
+/// the account and the fallback all describe the last start.
+fn fold_acp_account(stage: &mut StageProjection, account: Option<String>) {
+    stage.credential_login = account;
+    stage.backend_fallback = None;
+    if stage.model.as_ref().is_some_and(|model| !model.is_acp()) {
+        stage.model = None;
+        stage.model = stage.usage_model();
+    }
+}
+
+/// The host refused the stage's ACP agent for this attempt, which runs on
+/// the API agent instead. An ACP identity an earlier attempt (or this
+/// attempt's prompt) set gives way: the API session's route names the
+/// stage's model from here.
+fn fold_backend_fallback(stage: &mut StageProjection, fallback: StageBackendFallback) {
+    stage.credential_login = None;
+    stage.backend_fallback = Some(fallback);
+    if stage.model.as_ref().is_some_and(|model| model.is_acp()) {
+        stage.model = None;
+    }
+    if stage
+        .provider_used
+        .as_ref()
+        .is_some_and(|used| used.mode == StageModelUsage::MODE_ACP)
+    {
+        stage.provider_used = None;
     }
 }
 
@@ -1177,6 +1207,60 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn fallback_of(model: &str) -> StageBackendFallback {
+        StageBackendFallback {
+            agent:  Some("claude".to_string()),
+            reason: "no_credentials".to_string(),
+            model:  Some(model.to_string()),
+        }
+    }
+
+    /// An attempt on ACP, then a retry that falls back: the usage identity,
+    /// the account and the fallback all describe the retry.
+    #[test]
+    fn a_retry_that_falls_back_goes_under_its_api_model() {
+        let mut stage = StageProjection::new(fabro_types::first_event_seq(1));
+        let at = Utc::now();
+        fold_acp_account(&mut stage, Some("alice".to_string()));
+        fold_prompt(&mut stage, None, None, Some("acp"), Some("claude-agent-acp".into()), at);
+        assert_eq!(stage.usage_model(), Some(ModelRef::acp("claude-agent-acp")));
+        assert_eq!(stage.credential_login.as_deref(), Some("alice"));
+
+        fold_backend_fallback(&mut stage, fallback_of("gpt-5.4"));
+        assert_eq!(stage.usage_model(), None, "no ACP identity is left");
+        assert_eq!(stage.credential_login, None);
+        // The API session's prompt names the route.
+        fold_prompt(&mut stage, None, Some("openai/gpt-5.4"), None, None, at);
+        let model = stage.usage_model().expect("an API model");
+        assert!(!model.is_acp(), "{model:?}");
+        assert_eq!(Some(model), model_ref(Some("openai"), "gpt-5.4"));
+        assert!(stage.backend_fallback.is_some());
+    }
+
+    /// An attempt that fell back, then a retry admitted on ACP whose agent
+    /// names no model: the stage goes back under the agent.
+    #[test]
+    fn a_retry_admitted_on_acp_goes_back_under_the_agent() {
+        let mut stage = StageProjection::new(fabro_types::first_event_seq(1));
+        let at = Utc::now();
+        fold_backend_fallback(&mut stage, fallback_of("gpt-5.4"));
+        fold_prompt(&mut stage, None, Some("openai/gpt-5.4"), None, None, at);
+        assert_eq!(stage.usage_model(), model_ref(Some("openai"), "gpt-5.4"));
+
+        // The account may come before or after the attempt's prompt.
+        let mut before = stage.clone();
+        fold_acp_account(&mut before, Some("alice".to_string()));
+        fold_prompt(&mut before, None, None, Some("acp"), Some("claude-agent-acp".into()), at);
+        let mut after = stage;
+        fold_prompt(&mut after, None, None, Some("acp"), Some("claude-agent-acp".into()), at);
+        fold_acp_account(&mut after, Some("alice".to_string()));
+        for stage in [before, after] {
+            assert_eq!(stage.usage_model(), Some(ModelRef::acp("claude-agent-acp")));
+            assert_eq!(stage.credential_login.as_deref(), Some("alice"));
+            assert_eq!(stage.backend_fallback, None);
+        }
+    }
 
     /// The kinds the fold matches are the ones the Attractor steps emit.
     #[test]
