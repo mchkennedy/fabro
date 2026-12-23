@@ -589,9 +589,10 @@ fn boat_sandbox(
 }
 
 /// The sandbox backend for Fabro's provider kind; `None` for a kind Petri
-/// does not serve. Petri's `SandboxBackend::Linked` (a provider the host
-/// registers, such as Boat) is not wired on this branch: no kind maps to it,
-/// so a run on such a provider is refused with `UnsupportedProvider`.
+/// does not serve, which a run is refused with `UnsupportedProvider`. Boat
+/// maps to Petri's `SandboxBackend::Linked`, a provider the host links in:
+/// the run's options carry the machine to make (`boat_sandbox`), and Petri
+/// asks the linked Boat driver for it.
 pub(crate) fn backend(provider: &SandboxProviderKind) -> Option<SandboxBackend> {
     if *provider == SandboxProviderKind::LOCAL {
         Some(SandboxBackend::Host)
@@ -715,7 +716,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_host_docker_and_daytona_kinds_have_a_backend() {
+    fn each_provider_kind_has_its_backend_and_boat_is_linked() {
         assert_eq!(
             backend(&SandboxProviderKind::LOCAL),
             Some(SandboxBackend::Host)
@@ -728,8 +729,51 @@ mod tests {
             backend(&SandboxProviderKind::DAYTONA),
             Some(SandboxBackend::Daytona)
         );
-        let boat = SandboxProviderKind::try_new("boat").expect("a provider kind");
-        assert_eq!(backend(&boat), None, "a linked provider is not wired here");
+        assert_eq!(
+            backend(&SandboxProviderKind::BOAT),
+            Some(SandboxBackend::Linked)
+        );
+        let unknown = SandboxProviderKind::try_new("modal").expect("a provider kind");
+        assert_eq!(backend(&unknown), None, "a kind Petri does not serve");
+    }
+
+    #[test]
+    fn a_boat_sandbox_is_the_environments_snapshot_size_and_auto_stop() {
+        let image = EnvironmentImageSettings {
+            snapshot: Some("team-snapshot".to_owned()),
+            ..EnvironmentImageSettings::default()
+        };
+        let settings = EnvironmentResourcesSettings {
+            size: Some("large".to_owned()),
+            ..EnvironmentResourcesSettings::default()
+        };
+        let linked = boat_sandbox(&image, &settings, Some(std::time::Duration::from_mins(30)))
+            .expect("a Boat sandbox");
+        assert_eq!(linked.kind, SandboxProviderKind::BOAT.as_str());
+        assert!(matches!(
+            &linked.source,
+            SandboxSource::Snapshot { id } if id.as_str() == "team-snapshot"
+        ));
+        assert_eq!(linked.provider_config["type"], "large");
+        assert_eq!(linked.timers.ttl, Some(std::time::Duration::from_mins(30)));
+
+        // No snapshot and no size: Boat's base machine, fitted to the
+        // resources by the driver.
+        let linked = boat_sandbox(
+            &EnvironmentImageSettings::default(),
+            &EnvironmentResourcesSettings::default(),
+            None,
+        )
+        .expect("a Boat sandbox");
+        assert!(matches!(
+            &linked.source,
+            SandboxSource::Snapshot { id } if id.as_str() == sandbox_driver_boat::BASE_SNAPSHOT
+        ));
+        assert!(
+            linked.provider_config.is_null(),
+            "{}",
+            linked.provider_config
+        );
     }
 
     fn outcome_with(status: RunStatus, failure: Option<&str>, complete: bool) -> RunOutcome {
