@@ -6,6 +6,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use fabro_acp::test_support::ScriptedAcpAgent;
 use fabro_petri::check::Launch;
 use fabro_petri::engine::{self, RunStatus};
 use fabro_petri::providers::{BoatCredentials, SandboxProviderConfig};
@@ -529,8 +530,6 @@ mod bootstrap {
 /// over the machine's SSH, in its workspace, and answers the node's prompt.
 #[tokio::test]
 async fn an_acp_agent_stage_runs_on_a_boat_machine() {
-    use fabro_acp::test_support::ScriptedAcpAgent;
-
     let fake = FakeBoat::start().await;
     let agent = ScriptedAcpAgent::new();
     let config = agent.settings().config.expect("a stdio config");
@@ -605,7 +604,7 @@ const ALICE_TOKEN: &str = "alice-oauth-token-value-on-boat";
 /// What an ACP stage on a Boat machine did for one acting user.
 struct AcpOnBoat {
     outcome: engine::RunOutcome,
-    agent:   fabro_acp::test_support::ScriptedAcpAgent,
+    agent:   ScriptedAcpAgent,
     records: Vec<serde_json::Value>,
     fake:    FakeBoat,
 }
@@ -617,7 +616,6 @@ struct AcpOnBoat {
 async fn acp_on_boat_as(login: &str) -> AcpOnBoat {
     use std::collections::{BTreeMap, HashMap};
 
-    use fabro_acp::test_support::ScriptedAcpAgent;
     use fabro_petri::acp_admission::AcpCheck;
     use fabro_petri::secrets::VaultSecrets;
     use fabro_types::auth::IdpIdentity;
