@@ -45,6 +45,7 @@ pub enum RunNoticeCode {
     ModelFallbackChainEmpty,
     ModelFallbackSkipped,
     PullRequestFailed,
+    SandboxBootstrapScriptMissing,
     SandboxCleanupFailed,
     SandboxGitUnavailable,
     SandboxPreserved,
