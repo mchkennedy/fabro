@@ -7,6 +7,7 @@ import { makePebbleItem, makePetriItem } from "./test-utils";
 import type { UnknownRecord } from "./unknown";
 import {
   BOOTSTRAP_LOG_LABEL,
+  acpModelNamesOf,
   acpTranscriptOf,
   agentEnvelopesOf,
   commandOutcomeOf,
@@ -647,6 +648,26 @@ function toolCall(id: string, extra: UnknownRecord = {}): RunStreamItem {
 function toolUpdate(id: string, extra: UnknownRecord): RunStreamItem {
   return acp({ sessionUpdate: "tool_call_update", toolCallId: id, ...extra });
 }
+
+describe("acpModelNamesOf", () => {
+  test("collects the selected and reported models, never the default alias", () => {
+    const selected = (model: string) =>
+      makePetriItem(900, {
+        event: "step.progress.recorded",
+        firing: 1,
+        ev: { custom: { kind: "attractor.acp.model", model, reasoning_effort: "high" } },
+      }, { stage: ACP_STAGE });
+    const names = acpModelNamesOf([
+      selected("default"),
+      selected("opus"),
+      acp({ sessionUpdate: "usage_update", used: 1, size: 10, _meta: { "_claude/model": "claude-sonnet-5-5" } }),
+      acp({ sessionUpdate: "usage_update", used: 1, size: 10, _meta: { model: " Default " } }),
+      chunk("hi"),
+    ]);
+    expect([...names].sort()).toEqual(["claude-sonnet-5-5", "opus"]);
+    expect(acpModelNamesOf([])).toEqual(new Set());
+  });
+});
 
 describe("acpTranscriptOf", () => {
   test("a stage with no ACP envelopes has no transcript", () => {

@@ -1123,6 +1123,10 @@ pub(crate) struct RunWorkerArgs {
     /// agents read
     #[arg(long, hide = true)]
     pub(crate) fabro_home: Option<PathBuf>,
+
+    /// The dev token is the server's only sign-in method
+    #[arg(long, hide = true)]
+    pub(crate) dev_token_only: bool,
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -1506,6 +1510,10 @@ pub(crate) enum Commands {
     Parent(ParentNamespace),
     /// Manage server-owned secrets
     Secret(SecretNamespace),
+    /// Manage the server's users
+    User(UserNamespace),
+    /// Manage your own ACP agent credentials
+    Acp(AcpNamespace),
     /// Manage server-owned variables
     Variable(VariableNamespace),
     /// Inspect effective settings
@@ -1626,6 +1634,20 @@ impl Commands {
                 SecretCommand::Rm(_) => "secret rm",
                 SecretCommand::Set(_) => "secret set",
             },
+            Self::Acp(ns) => match &ns.command {
+                AcpCommand::Credentials(credentials) => match &credentials.command {
+                    AcpCredentialsCommand::List(_) => "acp credentials list",
+                    AcpCredentialsCommand::Set(_) => "acp credentials set",
+                    AcpCredentialsCommand::Remove(_) => "acp credentials remove",
+                },
+            },
+            Self::User(ns) => match &ns.command {
+                UserCommand::List(_) => "user list",
+                UserCommand::Admin(admin) => match &admin.command {
+                    UserAdminCommand::Grant(_) => "user admin grant",
+                    UserAdminCommand::Revoke(_) => "user admin revoke",
+                },
+            },
             Self::Variable(ns) => match &ns.command {
                 VariableCommand::List(_) => "variable list",
                 VariableCommand::Get(_) => "variable get",
@@ -1733,6 +1755,99 @@ pub(crate) enum SecretCommand {
     Rm(SecretRmArgs),
     /// Set a secret value
     Set(SecretSetArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct UserNamespace {
+    #[command(flatten)]
+    pub(crate) target: ServerTargetArgs,
+
+    #[command(subcommand)]
+    pub(crate) command: UserCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum UserCommand {
+    /// List the server's users and who is an admin (admin only)
+    #[command(alias = "ls")]
+    List(UserListArgs),
+    /// Grant or revoke admin (admin only)
+    Admin(UserAdminNamespace),
+}
+
+#[derive(Args)]
+pub(crate) struct UserListArgs;
+
+#[derive(Args)]
+pub(crate) struct UserAdminNamespace {
+    #[command(subcommand)]
+    pub(crate) command: UserAdminCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum UserAdminCommand {
+    /// Make a user an admin
+    Grant(UserAdminArgs),
+    /// Stop a user being an admin by row
+    Revoke(UserAdminArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct UserAdminArgs {
+    /// The user's login, as `fabro user list` shows it
+    pub(crate) login: String,
+}
+
+#[derive(Args)]
+pub(crate) struct AcpNamespace {
+    #[command(flatten)]
+    pub(crate) target: ServerTargetArgs,
+
+    #[command(subcommand)]
+    pub(crate) command: AcpCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AcpCommand {
+    /// Your own credentials for ACP agents, which runs that act for you use
+    Credentials(AcpCredentialsNamespace),
+}
+
+#[derive(Args)]
+pub(crate) struct AcpCredentialsNamespace {
+    #[command(subcommand)]
+    pub(crate) command: AcpCredentialsCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AcpCredentialsCommand {
+    /// List each agent's credential slots, which you set, and whether it can
+    /// start for you
+    #[command(alias = "ls")]
+    List(AcpCredentialsListArgs),
+    /// Store your value for one of an agent's credential slots, read from
+    /// stdin (or a prompt when stdin is a terminal)
+    Set(AcpCredentialsSetArgs),
+    /// Delete every value you stored for an agent
+    #[command(alias = "rm")]
+    Remove(AcpCredentialsRemoveArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct AcpCredentialsListArgs;
+
+#[derive(Args)]
+pub(crate) struct AcpCredentialsSetArgs {
+    /// The agent's id, as `fabro acp credentials list` shows it
+    pub(crate) agent: String,
+    /// The slot's name, such as CLAUDE_CODE_OAUTH_TOKEN
+    pub(crate) name:  String,
+}
+
+#[derive(Args)]
+pub(crate) struct AcpCredentialsRemoveArgs {
+    /// The agent's id
+    pub(crate) agent: String,
 }
 
 #[derive(Args)]

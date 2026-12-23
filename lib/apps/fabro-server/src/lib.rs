@@ -48,6 +48,7 @@ mod run_files;
 mod run_files_security;
 mod run_intent;
 mod run_manifest;
+mod run_model_default;
 mod run_selector;
 mod run_title_generation;
 #[cfg(test)]
@@ -58,6 +59,7 @@ pub mod serve;
 pub mod server;
 mod server_secrets;
 mod settings_reconcile;
+mod slack_links;
 mod slack_threads;
 mod spawn_env;
 mod startup;

@@ -67,7 +67,7 @@ export interface Model {
      */
     'aliases': Array<string>;
     /**
-     * Whether this is the default model for its provider.
+     * Whether this is the default model of its provider. Not the default model for runs; see `run_default`.
      */
     'default': boolean;
     /**
@@ -78,4 +78,8 @@ export interface Model {
      * Whether the server resolved credentials and built a client for this model\'s provider. Provider API keys and OAuth records come from the server vault, not process environment variables. Bedrock SigV4 uses the separate AWS default credential chain; no-auth providers need no key. Does NOT imply authentication or model requests will succeed; call `POST /models/{id}/test` to test usability.
      */
     'configured': boolean;
+    /**
+     * Whether this offering is the server\'s default model for runs (`GET /settings/run-model`). At most one row is marked: the one whose `provider` and `id` both match the resolved default.
+     */
+    'run_default': boolean;
 }

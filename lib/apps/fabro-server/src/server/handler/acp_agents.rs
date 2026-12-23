@@ -13,8 +13,8 @@ use fabro_api::types::{
     UpdateRunAgentDefaultRequest,
 };
 use fabro_types::{
-    AcpAgentDefinition, AcpAgentDraft, AcpAgentId, AcpAgentReplace, AcpAgentView, AgentBackend,
-    RunAgentDefaultSetting,
+    AcpAgentDefinition, AcpAgentDraft, AcpAgentId, AcpAgentReplace, AcpAgentView, ActingUser,
+    AgentBackend, RunAgentDefaultSetting,
 };
 use serde::Serialize;
 use tracing::info;
@@ -25,7 +25,8 @@ use super::super::{
 };
 use super::{json_with_etag_response, parse_required_if_match};
 use crate::acp_agent_detect::{self, DEFAULT_ENVIRONMENT_ID, DetectError};
-use crate::run_agent_default;
+use crate::auth::permissions::{self, Permission};
+use crate::{diagnostics, run_agent_default};
 
 #[derive(Serialize)]
 struct AcpAgentListResponse {
@@ -49,6 +50,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         )
         .route("/acp-agents/{id}/detect", post(detect_acp_agent_options))
         .route(
+            "/settings/acp-shared-credentials",
+            get(check_acp_shared_credentials),
+        )
+        .route(
             "/settings/run-agent",
             get(get_run_agent_default)
                 .put(update_run_agent_default)
@@ -70,10 +75,11 @@ async fn list_acp_agents(_auth: RequiredUser, State(state): State<Arc<AppState>>
 }
 
 async fn create_acp_agent(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(draft): Json<AcpAgentDraft>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     // Environment values are stored as written: no `{{ secrets.NAME }}`
     // interpolation is applied to an ACP agent's environment anywhere.
     let definition = state.acp_agent_store().create(draft).await?;
@@ -97,12 +103,13 @@ async fn get_acp_agent(
 }
 
 async fn replace_acp_agent(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(replacement): Json<AcpAgentReplace>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let id = parse_path_id(id)?;
     let expected = parse_required_if_match(&headers, "acp agent", &id)?;
     let definition = state
@@ -114,11 +121,12 @@ async fn replace_acp_agent(
 }
 
 async fn delete_acp_agent(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let id = parse_path_id(id)?;
     let expected = parse_required_if_match(&headers, "acp agent", &id)?;
     state.acp_agent_store().delete(&id, &expected).await?;
@@ -130,7 +138,7 @@ async fn delete_acp_agent(
 /// on the agent and return the agent. The body is optional: an empty one
 /// uses the `default` environment.
 async fn detect_acp_agent_options(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     body: Bytes,
@@ -148,10 +156,16 @@ async fn detect_acp_agent_options(
     let Some(agent) = state.acp_agent_store().get(&id) else {
         return Err(ApiError::not_found(format!("acp agent not found: {id}")));
     };
-    let options = acp_agent_detect::detect(&state, &agent, &environment_id)
+    let requester = ActingUser::new(user.identity.clone(), user.login.clone());
+    let options = acp_agent_detect::detect(&state, &agent, &environment_id, &requester)
         .await
         .map_err(|err| match err {
             DetectError::EnvironmentNotFound { .. } => ApiError::not_found(err.to_string()),
+            DetectError::NeedsCredential { .. } => ApiError::with_code(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                err.detail(),
+                "acp_detect_needs_credential",
+            ),
             DetectError::Environment { .. }
             | DetectError::Sandbox { .. }
             | DetectError::Agent { .. } => {
@@ -168,6 +182,15 @@ async fn detect_acp_agent_options(
     Ok(acp_agent_with_etag_response(StatusCode::OK, &definition))
 }
 
+/// The shared ACP credentials check of the server diagnostics, for
+/// Settings → ACP agents.
+async fn check_acp_shared_credentials(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    Json(diagnostics::check_shared_acp_credentials(&state).await).into_response()
+}
+
 async fn get_run_agent_default(
     _auth: RequiredUser,
     State(state): State<Arc<AppState>>,
@@ -176,10 +199,11 @@ async fn get_run_agent_default(
 }
 
 async fn update_run_agent_default(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(request): Json<UpdateRunAgentDefaultRequest>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     // An id the catalog cannot hold is an unknown agent, as a well-formed
     // one it does not hold is: 422 either way.
     let acp_agent_id = request
@@ -209,9 +233,10 @@ async fn update_run_agent_default(
 }
 
 async fn reset_run_agent_default(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     state.acp_agent_store().clear_default_run_agent().await?;
     state.refresh_manifest_run_settings_from_catalogs();
     info!("Default run agent reset to settings.toml");

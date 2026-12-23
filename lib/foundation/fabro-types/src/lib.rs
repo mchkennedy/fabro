@@ -1,6 +1,8 @@
 extern crate self as fabro_types;
 
 pub mod acp_agent_store;
+pub mod acp_availability;
+pub mod acting_user;
 pub mod agent_props;
 mod artifact_source;
 pub mod auth;
@@ -72,8 +74,13 @@ pub mod workflow_version_id;
 pub use acp_agent_store::{
     AcpAgentDefinition, AcpAgentDraft, AcpAgentFields, AcpAgentId, AcpAgentOptionValue,
     AcpAgentOptions, AcpAgentReplace, AcpAgentRevision, AcpAgentRevisionParseError,
-    AcpAgentValidationError, AcpAgentView, RunAgentDefaultSetting, validate_acp_agent_fields,
+    AcpAgentValidationError, AcpAgentView, AcpCredentialMode, RunAgentDefaultSetting,
+    take_shared_credentials, validate_acp_agent_credentials, validate_acp_agent_fields,
 };
+pub use acp_availability::{
+    AcpAvailability, AcpCredentialStatus, AcpUnavailableReason, acp_availability,
+};
+pub use acting_user::ActingUser;
 pub use agent_props::{
     AgentEventProps, AgentSessionActivatedProps, AgentToolsAvailableProps, CODING_EVENT_NAMES,
     SessionCapability, StagePromptProps, coding_event_name, is_coding_event_name,
@@ -85,7 +92,9 @@ pub use blob_ref::{
     BlobRefEncoding, format_blob_ref, parse_blob_ref, parse_blob_ref_encoded,
     parse_managed_blob_file_ref,
 };
-pub use catalog_api::{Model, ModelControls, ModelCosts, ModelFeatures, ModelLimits, Provider};
+pub use catalog_api::{
+    Model, ModelControls, ModelCosts, ModelFeatures, ModelLimits, Provider, RunModelDefaultSetting,
+};
 pub use checkpoint::Checkpoint;
 pub use command_output::{CommandOutputStream, CommandTermination};
 pub use conclusion::{Conclusion, StageSummary};
@@ -156,8 +165,9 @@ pub use run_intent::{
 };
 pub use run_projection::{
     CheckpointRecord, ForkOrigin, PendingInterviewRecord, RunArtifact, RunProjection,
-    StageContextWindow, StageContextWindowUnavailableReason, StageInferenceProjection,
-    StageModelUsage, StageProjection, StageToolBatchProjection, first_event_seq,
+    StageBackendFallback, StageContextWindow, StageContextWindowUnavailableReason,
+    StageInferenceProjection, StageModelUsage, StageProjection, StageToolBatchProjection,
+    first_event_seq,
 };
 pub use run_sandbox::{
     RunSandbox, RunSandboxFailure, RunSandboxInstance, RunSandboxKind, RunSandboxPlan,

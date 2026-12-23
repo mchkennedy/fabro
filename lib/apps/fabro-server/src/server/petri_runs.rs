@@ -36,7 +36,7 @@
 //! run's lifetime and not the run, and the server resumes it, at most
 //! [`MAX_STORE_INTERRUPTIONS`] times.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,7 @@ use fabro_config::{
     EnvironmentImageLayer, EnvironmentLayer, Home, MergeMap, RunScratch, SettingsLayer, Storage,
 };
 use fabro_interview::ControlInterviewer;
+use fabro_petri::acp_admission::{self, AcpCheck};
 use fabro_petri::artifacts::StoreArtifactWriter;
 use fabro_petri::controls::RunControls;
 use fabro_petri::engine::{self, Conclusion, Execution, RunRequest};
@@ -59,11 +60,12 @@ use fabro_petri::secrets::VaultSecrets;
 use fabro_petri::source::RunSource;
 use fabro_petri::{SqliteRunStore, admission, projection, run_graph};
 use fabro_static::EnvVars;
-use fabro_store::platform_records::{RunLifecycleKind, RunLifecycleRecord};
+use fabro_store::platform_records::{ActingUserChange, RunLifecycleKind, RunLifecycleRecord};
 use fabro_types::settings::McpTransport;
 use fabro_types::settings::run::{AcpAgentCatalogEntry, ApprovalMode, McpServerSettings, RunMode};
 use fabro_types::{
     FailureReason, RunControlAction, RunId, RunRunnableSource, RunStatus, RunTarget, SuccessReason,
+    acp_availability,
 };
 use fabro_util::error as error_util;
 use fabro_workflow::Error as WorkflowError;
@@ -119,6 +121,9 @@ pub(crate) fn runtime_spec(
         // tools to; like the legacy in-process path, it runs without them.
         run_tools: None,
         run_mcp: None,
+        // Installed by the caller that executes the run, from the snapshot
+        // it takes at start; admission and `check` start no agent.
+        acp_check: None,
     }
 }
 
@@ -289,17 +294,25 @@ fn acp_agent_catalog_toml(catalog: &HashMap<String, AcpAgentCatalogEntry>) -> Op
                 "args".to_string(),
                 toml::Value::Array(agent.config.args.iter().map(|arg| text(arg)).collect()),
             );
-            config.insert(
-                "env".to_string(),
-                toml::Value::Table(
-                    agent
-                        .config
-                        .env
-                        .iter()
-                        .map(|(key, value)| (key.clone(), text(value)))
-                        .collect(),
-                ),
-            );
+            // Each credential slot is a reference to the acting user's value,
+            // resolved only when the agent starts: the catalog, and so the
+            // admitted graph, is the same for every user and holds no value.
+            let mut env: toml::Table = agent
+                .config
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), text(value)))
+                .collect();
+            for slot in &agent.credential_env {
+                env.insert(
+                    slot.clone(),
+                    toml::Value::Table(toml::Table::from_iter([(
+                        "$secret".to_string(),
+                        text(&acp_availability::user_credential_secret_name(id, slot)),
+                    )])),
+                );
+            }
+            config.insert("env".to_string(), toml::Value::Table(env));
             let mut entry = toml::Table::new();
             entry.insert("config".to_string(), toml::Value::Table(config));
             if let Some(model) = &agent.model {
@@ -486,6 +499,30 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
             return;
         }
     };
+    // The acting user's ACP credentials, read once beside the vault: the
+    // run's slot references resolve from them, and its check at each ACP
+    // start reads the same snapshot.
+    let acting_user_credentials = match &run_state.acting_user {
+        Some(user) => match state
+            .stores
+            .user_acp_credentials
+            .values(&user.identity)
+            .await
+        {
+            Ok(values) => values,
+            Err(err) => {
+                let message = error_util::collect_chain(&err).join(": ");
+                fail_before_execution(
+                    &state,
+                    run_id,
+                    &format!("the acting user's ACP credentials could not be read: {message}"),
+                )
+                .await;
+                return;
+            }
+        },
+        None => BTreeMap::new(),
+    };
     let started = Instant::now();
     for record in [
         run_records::transition(RunLifecycleKind::Starting, RunStatus::Starting),
@@ -546,7 +583,7 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
         Arc::new(StoreArtifactWriter::new(state.artifact_store.clone())),
     )
     .with_source(source);
-    let runtime = runtime_spec(
+    let mut runtime = runtime_spec(
         &state,
         &eligible,
         dry_run,
@@ -558,6 +595,18 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
                     .map(|key| state.boat_credentials(key.to_owned())),
             ),
     );
+    runtime.acp_check = Some(AcpCheck {
+        agents:         state
+            .acp_agent_store()
+            .list()
+            .into_iter()
+            .map(|definition| (definition.id, definition.fields))
+            .collect(),
+        acting_user:    run_state.acting_user.clone(),
+        credentials:    acting_user_credentials.clone(),
+        dev_token_only: state.server_settings().server.auth.dev_token_only(),
+        empty_home:     run_dir.join(acp_admission::HOME_DIR),
+    });
     let request = RunRequest {
         run_id: run_id.to_string(),
         run_dir: run_dir.join("petri"),
@@ -590,7 +639,10 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
         controls,
         interviewer: Arc::new(petri_interviewer),
         observers,
-        secrets: Some(Arc::new(VaultSecrets::from_vault(&vault))),
+        secrets: Some(Arc::new(VaultSecrets::for_run(
+            &vault,
+            &acting_user_credentials,
+        ))),
         blobs: Some(state.store_ref().blobs()),
         hooks: Some(hooks),
     };
@@ -820,6 +872,8 @@ async fn relaunch(state: &Arc<AppState>, run_id: RunId) -> anyhow::Result<Relaun
     };
     let mut start_requested = RunLifecycleRecord::new(RunLifecycleKind::StartRequested);
     start_requested.source = Some("resume".to_string());
+    // No one asked for this start: the run keeps whoever it acted for.
+    start_requested.acting_user = Some(ActingUserChange::Unchanged);
     let runnable = run_records::runnable(RunRunnableSource::StartRequested);
     for record in [start_requested, runnable] {
         run_records::lifecycle(state, run_id, record).await?;
@@ -1021,6 +1075,11 @@ mod tests {
         assert_eq!(acp_agent_catalog_toml(&HashMap::new()), None);
 
         let entry = |model: Option<&str>, effort: Option<&str>| AcpAgentCatalogEntry {
+            credential_env:   if model.is_some() {
+                vec!["CLAUDE_CODE_OAUTH_TOKEN".into()]
+            } else {
+                Vec::new()
+            },
             config:           fabro_types::settings::run::AcpStdioConfig {
                 command: "claude-code-acp".into(),
                 args:    vec!["--flag".into(), "two words".into()],
@@ -1040,14 +1099,15 @@ mod tests {
 [agents.claude]
 model = "opus"
 reasoning_effort = "high"
-config = { command = "claude-code-acp", args = ["--flag", "two words"], env = { HOME = "/root" } }
+config = { command = "claude-code-acp", args = ["--flag", "two words"], env = { HOME = "/root", CLAUDE_CODE_OAUTH_TOKEN = { "$secret" = "acp-user:claude:CLAUDE_CODE_OAUTH_TOKEN" } } }
 
 [agents.plain]
 config = { command = "claude-code-acp", args = ["--flag", "two words"], env = { HOME = "/root" } }
 "#
         .parse()
         .unwrap();
-        // `read_only_mode` is Fabro's alone: it is not handed over.
+        // `read_only_mode` is Fabro's alone: it is not handed over. A slot is
+        // a reference to the acting user's value, never a value.
         assert_eq!(parsed, expected, "{text}");
     }
 
@@ -1216,6 +1276,94 @@ fabro_mcp = "http"
                 .as_deref(),
             Some("another-agent")
         );
+    }
+
+    fn petri_run_model(state: &AppState) -> toml::Value {
+        let text = settings_layer_toml(state).expect("a settings layer");
+        let layer: toml::Table = text.parse().expect("the settings layer is TOML");
+        layer["run"]["model"].clone()
+    }
+
+    #[tokio::test]
+    async fn a_stored_default_model_overlays_the_file_on_both_paths_and_across_a_reload() {
+        let file = r#"
+[run.model]
+provider = "openai"
+name = "gpt-5.4"
+
+[run.model.controls]
+reasoning_effort = "xhigh"
+
+[run.model.fallbacks]
+"gpt-5.4" = ["anthropic"]
+"#;
+        let state = TestAppStateBuilder::new()
+            .runtime_settings(default_test_server_settings(), run_defaults(file))
+            .build();
+        let resolved = state.manifest_run_settings().expect("settings resolve");
+        assert_eq!(resolved.model.name.as_deref(), Some("gpt-5.4"));
+        assert_eq!(resolved.model.provider.as_deref(), Some("openai"));
+
+        state
+            .run_model_default_store()
+            .set(
+                fabro_types::RunModelDefaultSetting {
+                    provider: lithos_llm::catalog::ProviderId::new("anthropic"),
+                    model:    lithos_llm::catalog::ModelId::new("claude-sonnet-5.5"),
+                },
+                Utc::now(),
+            )
+            .await
+            .expect("the default is stored");
+        state.refresh_manifest_run_settings_from_catalogs();
+        let assert_overlaid = |state: &AppState| {
+            let resolved = state.manifest_run_settings().expect("settings resolve");
+            assert_eq!(
+                resolved.model.name.as_deref(),
+                Some("anthropic/claude-sonnet-5.5")
+            );
+            assert_eq!(resolved.model.provider, None);
+            assert_eq!(resolved.model.controls.reasoning_effort, None);
+            assert!(resolved.model.fallbacks.contains_key("gpt-5.4"));
+            // Petri is handed the qualified name, and no provider.
+            let model = petri_run_model(state);
+            assert_eq!(model["name"].as_str(), Some("anthropic/claude-sonnet-5.5"));
+            assert!(model.get("provider").is_none());
+            assert!(model.get("controls").is_none());
+        };
+        assert_overlaid(&state);
+
+        // A reload that leaves the model the file names alone keeps it.
+        let unrelated_reload = r#"
+[run.model]
+provider = "openai"
+name = "gpt-5.4"
+
+[run.model.controls]
+reasoning_effort = "low"
+
+[run.model.fallbacks]
+"gpt-5.4" = ["gemini"]
+"#;
+        state
+            .replace_runtime_settings(resolved_runtime_settings_for_tests(
+                default_test_server_settings(),
+                run_defaults(unrelated_reload),
+                fabro_config::LlmLayer::default(),
+            ))
+            .expect("the unrelated settings reload");
+        assert_overlaid(&state);
+
+        // Reset: the file again.
+        state
+            .run_model_default_store()
+            .clear()
+            .await
+            .expect("reset");
+        state.refresh_manifest_run_settings_from_catalogs();
+        let resolved = state.manifest_run_settings().expect("settings resolve");
+        assert_eq!(resolved.model.name.as_deref(), Some("gpt-5.4"));
+        assert_eq!(resolved.model.provider.as_deref(), Some("openai"));
     }
 
     /// The run's logs as the store keeps them, recording what the server

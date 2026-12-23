@@ -6,7 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use fabro_store::platform_records::{
-    PlatformRecord, RunLifecycleKind, RunLifecycleRecord, StoredPlatformRecord,
+    ActingUserChange, PlatformRecord, RunLifecycleKind, RunLifecycleRecord, StoredPlatformRecord,
 };
 use fabro_types::{
     CheckpointRecord as ViewCheckpoint, Conclusion, FailureCategory, FailureDetail, FailureReason,
@@ -210,7 +210,11 @@ fn fold_lifecycle(projection: &mut RunProjection, record: &RunLifecycleRecord, a
     use RunLifecycleKind as Kind;
     match record.transition {
         Kind::Submitted => apply_status(projection, RunStatus::Submitted, at),
-        Kind::StartRequested => {}
+        Kind::StartRequested => {
+            if let Some(ActingUserChange::Set { user }) = &record.acting_user {
+                projection.acting_user.clone_from(user);
+            }
+        }
         Kind::Unpaused => {
             apply_status(projection, projection.status.unpaused(), at);
             settle_control(projection, RunControlAction::Unpause);

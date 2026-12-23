@@ -33,7 +33,7 @@ Fabro manages the agent loop directly — it calls the LLM provider's API, execu
 
 Fabro can run Agent Client Protocol (ACP) stdio agents with `backend="acp"`. ACP agents run inside the active Fabro sandbox, so local, Docker, and Daytona runs keep the same workspace isolation, cancellation, and file-change tracking behavior as other agent stages.
 
-ACP stages do not use Fabro model/provider credentials. The ACP process owns its auth and tools, and offers its own models; a stage's `model` and `reasoning_effort` choose among them ([Model and reasoning effort](/agents/acp#model-and-reasoning-effort)). Configure the process with exactly one of:
+ACP stages do not use Fabro model/provider credentials. The ACP process owns its tools and offers its own models; a stage's `model` and `reasoning_effort` choose among them ([Model and reasoning effort](/agents/acp#model-and-reasoning-effort)). It signs in with the credentials of the user the run acts for, which each user stores for a catalog agent's credential slots; when the agent is not available to that user, the stage runs on the API agent instead ([Per-user credentials](/agents/acp#per-user-credentials)). An agent written into the workflow, as below, has no slots, so it starts only for the dev user on a server whose only sign-in is the dev token. Configure the process with exactly one of:
 
 - `acp.command`: a shell command string
 - `acp.config`: a JSON stdio ACP config
@@ -56,7 +56,7 @@ The legacy `acp_command` attribute is rejected; use `acp.command` for shell comm
 
 #### Prompt nodes and prompted fan-ins on ACP
 
-A prompt node (`shape=tab`) or a fan-in with a `prompt` (`shape=tripleoctagon`) on `backend="acp"` runs as one ACP session per attempt: the assembled prompt is the first turn, and an `output_schema` (routing or JSON Schema) is validated and repaired in the same session, up to `output_retries`. A prompt stage promises no tools, so Fabro rejects every permission request the agent makes; an agent may still run tools it never asks about. The stage's response, usage and outcome are recorded as for an API prompt; the stage shows the agent's program in place of a model.
+A prompt node (`shape=tab`) or a fan-in with a `prompt` (`shape=tripleoctagon`) on `backend="acp"` runs as one ACP session per attempt: the assembled prompt is the first turn, and an `output_schema` (routing or JSON Schema) is validated and repaired in the same session, up to `output_retries`. A prompt stage promises no tools, so Fabro rejects every permission request the agent makes; an agent may still run tools it never asks about. The stage's response, usage and outcome are recorded as for an API prompt; the stage shows the agent's program in place of a model until the agent names the model it runs on. On the run's **Usage** tab an ACP stage's usage goes under `acp:<model>`, apart from API usage of the same model, and a token count or cost the agent did not report reads "not reported" ([details](/agents/acp#usage-reporting)).
 
 ```dot
 review [shape=tab, prompt="Review the plan.", backend="acp", acp.command="claude-code-acp"]
@@ -79,7 +79,7 @@ The default is the lowest precedence: a graph `backend`, a stylesheet rule or a 
 
 #### Ask Fabro on ACP
 
-A run whose settings say `[run.agent] backend = "acp"` and name an agent in `[run.agent.acp]` also gets its Ask Fabro sessions on that agent. The agent starts in the run's sandbox, in the run's working directory, on the session's first turn, and serves the session's later turns. It owns its model and login, so Ask Fabro needs no LLM provider on such a run; a session created with an explicit `model` stays on the API.
+A run whose settings say `[run.agent] backend = "acp"` and name an agent in `[run.agent.acp]` also gets its Ask Fabro sessions on that agent. The agent starts in the run's sandbox, in the run's working directory, on the session's first turn, on the credentials of the user who started the conversation, and serves the session's later turns. It owns its model and login, so Ask Fabro needs no LLM provider on such a run; a session created with an explicit `model` stays on the API.
 
 ```toml
 [run.agent.acp]
@@ -98,7 +98,8 @@ None of this stops an agent that runs a tool without asking, or that labels a wr
 Other differences from Ask Fabro on the API:
 
 - The agent gets Fabro's two read-only run tools (`fabro_run_get`, `fabro_run_events`) over MCP, scoped to this run, as well as the snapshot each question carries, unless `[run.agent.acp] fabro_mcp = "off"`; the sandbox must reach the server for them. See [Run Fabro on an ACP agent](/agents/acp#ask-fabro).
-- The agent process gets the sandbox's environment and the agent's own `env`; Fabro does not pass it the run's secrets. Install and log in the agent in the sandbox image, or give it its key in `config.env`. [Build a sandbox image for an ACP agent](/agents/acp-sandbox-image) walks through it.
+- The agent process gets the sandbox's environment, the agent's own `env` and the conversation owner's values for the agent's credential slots; Fabro does not pass it the run's secrets. Install the agent in the sandbox image; [Build a sandbox image for an ACP agent](/agents/acp-sandbox-image) walks through it.
+- The conversation belongs to the user who started it: anyone else's turn is refused with a message to start their own. A user to whom the agent is not available gets a conversation on the API.
 - The web UI marks such a session "ACP agent" and shows Fabro's notes (rejected tools, a changed workspace, an unavailable `read_only_mode`) in the conversation; `fabro ask` prints them on stderr.
 - When the server restarts, the next turn starts a new agent. Fabro offers it the earlier agent session (`session/load`); an agent that cannot load it gets the earlier messages as text, and the conversation shows a note.
 

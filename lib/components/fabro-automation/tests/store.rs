@@ -11,7 +11,8 @@ use fabro_automation::{
     AutomationTriggerId, ScheduleTrigger,
 };
 use fabro_db::Database;
-use fabro_types::{GitRunTarget, RunTarget};
+use fabro_types::auth::IdpIdentity;
+use fabro_types::{ActingUser, GitRunTarget, RunTarget};
 use sqlx::Row as _;
 use tokio::fs;
 
@@ -106,7 +107,7 @@ async fn crud_normalizes_api_and_schedule_order() {
     let (_dir, database) = test_database().await;
     let store = AutomationStore::new(database.clone_pool());
 
-    let created = store.create(draft("nightly", true)).await.unwrap();
+    let created = store.create(draft("nightly", true), None).await.unwrap();
     assert_eq!(created.environment_id.as_deref(), Some("default"));
     assert_eq!(trigger_ids(&created), vec!["manual", "a-first", "z-last"]);
     assert!(created.enabled_api_trigger().is_some());
@@ -120,6 +121,7 @@ async fn crud_normalizes_api_and_schedule_order() {
             &created.id,
             &created.revision,
             replacement("Updated", "30 4 * * *"),
+            None,
         )
         .await
         .unwrap();
@@ -140,15 +142,15 @@ async fn create_requires_an_environment_and_environment_changes_revision() {
     let mut missing = draft("missing", true);
     missing.environment_id = None;
 
-    let error = store.create(missing).await.unwrap_err();
+    let error = store.create(missing, None).await.unwrap_err();
     assert!(matches!(error, AutomationStoreError::Validation { .. }));
 
-    let created = store.create(draft("nightly", true)).await.unwrap();
+    let created = store.create(draft("nightly", true), None).await.unwrap();
     insert_environment(database.pool(), "daytona-smoke", "daytona").await;
     let mut update = replacement("Nightly", "0 1 * * *");
     update.environment_id = Some("daytona-smoke".to_string());
     let replaced = store
-        .replace(&created.id, &created.revision, update)
+        .replace(&created.id, &created.revision, update, None)
         .await
         .unwrap();
 
@@ -305,7 +307,7 @@ async fn crud_round_trips_workflow_source_selectors_and_clears_to_omission() {
         let id = format!("source-{index}");
         let mut value = draft(&id, true);
         value.workflow_source = Some(source);
-        let created = store.create(value).await.unwrap();
+        let created = store.create(value, None).await.unwrap();
         assert_eq!(
             created
                 .workflow_source
@@ -318,7 +320,7 @@ async fn crud_round_trips_workflow_source_selectors_and_clears_to_omission() {
         let mut cleared = replacement("Cleared", "30 4 * * *");
         cleared.workflow_source = None;
         let replaced = store
-            .replace(&created.id, &created.revision, cleared)
+            .replace(&created.id, &created.revision, cleared, None)
             .await
             .unwrap();
         assert_eq!(replaced.workflow_source, None);
@@ -356,8 +358,8 @@ async fn crud_round_trips_workflow_source_selectors_and_clears_to_omission() {
 async fn corrupt_workflow_source_rows_are_rejected_as_stored_shape_errors() {
     let (_dir, database) = test_database().await;
     let store = AutomationStore::new(database.clone_pool());
-    let partial = store.create(draft("partial", true)).await.unwrap();
-    let orphan = store.create(draft("orphan", true)).await.unwrap();
+    let partial = store.create(draft("partial", true), None).await.unwrap();
+    let orphan = store.create(draft("orphan", true), None).await.unwrap();
 
     let mut connection = database.pool().acquire().await.unwrap();
     sqlx::query("DROP TRIGGER automation_workflow_source_all_or_none_update")
@@ -397,7 +399,7 @@ async fn disabled_api_trigger_normalizes_to_absent() {
     let (_dir, database) = test_database().await;
     let store = AutomationStore::new(database.clone_pool());
 
-    let created = store.create(draft("nightly", false)).await.unwrap();
+    let created = store.create(draft("nightly", false), None).await.unwrap();
 
     assert!(created.enabled_api_trigger().is_none());
     assert_eq!(trigger_ids(&created), vec!["a-first", "z-last"]);
@@ -408,11 +410,11 @@ async fn disabled_api_trigger_normalizes_to_absent() {
 async fn equivalent_trigger_orders_have_the_same_revision() {
     let (_dir, database) = test_database().await;
     let store = AutomationStore::new(database.clone_pool());
-    let first = store.create(draft("first", true)).await.unwrap();
+    let first = store.create(draft("first", true), None).await.unwrap();
     let mut reordered = draft("second", true);
     reordered.triggers.reverse();
 
-    let second = store.create(reordered).await.unwrap();
+    let second = store.create(reordered, None).await.unwrap();
 
     assert_eq!(first.revision, second.revision);
 }
@@ -421,9 +423,12 @@ async fn equivalent_trigger_orders_have_the_same_revision() {
 async fn create_conflict_and_conditional_delete_errors_are_typed() {
     let (_dir, database) = test_database().await;
     let store = AutomationStore::new(database.clone_pool());
-    let created = store.create(draft("nightly", true)).await.unwrap();
+    let created = store.create(draft("nightly", true), None).await.unwrap();
 
-    let duplicate = store.create(draft("nightly", true)).await.unwrap_err();
+    let duplicate = store
+        .create(draft("nightly", true), None)
+        .await
+        .unwrap_err();
     assert!(matches!(
         duplicate,
         AutomationStoreError::AlreadyExists { .. }
@@ -431,7 +436,7 @@ async fn create_conflict_and_conditional_delete_errors_are_typed() {
 
     let mut revision_source = draft("revision-source", true);
     revision_source.name = "Different revision".to_string();
-    let stale_revision = store.create(revision_source).await.unwrap().revision;
+    let stale_revision = store.create(revision_source, None).await.unwrap().revision;
     let stale = store
         .delete(&created.id, &stale_revision)
         .await
@@ -455,7 +460,7 @@ async fn independent_pools_observe_writes_and_revision_conflicts() {
     let first = AutomationStore::new(first_database.clone_pool());
     let second = AutomationStore::new(second_database.clone_pool());
 
-    let created = first.create(draft("nightly", true)).await.unwrap();
+    let created = first.create(draft("nightly", true), None).await.unwrap();
     assert_eq!(second.get(&created.id).await.unwrap().unwrap(), created);
 
     let replaced = second
@@ -463,6 +468,7 @@ async fn independent_pools_observe_writes_and_revision_conflicts() {
             &created.id,
             &created.revision,
             replacement("Winner", "0 5 * * *"),
+            None,
         )
         .await
         .unwrap();
@@ -471,6 +477,7 @@ async fn independent_pools_observe_writes_and_revision_conflicts() {
             &created.id,
             &created.revision,
             replacement("Loser", "0 6 * * *"),
+            None,
         )
         .await
         .unwrap_err();
@@ -484,7 +491,7 @@ async fn independent_pools_observe_writes_and_revision_conflicts() {
 async fn failed_schedule_insert_rolls_back_parent_replace() {
     let (_dir, database) = test_database().await;
     let store = AutomationStore::new(database.clone_pool());
-    let created = store.create(draft("nightly", true)).await.unwrap();
+    let created = store.create(draft("nightly", true), None).await.unwrap();
     sqlx::query(
         r"
         CREATE TRIGGER reject_blocked_schedule
@@ -509,7 +516,7 @@ async fn failed_schedule_insert_rolls_back_parent_replace() {
     };
 
     let err = store
-        .replace(&created.id, &created.revision, replacement)
+        .replace(&created.id, &created.revision, replacement, None)
         .await
         .unwrap_err();
 
@@ -521,7 +528,7 @@ async fn failed_schedule_insert_rolls_back_parent_replace() {
 async fn invalid_stored_schedule_is_rejected_on_read() {
     let (_dir, database) = test_database().await;
     let store = AutomationStore::new(database.clone_pool());
-    let created = store.create(draft("nightly", true)).await.unwrap();
+    let created = store.create(draft("nightly", true), None).await.unwrap();
     sqlx::query("UPDATE automation_triggers SET expression = 'not cron' WHERE automation_id = ?")
         .bind(created.id.as_str())
         .execute(database.pool())
@@ -537,7 +544,7 @@ async fn invalid_stored_schedule_is_rejected_on_read() {
 async fn legacy_import_is_transactional_and_sql_wins() {
     let (dir, database) = test_database().await;
     let store = AutomationStore::new(database.clone_pool());
-    store.create(draft("existing", true)).await.unwrap();
+    store.create(draft("existing", true), None).await.unwrap();
     let source_dir = dir.path().join("automations");
     fs::create_dir_all(&source_dir).await.unwrap();
     write_legacy_automation(&source_dir, "existing", "Legacy existing").await;
@@ -693,4 +700,100 @@ expression = "0 3 * * *"
 "#
     )
     .into_bytes()
+}
+
+fn user(login: &str) -> ActingUser {
+    ActingUser::new(
+        IdpIdentity::new("https://github.com", format!("id-{login}")).unwrap(),
+        login,
+    )
+}
+
+#[tokio::test]
+async fn the_creator_owns_an_automation_and_taking_it_is_not_an_edit() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let alice = user("alice");
+    let bob = user("bob");
+
+    let created = store
+        .create(draft("nightly", true), Some(alice.clone()))
+        .await
+        .unwrap();
+    assert_eq!(created.owner.as_ref(), Some(&alice));
+    assert_eq!(
+        store.get(&created.id).await.unwrap().unwrap().owner,
+        Some(alice)
+    );
+
+    let taken = store.set_owner(&created.id, Some(&bob)).await.unwrap();
+    assert_eq!(taken.owner.as_ref(), Some(&bob));
+    assert_eq!(taken.revision, created.revision);
+
+    let cleared = store.set_owner(&created.id, None).await.unwrap();
+    assert_eq!(cleared.owner, None);
+    assert_eq!(cleared.revision, created.revision);
+}
+
+#[tokio::test]
+async fn an_edit_by_the_owner_keeps_the_owner_and_an_edit_by_anyone_else_clears_it() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let alice = user("alice");
+    let bob = user("bob");
+    let created = store
+        .create(draft("nightly", true), Some(alice.clone()))
+        .await
+        .unwrap();
+
+    let by_owner = store
+        .replace(
+            &created.id,
+            &created.revision,
+            replacement("By Alice", "0 3 * * *"),
+            Some(&alice.identity),
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_owner.owner.as_ref(), Some(&alice));
+
+    let by_other = store
+        .replace(
+            &created.id,
+            &by_owner.revision,
+            replacement("By Bob", "0 4 * * *"),
+            Some(&bob.identity),
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_other.owner, None);
+    assert_eq!(store.get(&created.id).await.unwrap().unwrap().owner, None);
+}
+
+#[tokio::test]
+async fn adopting_unowned_automations_leaves_owned_ones_alone() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let alice = user("alice");
+    let dev = ActingUser::new(IdpIdentity::dev(), "dev");
+    store
+        .create(draft("owned", true), Some(alice.clone()))
+        .await
+        .unwrap();
+    store.create(draft("orphan", true), None).await.unwrap();
+
+    assert_eq!(store.adopt_unowned(&dev).await.unwrap(), 1);
+    assert_eq!(store.adopt_unowned(&dev).await.unwrap(), 0);
+    let owned = store
+        .get(&AutomationId::new("owned").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let orphan = store
+        .get(&AutomationId::new("orphan").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(owned.owner, Some(alice));
+    assert_eq!(orphan.owner, Some(dev));
 }

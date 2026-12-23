@@ -30,7 +30,7 @@ use super::{
     run_store_error,
 };
 use crate::server::handler::projects::{self, ProjectLaunch};
-use crate::server::{ApiError, AppState, StatusCode};
+use crate::server::{ApiError, AppState, StatusCode, acting_user};
 
 /// How a release is rolled back.
 pub(in crate::server) struct RollbackRequest {
@@ -236,8 +236,16 @@ pub(in crate::server) async fn start(
         sha: None,
         trigger: request.trigger,
     };
-    let (run_id, response) =
-        projects::launch_project_run(Arc::clone(&state), project, launch, actor, headers).await;
+    let acting_user = acting_user::start_change(&state, &actor).await;
+    let (run_id, response) = projects::launch_project_run(
+        Arc::clone(&state),
+        project,
+        launch,
+        actor,
+        acting_user,
+        headers,
+    )
+    .await;
     let Some(run_id) = run_id else {
         return Err(response);
     };

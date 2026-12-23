@@ -2,7 +2,8 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { stagePath } from "../lib/stage-routes";
 import { ApiError } from "../lib/api-client";
-import { useRun, useRunGraph, useRunGraphSource, useRunStages, useRunState } from "../lib/queries";
+import { useAuthMe, useRun, useRunGraph, useRunGraphSource, useRunStages, useRunState } from "../lib/queries";
+import { AcpFallbackNotice } from "../components/acp-fallback-notice";
 import { FloatingTooltip } from "../components/floating-tooltip";
 import { RunSummaryPanel } from "../components/run-summary-panel";
 import { StagePopover } from "../components/stage-popover";
@@ -182,6 +183,7 @@ export default function RunOverview() {
   const [expandedPrefixes, setExpandedPrefixes] = useExpandedGraphPrefixes(id);
   const graphQuery = useRunGraph(id, direction, graphExpandParam(expandedPrefixes));
   const runQuery = useRun(id);
+  const authQuery = useAuthMe();
   const runStateQuery = useRunState(id);
   const stages = useMemo(
     () => mapRunStagesToSidebarStages(stagesQuery.data),
@@ -364,6 +366,11 @@ export default function RunOverview() {
         <div className="shrink-0">
           <RunSummaryPanel runId={id!} />
         </div>
+        <AcpFallbackNotice
+          stages={stages}
+          actingLogin={runQuery.data?.acting_user?.login ?? null}
+          viewerLogin={authQuery.data?.user.login ?? null}
+        />
         {graphSvg === undefined && graphQuery.isLoading ? (
           <div className="flex-1" />
         ) : graphSvg ? (

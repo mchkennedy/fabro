@@ -11,8 +11,10 @@ import {
   Badge,
   Panel,
   PanelSkeleton,
+  AdminManagesNotice,
   SettingsPageIntro,
 } from "../components/settings-panel";
+import { useMayConfigureServer } from "../lib/flags";
 import { COMPACT_SECONDARY_BUTTON_CLASS, ConfirmDialog } from "../components/ui";
 import { useToast } from "../components/toast";
 import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
@@ -26,12 +28,14 @@ const DESCRIPTION =
 
 export default function SettingsSecrets() {
   const query = useSecrets();
+  const mayConfigure = useMayConfigureServer();
 
   return (
     <div className="space-y-6">
       <SettingsPageIntro
         description={DESCRIPTION}
         action={
+          mayConfigure ? (
           <Link
             to="/settings/secrets/new"
             className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel/80 px-2.5 py-1 text-sm font-medium text-fg-3 transition-colors hover:border-line-strong hover:bg-panel hover:text-fg"
@@ -39,8 +43,10 @@ export default function SettingsSecrets() {
             <PlusIcon className="size-3.5" aria-hidden="true" />
             New secret
           </Link>
+          ) : null
         }
       />
+      <AdminManagesNotice what="server secrets" />
       {query.data ? (
         <SecretsPanel secrets={query.data.data} />
       ) : query.error ? (
@@ -133,6 +139,7 @@ function SecretRow({
   disabled: boolean;
   onDelete: () => void;
 }) {
+  const mayConfigure = useMayConfigureServer();
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3.5">
       <div className="min-w-0">
@@ -149,15 +156,17 @@ function SecretRow({
           </span>
         </div>
       </div>
-      <button
-        type="button"
-        onClick={onDelete}
-        disabled={disabled}
-        aria-label={`Delete secret ${secret.name}`}
-        className={COMPACT_SECONDARY_BUTTON_CLASS}
-      >
-        Delete
-      </button>
+      {mayConfigure ? (
+        <button
+          type="button"
+          onClick={onDelete}
+          disabled={disabled}
+          aria-label={`Delete secret ${secret.name}`}
+          className={COMPACT_SECONDARY_BUTTON_CLASS}
+        >
+          Delete
+        </button>
+      ) : null}
     </div>
   );
 }

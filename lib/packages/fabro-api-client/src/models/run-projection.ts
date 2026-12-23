@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ActingUser } from './acting-user';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { CheckpointRecord } from './checkpoint-record';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -68,6 +71,7 @@ export interface RunProjection {
      * Current orchestration parent run ID, if linked.
      */
     'parent_id'?: string | null;
+    'acting_user'?: ActingUser;
     'spec': RunSpec;
     /**
      * Absolute web UI URL for this run when server web settings are configured.

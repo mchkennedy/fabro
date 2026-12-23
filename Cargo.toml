@@ -113,18 +113,19 @@ pebble-cli-core = { git = "https://github.com/lithoscomputer/pebble", branch = "
 # and `fabro-dot` (the DOT parser alone) may depend on these packages; the
 # keys carry the `petri_` prefix so the crate names say where they come from.
 # They normally track the `mchkennedy/petri` fork's `main` (the ACP settings
-# default, ACP prompts and hooks, and ACP model selection). For the Boat
-# sandbox provider they are pinned to the head of the fork's
-# `fabro/boat-sandbox-provider` branch (the linked sandbox backend); go back
-# to `branch = "main"` once that branch is merged into the fork's `main`, and
+# default, ACP prompts and hooks, and ACP model selection). For the per-user
+# ACP credentials and Boat sandbox work they are pinned to the head of the
+# fork's `fabro/acp-credentials-and-boat` branch (the ACP admission check and
+# the linked sandbox backend); go back to `branch = "main"` once that branch
+# is merged into the fork's `main`, and
 # return them to lithoscomputer/petri `main` once the work is merged there.
-petri_runtime = { git = "https://github.com/mchkennedy/petri.git", rev = "5d657f1e2e24f20451e1910e0f9b8de1690e6eea", package = "petri-runtime" }
-petri_execution = { git = "https://github.com/mchkennedy/petri.git", rev = "5d657f1e2e24f20451e1910e0f9b8de1690e6eea", package = "petri-execution" }
-petri_store = { git = "https://github.com/mchkennedy/petri.git", rev = "5d657f1e2e24f20451e1910e0f9b8de1690e6eea", package = "petri-store" }
-petri_attractor_steps = { git = "https://github.com/mchkennedy/petri.git", rev = "5d657f1e2e24f20451e1910e0f9b8de1690e6eea", package = "petri-attractor-steps" }
-petri_frontend_attractor = { git = "https://github.com/mchkennedy/petri.git", rev = "5d657f1e2e24f20451e1910e0f9b8de1690e6eea", package = "petri-frontend-attractor" }
-petri_frontend_fabro = { git = "https://github.com/mchkennedy/petri.git", rev = "5d657f1e2e24f20451e1910e0f9b8de1690e6eea", package = "petri-frontend-fabro" }
-petri_testkit = { git = "https://github.com/mchkennedy/petri.git", rev = "5d657f1e2e24f20451e1910e0f9b8de1690e6eea", package = "petri-testkit" }
+petri_runtime = { git = "https://github.com/mchkennedy/petri.git", rev = "e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4", package = "petri-runtime" }
+petri_execution = { git = "https://github.com/mchkennedy/petri.git", rev = "e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4", package = "petri-execution" }
+petri_store = { git = "https://github.com/mchkennedy/petri.git", rev = "e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4", package = "petri-store" }
+petri_attractor_steps = { git = "https://github.com/mchkennedy/petri.git", rev = "e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4", package = "petri-attractor-steps" }
+petri_frontend_attractor = { git = "https://github.com/mchkennedy/petri.git", rev = "e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4", package = "petri-frontend-attractor" }
+petri_frontend_fabro = { git = "https://github.com/mchkennedy/petri.git", rev = "e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4", package = "petri-frontend-fabro" }
+petri_testkit = { git = "https://github.com/mchkennedy/petri.git", rev = "e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4", package = "petri-testkit" }
 sentry = { version = "0.35", default-features = false, features = ["backtrace", "contexts", "ureq", "rustls"] }
 fork = "0.2"
 exec = "0.3"

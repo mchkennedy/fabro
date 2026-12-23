@@ -7,7 +7,10 @@
 //! persistence.
 
 mod error;
+pub mod migrations;
 mod store;
+mod user_credentials;
 
 pub use error::AcpAgentStoreError;
 pub use store::AcpAgentStore;
+pub use user_credentials::{StoredSlot, UserAcpCredentialStore, UserCredentialValues};

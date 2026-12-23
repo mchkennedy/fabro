@@ -26,7 +26,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use fabro_acp::AcpCommand;
+use fabro_acp::{AcpError, AcpLaunch, Launch};
 use fabro_config::ServerSettingsBuilder;
 use fabro_github::token_source::{InstallationTokenSource, SecretString};
 use fabro_github::{GitHubContext, GitHubCredentials};
@@ -38,14 +38,16 @@ use fabro_petri::platform_records::PlatformRecords;
 use fabro_petri::source::{SourceCredential, SourceCredentials};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{PlatformRecord, PullRequestCreatedRecord};
-use fabro_types::settings::run::{PullRequestSettings, RunAgentSettings, RunMode};
+use fabro_types::settings::run::{
+    AcpAgentSettings, PullRequestSettings, RunAgentSettings, RunMode,
+};
 use fabro_types::settings::server::GithubIntegrationStrategy;
-use fabro_types::{GitHubRepositorySlug, RunId, RunSpec, RunTarget};
+use fabro_types::{ActingUser, GitHubRepositorySlug, RunId, RunSpec, RunTarget};
 use fabro_util::error::collect_chain;
 use fabro_vault::Vault;
 use fabro_workflow::pull_request::{self, AutoMergeOptions, OpenPullRequestRequest, PrWriter};
 use tokio::time;
-use tracing::warn;
+use tracing::{info, warn};
 
 /// How long one push to the repository may take.
 const PUSH_TIMEOUT: Duration = Duration::from_mins(5);
@@ -143,6 +145,26 @@ impl SourceCredentials for ReadCredentials {
     }
 }
 
+/// What the pull request writer of a run whose agent settings are `agent`
+/// is, for its acting user: [`GitHubPublisher::for_run`]'s `acp`.
+/// `decide` is [`super::acp_snapshot::AcpSnapshot::launch`] over the
+/// worker's snapshot.
+pub(super) fn acp_writer(
+    agent: &RunAgentSettings,
+    acting_user: Option<&ActingUser>,
+    decide: impl FnOnce(&AcpAgentSettings, Option<&ActingUser>) -> Result<Launch, AcpError>,
+) -> Result<Option<Launch>, String> {
+    fabro_acp::run_agent_settings(agent)
+        .map(|settings| decide(settings, acting_user))
+        .transpose()
+        .map_err(|err| {
+            format!(
+                "the run's ACP agent cannot write the pull request: {}",
+                collect_chain(&err).join(": ")
+            )
+        })
+}
+
 /// The HTTP basic credential `git` presents for an installation token or
 /// personal access token.
 fn basic(token: &SecretString) -> Option<SourceCredential> {
@@ -161,9 +183,11 @@ pub(super) struct GitHubPublisher {
     goal:         String,
     /// The run's model, when its settings name one.
     model:        Option<String>,
-    /// The run's agent settings: on `backend = "acp"` with an
-    /// `[run.agent.acp]`, that agent writes the pull request.
-    agent:        RunAgentSettings,
+    /// What [`fabro_acp::acp_launch`] decided for the run's own ACP agent
+    /// and its acting user: the agent writes the pull request when it starts
+    /// for them; `Ok(None)` (no agent) and `Launch::Api` use the API; an
+    /// error is an agent nobody can start.
+    acp:          Result<Option<Launch>, String>,
     credentials:  Option<GitHubCredentials>,
     /// The run's `contents: write` token source; `None` without credentials.
     push_tokens:  Option<Arc<InstallationTokenSource>>,
@@ -185,6 +209,7 @@ impl GitHubPublisher {
         catalog: Arc<Catalog>,
         records: Arc<dyn PlatformRecords>,
         client: fabro_client::Client,
+        acp: Result<Option<Launch>, String>,
     ) -> Option<Self> {
         let settings = &spec.settings.run;
         if settings.execution.mode == RunMode::DryRun
@@ -208,8 +233,11 @@ impl GitHubPublisher {
             repository,
             base_branch: target.branch.clone(),
             goal: spec.graph.goal.clone(),
-            model: settings.model.name.clone(),
-            agent: settings.agent.clone(),
+            model: run_model_selector(
+                settings.model.provider.as_deref(),
+                settings.model.name.as_deref(),
+            ),
+            acp,
             credentials,
             push_tokens,
             pull_request: settings
@@ -221,6 +249,21 @@ impl GitHubPublisher {
             records,
             client,
         })
+    }
+
+    /// The run's ACP agent, when it writes the pull request: when the run
+    /// names one and it starts for the run's acting user. `None` writes it
+    /// on the API.
+    fn acp_writer(&self) -> Result<Option<&AcpLaunch>, String> {
+        match &self.acp {
+            Ok(Some(Launch::Acp(launch))) => Ok(Some(launch)),
+            Ok(Some(Launch::Api { reason })) => {
+                info!(run_id = %self.run_id, reason = %reason, "The run's ACP agent is unavailable to its acting user; the pull request is written on the API");
+                Ok(None)
+            }
+            Ok(None) => Ok(None),
+            Err(err) => Err(err.clone()),
+        }
     }
 
     /// The model that writes the pull request: the run's, or the catalog's
@@ -243,16 +286,10 @@ impl GitHubPublisher {
         settings: &PullRequestSettings,
         publication: &Publication,
     ) -> Result<(), String> {
-        let acp = AcpCommand::for_run(&self.agent).map_err(|err| {
-            format!(
-                "the run's ACP agent cannot write the pull request: {}",
-                collect_chain(&err).join(": ")
-            )
-        })?;
         // On ACP the agent writes the pull request and no model is needed.
         let model;
-        let writer = if let Some(command) = acp {
-            PrWriter::Acp(command)
+        let writer = if let Some(launch) = self.acp_writer()? {
+            PrWriter::Acp(launch.clone())
         } else {
             model = self
                 .model()
@@ -385,6 +422,22 @@ async fn push(
     ))
 }
 
+/// The run's model as one selector: `name` as written, pinned to `provider`
+/// when the settings name both, so the provider is not lost. A name that is
+/// already qualified (the server's saved default is) is used as given.
+fn run_model_selector(provider: Option<&str>, name: Option<&str>) -> Option<String> {
+    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+    match provider
+        .map(str::trim)
+        .filter(|provider| !provider.is_empty())
+    {
+        Some(provider) if !name.starts_with(&format!("{provider}/")) => {
+            Some(format!("{provider}/{name}"))
+        }
+        _ => Some(name.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -424,6 +477,7 @@ mod tests {
                 Arc::new(test_support::test_catalog()),
                 Arc::new(MemoryPlatformRecords::new()),
                 fabro_client::Client::new_no_proxy("http://127.0.0.1:9").unwrap(),
+                Ok(None),
             )
             .is_some()
         };
@@ -472,5 +526,114 @@ mod tests {
             first.encoded(),
             BASE64_STANDARD.encode("x-access-token:token-1")
         );
+    }
+
+    fn alice() -> ActingUser {
+        ActingUser::new(
+            fabro_types::IdpIdentity::new("https://github.com", "1001").unwrap(),
+            "alice".to_string(),
+        )
+    }
+
+    /// The publisher of `spec`'s run, acting for `user`, whose ACP agent is
+    /// the catalog agent `claude` with one credential slot that only
+    /// `alice` has filled.
+    fn publisher_acting_for(user: Option<&ActingUser>) -> GitHubPublisher {
+        let mut spec = spec();
+        spec.settings.run.agent = RunAgentSettings {
+            backend: Some(fabro_types::AgentBackend::Acp),
+            acp: Some(AcpAgentSettings {
+                command: Some("claude-agent-acp".to_string()),
+                catalog_id: Some("claude".into()),
+                ..Default::default()
+            }),
+            ..RunAgentSettings::default()
+        };
+        let claude = fabro_types::AcpAgentFields {
+            command: vec!["claude-agent-acp".into()],
+            credential_env: vec!["CLAUDE_CODE_OAUTH_TOKEN".into()],
+            ..fabro_types::AcpAgentFields::default()
+        };
+        let alice_values = std::collections::BTreeMap::from([(
+            "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+            "alice-token".to_string(),
+        )]);
+        let acp = acp_writer(&spec.settings.run.agent, user, |settings, user| {
+            let values = user
+                .filter(|user| user.login == "alice")
+                .map(|_| &alice_values);
+            fabro_acp::acp_launch(settings, fabro_acp::LaunchFor {
+                agent: Some(&claude),
+                user,
+                values,
+                dev_token_only: false,
+            })
+        });
+        GitHubPublisher::for_run(
+            RunId::new(),
+            &spec,
+            None,
+            Arc::new(NoCredentials),
+            Arc::new(test_support::test_catalog()),
+            Arc::new(MemoryPlatformRecords::new()),
+            fabro_client::Client::new_no_proxy("http://127.0.0.1:9").unwrap(),
+            acp,
+        )
+        .expect("a pushed GitHub run is published")
+    }
+
+    #[test]
+    fn the_acting_users_credentials_have_the_agent_write_the_pull_request_else_the_api() {
+        let alice = alice();
+        let for_alice = publisher_acting_for(Some(&alice));
+        let launch = for_alice
+            .acp_writer()
+            .expect("the agent can start")
+            .expect("alice's credentials start the agent");
+        assert_eq!(launch.command.env["CLAUDE_CODE_OAUTH_TOKEN"], "alice-token");
+        assert_eq!(launch.sensitive, vec!["alice-token".to_string()]);
+
+        let bob = ActingUser::new(
+            fabro_types::IdpIdentity::new("https://github.com", "1002").unwrap(),
+            "bob".to_string(),
+        );
+        assert!(
+            publisher_acting_for(Some(&bob))
+                .acp_writer()
+                .expect("not an error")
+                .is_none(),
+            "bob has no credentials: the API writes it"
+        );
+        assert!(
+            publisher_acting_for(None)
+                .acp_writer()
+                .expect("not an error")
+                .is_none(),
+            "a run that acts for nobody: the API writes it"
+        );
+    }
+
+    #[test]
+    fn the_run_model_keeps_its_provider() {
+        assert_eq!(
+            run_model_selector(None, Some("anthropic/claude-sonnet-5.5")).as_deref(),
+            Some("anthropic/claude-sonnet-5.5"),
+            "a qualified name is used as given"
+        );
+        assert_eq!(
+            run_model_selector(Some("openai"), Some("gpt-5.4")).as_deref(),
+            Some("openai/gpt-5.4"),
+            "provider and name are joined"
+        );
+        assert_eq!(
+            run_model_selector(Some("openai"), Some("openai/gpt-5.4")).as_deref(),
+            Some("openai/gpt-5.4")
+        );
+        assert_eq!(
+            run_model_selector(None, Some("sonnet")).as_deref(),
+            Some("sonnet")
+        );
+        assert_eq!(run_model_selector(Some("openai"), None), None);
+        assert_eq!(run_model_selector(None, None), None);
     }
 }

@@ -26,9 +26,17 @@ export function usageTokenBuckets(usage: Usage): UsageTokenBucket[] {
   ];
 }
 
-/** Whether the usage carries any tokens or a cost. */
+/** Whether the usage carries any tokens. */
+export function hasTokens(usage: Usage): boolean {
+  return totalTokens(usage) !== 0;
+}
+
+/**
+ * Whether the usage carries any tokens or a cost, as the server's
+ * `usage_is_empty` decides it: a cost of exactly zero is a cost.
+ */
 export function hasUsage(usage: Usage): boolean {
-  return totalTokens(usage) !== 0 || (usage.cost?.usd_micros ?? 0) !== 0;
+  return hasTokens(usage) || usage.cost != null;
 }
 
 /** The cost in USD micros, when the usage carries one. */

@@ -82,6 +82,8 @@ fn model_view(entry: &Offering<'_>, configured: bool) -> Model {
         default: entry.provider.default_model() == Some(model.id().as_str()),
         small_default: model.is_small_default(),
         configured,
+        // The default for runs is the server's setting; it stamps the row.
+        run_default: false,
     }
 }
 

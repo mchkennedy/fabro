@@ -12,14 +12,14 @@ use cookie::{Cookie, CookieJar, Key, SameSite};
 use fabro_redact::DisplaySafeUrl;
 use fabro_static::EnvVars;
 use fabro_types::settings::ServerAuthMethod;
-use fabro_types::{AuthMethod, IdpIdentity, Principal};
+use fabro_types::{AuthMethod, IdpIdentity, Principal, UserPrincipal};
 use fabro_util::dev_token::validate_dev_token_format;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{debug, error, info, warn};
 
-use crate::auth::{GithubEndpoints, browser_shell};
+use crate::auth::{GithubEndpoints, browser_shell, permissions};
 use crate::error::ApiError;
 use crate::jwt_auth::{AuthMode, auth_method_name, dev_token_matches};
 use crate::principal_middleware::{
@@ -83,6 +83,9 @@ struct AuthMeResponse {
     demo_mode: bool,
     /// The feature flags the user holds, such as `releases.plan`.
     flags:     Vec<&'static str>,
+    /// The user is an admin of the server: they may change the agents,
+    /// environments, MCP servers and server secrets.
+    is_admin:  bool,
 }
 
 #[derive(Serialize)]
@@ -200,6 +203,16 @@ pub(crate) fn auth_context_from_session(session: &SessionCookie) -> RequestAuthC
             user_url:   session.user_url.clone(),
         },
     )
+}
+
+/// The user a session cookie signs in.
+fn session_principal(session: &SessionCookie) -> UserPrincipal {
+    UserPrincipal {
+        identity:    session.identity.clone(),
+        login:       session.login.clone(),
+        auth_method: session.auth_method,
+        avatar_url:  None,
+    }
 }
 
 fn read_private_oauth_state(headers: &HeaderMap, key: &Key) -> Option<OAuthStateCookie> {
@@ -385,6 +398,7 @@ async fn login_dev_token(
         exp:         (now + chrono::Duration::days(30)).timestamp(),
     };
     auth_slot.replace(auth_context_from_session(&session));
+    permissions::record_sign_in(state.as_ref(), &session_principal(&session)).await;
 
     let mut jar = CookieJar::new();
     jar.private_mut(&session_key).add(
@@ -774,6 +788,7 @@ async fn callback_github(
         exp:         (now + chrono::Duration::days(30)).timestamp(),
     };
     auth_slot.replace(auth_context_from_session(&session));
+    permissions::record_sign_in(state.as_ref(), &session_principal(&session)).await;
 
     info!(login = %session.login, "OAuth login succeeded");
 
@@ -831,7 +846,11 @@ async fn logout(
     response
 }
 
-async fn auth_me(RequestAuth(auth_slot): RequestAuth, headers: HeaderMap) -> Response {
+async fn auth_me(
+    State(state): State<Arc<AppState>>,
+    RequestAuth(auth_slot): RequestAuth,
+    headers: HeaderMap,
+) -> Response {
     let authenticated = match require_authenticated_user(&auth_slot) {
         Ok(authenticated) => authenticated,
         Err(err) => {
@@ -849,6 +868,10 @@ async fn auth_me(RequestAuth(auth_slot): RequestAuth, headers: HeaderMap) -> Res
         .into_iter()
         .map(fabro_release::ReleaseAction::as_str)
         .collect();
+    let is_admin = match permissions::is_admin(state.as_ref(), &authenticated.principal).await {
+        Ok(is_admin) => is_admin,
+        Err(err) => return err.into_response(),
+    };
     Json(AuthMeResponse {
         user: SessionUser {
             login:       authenticated.principal.login.clone(),
@@ -862,6 +885,7 @@ async fn auth_me(RequestAuth(auth_slot): RequestAuth, headers: HeaderMap) -> Res
         provider: session_provider(authenticated.principal.auth_method).to_string(),
         demo_mode,
         flags,
+        is_admin,
     })
     .into_response()
 }
@@ -1671,15 +1695,18 @@ client_id = "github-client-id"
             )
             .await
             .unwrap();
-        let app =
-            server::build_router_with_options(state, &github_auth_mode(), server::RouterOptions {
+        let app = server::build_router_with_options(
+            Arc::clone(&state),
+            &github_auth_mode(),
+            server::RouterOptions {
                 web_enabled: true,
                 github_endpoints: Some(Arc::new(GithubEndpoints::with_bases(
                     github.url("/").parse().expect("oauth base should parse"),
                     github.url("/api/").parse().expect("api base should parse"),
                 ))),
                 ..server::RouterOptions::default()
-            });
+            },
+        );
         let key = test_cookie_key();
         let mut jar = cookie::CookieJar::new();
         super::add_oauth_state_cookie(
@@ -1714,6 +1741,17 @@ client_id = "github-client-id"
         token.assert_async().await;
         user.assert_async().await;
         emails.assert_async().await;
+        // The browser sign-in wrote the user's row, and with no admin yet
+        // and no `admins` in settings, the first GitHub user became one.
+        let row = state
+            .stores
+            .users
+            .get(&IdpIdentity::new("https://github.com", "12345").unwrap())
+            .await
+            .unwrap()
+            .expect("the sign-in wrote a users row");
+        assert_eq!(row.login, "octocat");
+        assert!(row.is_admin);
     }
 
     #[test]

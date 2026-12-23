@@ -33,12 +33,15 @@ Fabro is single-tenant software designed for small, trusted teams. The following
 - **Enable authentication.** Fabro supports `dev-token` and GitHub OAuth. Do not disable auth outside of local development or controlled demos.
 - **Configure a username allowlist for GitHub OAuth.** `[server.auth.github].allowed_usernames` should contain the exact GitHub users allowed to log in. An empty list rejects everyone.
 - **Configure the session secret used by the web flow.** `SESSION_SECRET` should be provisioned with a strong value on long-lived deployments.
+- **Choose your admins.** Only an admin may change ACP agents, the default agent for runs, environments, the MCP server catalog and server secrets, because each decides what a user's ACP credential is handed to, and the default model for runs, which every user's runs bill. With GitHub sign-in, the first GitHub user to sign in becomes an admin unless `[server.auth] admins` names someone; set it before you upgrade or open the server to others. See [Admins](/administration/server-configuration#admins).
+- **Turn off the dev token on a shared server.** The dev-token user is an admin while `dev-token` is enabled, and anyone holding the token acts as that one user.
 - **Terminate HTTPS or mTLS upstream when needed.** Fabro's listener is plain HTTP/Unix only. If CI, scripts, or a browser must connect over HTTPS, terminate TLS at a reverse proxy or load balancer and keep the Fabro listener on a private network.
 
 ### Secrets
 
 - **Keep API keys out of sandboxes.** The local sandbox strips environment variables ending in `_API_KEY`, `_SECRET`, `_TOKEN`, `_PASSWORD`, or `_CREDENTIAL`, but Docker, Daytona and Boat sandboxes provide stronger isolation — only explicitly configured variables are passed through. Boat machines are created with Boat's `noEnv` option, so the Boat account's own secrets and logins never reach them.
 - **Use the server vault for optional integration credentials.** For server-backed workflows, persist LLM provider keys, Slack, Daytona, Boat, Brave Search, Venice Search, GitHub token, and GitHub App secrets with `fabro provider login`, `fabro secret set`, or `fabro install`. Process env and `server.env` are reserved for bootstrap secrets such as `SESSION_SECRET`, `FABRO_DEV_TOKEN`, and object-store credentials. Do not commit secrets to version control.
+- **Keep ACP agent accounts per user.** Each user stores their own credential for an ACP agent, and a run uses the credentials of the user it acts for ([Per-user credentials](/agents/acp#per-user-credentials)). Do not put an agent's credential in a server secret, an environment's `env` or the server account's home (`~/.claude`, `~/.codex`, `~/.gemini`): every user's runs can reach it there. On a server with GitHub sign-in, `fabro doctor` and **Settings → ACP agents** warn about each of these ([Shared credentials](/agents/acp#shared-credentials)).
 - **Rotate the session secret.** The `SESSION_SECRET` environment variable encrypts web app sessions. Rotate it periodically and use a strong random value.
 
 ### Execution

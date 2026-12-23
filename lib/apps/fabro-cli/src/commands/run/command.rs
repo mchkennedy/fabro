@@ -38,6 +38,9 @@ pub(crate) async fn execute(mut args: RunArgs, base_ctx: &CommandContext) -> Res
             }
 
             let client = ctx.server().await?;
+            if !quiet {
+                super::start::warn_if_default_agent_unavailable(&client, printer).await;
+            }
             super::start::start_run_with_client(&client, &created_run.run_id, false).await?;
             Ok((created_run, client))
         })

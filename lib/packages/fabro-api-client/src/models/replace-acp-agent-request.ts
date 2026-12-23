@@ -13,6 +13,9 @@
  */
 
 
+// May contain unused imports in some cases
+// @ts-ignore
+import type { AcpCredentialMode } from './acp-credential-mode';
 
 /**
  * Request body for replacing an ACP agent definition. The path id is authoritative.
@@ -40,9 +43,14 @@ export interface ReplaceAcpAgentRequest {
      */
     'read_only_mode'?: string | null;
     /**
-     * Environment variables for the agent process. Values are stored and never returned.
+     * Environment variables for the agent process. Values are stored and never returned. A known account credential is refused here; name it in `credential_env`.
      */
     'env'?: { [key: string]: string; };
+    /**
+     * Names of the agent\'s credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+     */
+    'credential_env'?: Array<string>;
+    'credentials'?: AcpCredentialMode;
     /**
      * Names of stored environment variables to keep with their stored values. A name also present in `env` takes the new value. Stored variables named in neither are removed.
      */

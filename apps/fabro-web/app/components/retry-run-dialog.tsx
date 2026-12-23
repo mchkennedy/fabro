@@ -2,7 +2,9 @@ import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
 
+import { defaultAgentWarning } from "../lib/acp-fallback";
 import { mutateRunListCaches } from "../lib/board-cache";
+import { useRunAgentDefault, useUserAcpCredentials } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
 import { mapError, retryRun } from "../lib/run-actions";
 import { ConfirmDialog, ErrorMessage } from "./ui";
@@ -19,6 +21,9 @@ export function RetryRunDialog({
   const inFlight = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { data: runDefault } = useRunAgentDefault();
+  const { data: credentials } = useUserAcpCredentials();
+  const agentWarning = defaultAgentWarning(runDefault, credentials);
 
   async function handleRetry() {
     // Lock synchronously: two clicks can arrive before React renders pending.
@@ -48,6 +53,7 @@ export function RetryRunDialog({
       description={
         <div className="space-y-3">
           <p>Retry creates a new run from the saved specification and starts from the beginning.</p>
+          {agentWarning && <p className="text-amber">{agentWarning}</p>}
           {error && <ErrorMessage message={error} />}
         </div>
       }

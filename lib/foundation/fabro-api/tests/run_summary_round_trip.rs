@@ -208,6 +208,7 @@ fn run_summary_json_matches_openapi_shape() {
         current_question: None,
         superseded_by:    None,
         retried_from:     Some(fixtures::RUN_2),
+        acting_user:      None,
         links:            RunLinks { web: None },
     };
 
@@ -423,4 +424,19 @@ fn assert_same_type<T: 'static, U: 'static>() {
         type_name::<T>(),
         type_name::<U>()
     );
+}
+
+// `ActingUser` is the domain type, and its JSON is the spec schema's: an
+// `IdpIdentity` and a login.
+const _: fn(fabro_api::types::ActingUser) -> fabro_types::ActingUser = |value| value;
+
+#[test]
+fn acting_user_round_trips_the_spec_shape() {
+    let value = json!({
+        "identity": { "issuer": "https://github.com", "subject": "1001" },
+        "login": "alice"
+    });
+    let user: fabro_types::ActingUser = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(user.login, "alice");
+    assert_eq!(serde_json::to_value(&user).unwrap(), value);
 }

@@ -189,11 +189,22 @@ Bind a channel to a [project](/core-concepts/projects) in the project's settings
 | `@Fabro projects` | Lists every project. Works in any channel. |
 | `@Fabro brief <request>`, `@Fabro explore <request>` | Starts that workflow with the request. |
 | `@Fabro run <workflow> <request>` | Starts any workflow the project allows. |
+| `@Fabro link`, `@Fabro unlink` | Links your Slack user to your Fabro user, or removes the link. Works in any channel. |
 | `@Fabro help` | Lists these commands. |
 
 Fabro answers in a thread under the mention. Starting workflows needs the project's **Start workflows** switch on and the workflow in the project's allowed list. A run started from Slack posts its questions, approvals and lifecycle updates in that thread, and is labeled `fabro.trigger=slack`.
 
 The project's **Notifications** switches post `run.started`, `run.completed` and `run.failed` for the project's runs to its channel, in addition to any `[run.notifications]` routes. The release switches, all off at first, post once when a [release](/core-concepts/releases#in-slack) waits for approval, is published, is deployed, fails or is rolled back. Questions from a project's runs go to the run's thread, else the project's channel, else the server's `default_channel`.
+
+### Link your Slack user
+
+A run started from Slack acts for the Fabro user its sender linked: its [ACP agent](/agents/acp#per-user-credentials) starts on that user's credentials. An unlinked sender's run acts for nobody, so an ACP agent's stages run on the API agent, and the reply in the thread says how to link.
+
+1. Write `@Fabro link` in any channel Fabro is in.
+2. Fabro answers with a message only you can see, holding a one-time link to the Fabro web app. It works once, for ten minutes.
+3. Open it while signed in to Fabro and confirm.
+
+`@Fabro unlink`, or **Unlink** on **Profile → ACP credentials**, removes the link. The reply needs the existing `chat:write` scope only, so the app does not need reinstalling. Without the web app there is no link to hand out, and the reply says so.
 
 ## Run lifecycle notifications
 

@@ -14,6 +14,8 @@
 //! - [`AcpSession`]: a multi-turn session (Ask Fabro, `fabro exec`), whose
 //!   turns stream [`AcpEvent`]s and whose permission requests a caller's
 //!   [`PermissionPolicy`] answers.
+//! - [`acp_launch`]: whether one of Fabro's own uses starts the agent for a
+//!   user, with their credentials, or uses the API.
 //! - [`complete_text`]: one tool-free turn for the run title and pull request
 //!   text.
 //!
@@ -22,6 +24,7 @@
 
 mod command;
 mod error;
+mod launch;
 mod mask;
 mod one_shot;
 mod session;
@@ -32,6 +35,7 @@ pub mod test_support;
 
 pub use command::AcpCommand;
 pub use error::{AcpError, BoxError};
+pub use launch::{AcpLaunch, Launch, LaunchFor, acp_launch, run_agent_settings};
 pub use mask::MASK;
 pub use one_shot::{Completion, complete_text, last_json_object};
 pub use session::{

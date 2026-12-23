@@ -236,7 +236,19 @@ Enabling the provider alone does not expose any models — until #267 adds auto-
 
 ## Default models
 
-When no model or provider is specified, Fabro chooses the default offering on the highest-priority ready provider. If no provider adapter is ready, run creation reports that no eligible offering is available. Each provider has its own default model:
+When nothing names a model, a run's stages use the server's **default model**. **Settings > Models** shows it in the **Default model** panel, with where it comes from:
+
+- **saved here**: chosen on the page by an [admin](/administration/server-configuration#admins), from the providers that have a working key. Pick a provider and a model and select **Save**, or select **Set as default** on a row of the models table. **Reset** goes back to the settings file's value, or to the automatic choice. Other users see the default and where it comes from, without these controls.
+- **settings.toml**: `[run.model]` in the server's `settings.toml` (or `fabro server start --model/--provider`). A model saved on the page overrides it until the model the file names changes; then the file wins again.
+- **automatic**: nothing names one, so Fabro chooses the default offering on the highest-priority ready provider (the provider labelled **Priority**).
+
+The models table labels the default model's row **Default for runs**, and `fabro model list` marks it `(default)`. **Provider default** marks each provider's own default, and **Small** the model used for generated run titles.
+
+Ask Fabro, pull request text and the completions API use the default model too when they are given none. If the default model's provider has no working key, the panel says so: runs that rely on the default fail until the key is added, while Ask Fabro and pull request text use the automatic choice in the meantime.
+
+A stage that names its own model, a stylesheet rule, the launch flags, the graph's `default_model` and the workflow's `workflow.toml` all win over the default model. A run whose default agent is an [ACP agent](/core-concepts/agents#acp-backend) uses that agent's own model; the default model applies to stages that run on the API.
+
+If no provider adapter is ready, run creation reports that no eligible offering is available. Each provider has its own default model:
 
 | Provider | Default model |
 |---|---|
@@ -318,7 +330,7 @@ The `[run.model.fallbacks]` table is optional. Each key names the originally req
 Fabro selects one chain from the original request. It does not switch to the chain configured for a fallback target. When the requested reasoning level is unavailable on a fallback target, Fabro uses the nearest supported level. Equal-distance choices round up.
 
 <Note>
-The precedence order is: node-level stylesheet > run config TOML > CLI flags > server defaults. More specific settings always win.
+The precedence order is: a node's own model or a stylesheet rule > CLI flags (`--model`, `--provider`) > the graph's `default_model` > the run config TOML (`workflow.toml`) > the server's default model (`[run.model]`, or the one chosen in **Settings > Models**) > the automatic choice. More specific settings always win.
 </Note>
 
 ## CLI commands

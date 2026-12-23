@@ -16,6 +16,9 @@
 // May contain unused imports in some cases
 // @ts-ignore
 import type { AcpAgentOptions } from './acp-agent-options';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { AcpCredentialMode } from './acp-credential-mode';
 
 /**
  * Public server-managed ACP agent definition. Environment variable values are never returned.
@@ -54,5 +57,10 @@ export interface AcpAgent {
      * Environment variable names configured for the agent process.
      */
     'env_keys': Array<string>;
+    /**
+     * Names of the agent\'s credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+     */
+    'credential_env': Array<string>;
+    'credentials': AcpCredentialMode;
     'detected': AcpAgentOptions | null;
 }

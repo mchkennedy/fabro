@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type {
   AcpAgentListResponse,
+  DiagnosticsCheck,
   RunAgentDefault,
+  UserAcpCredentialListResponse,
   UpdateRunAgentDefaultRequest,
 } from "@qltysh/fabro-api-client";
 import TestRenderer, { act } from "react-test-renderer";
@@ -12,6 +14,8 @@ import { setupReactTestEnv, textContent } from "../lib/test-utils";
 
 let agents: AcpAgentListResponse | undefined;
 let runDefault: RunAgentDefault | undefined;
+let yourCredentials: UserAcpCredentialListResponse | undefined;
+let sharedCheck: DiagnosticsCheck | undefined;
 let runDefaultMutations: unknown[][] = [];
 let updates: UpdateRunAgentDefaultRequest[] = [];
 let resets = 0;
@@ -22,6 +26,8 @@ let teardown: () => void;
 
 mock.module("../lib/queries", () => ({
   useAcpAgents: () => ({ data: agents }),
+  useUserAcpCredentials: () => ({ data: yourCredentials }),
+  useAcpSharedCredentialsCheck: () => ({ data: sharedCheck }),
   useRunAgentDefault: () => ({
     data:   runDefault,
     mutate: (...args: unknown[]) => {
@@ -71,14 +77,17 @@ mock.module("../components/ui", () => ({
 }));
 
 const { default: SettingsAcpAgents } = await import("./settings-acp-agents");
+const { AdminProvider } = await import("../lib/flags");
 mock.restore();
 
-function render() {
+function render({ admin = true }: { admin?: boolean } = {}) {
   act(() => {
     renderer = TestRenderer.create(
-      <MemoryRouter initialEntries={["/settings/acp-agents"]}>
-        <SettingsAcpAgents />
-      </MemoryRouter>,
+      <AdminProvider value={admin}>
+        <MemoryRouter initialEntries={["/settings/acp-agents"]}>
+          <SettingsAcpAgents />
+        </MemoryRouter>
+      </AdminProvider>,
     );
   });
   return textContent(renderer.root);
@@ -135,6 +144,8 @@ describe("SettingsAcpAgents route", () => {
       acp_command:  null,
       source:       "settings_file",
     };
+    yourCredentials = undefined;
+    sharedCheck = undefined;
     runDefaultMutations = [];
     updates = [];
     resets = 0;
@@ -304,5 +315,84 @@ describe("SettingsAcpAgents route", () => {
     expect(textContent(renderer.root)).toContain("unknown ACP agent: claude");
     expect(runDefaultMutations).toHaveLength(0);
     expect(button("Save").props.disabled).toBe(false);
+  });
+
+  test("says on each row whether the reader's credentials are connected", () => {
+    const slot = { name: "CLAUDE_CODE_OAUTH_TOKEN", set: true, updated_at: null };
+    yourCredentials = {
+      data: [
+        {
+          agent_id:               "claude",
+          display_name:           "Claude",
+          credentials:            "per_user",
+          slots:                  [slot],
+          status:                 "available",
+          shared_value_discarded: false,
+        },
+        {
+          agent_id:     "antigravity",
+          display_name: "Antigravity",
+          credentials:  "per_user",
+          slots:        [{ ...slot, set: false }],
+          status:       "no_credentials",
+          shared_value_discarded: false,
+        },
+      ],
+    };
+    const text = render();
+
+    expect(text).toContain("Your credentials connected");
+    expect(text).toContain("Your credentials missing");
+    expect(text).not.toContain("was removed");
+  });
+
+  test("asks the reader to connect an agent whose shared credential the upgrade removed", () => {
+    yourCredentials = {
+      data: [
+        {
+          agent_id:               "claude",
+          display_name:           "Claude",
+          credentials:            "per_user",
+          slots:                  [{ name: "CLAUDE_CODE_OAUTH_TOKEN", set: false, updated_at: null }],
+          status:                 "no_credentials",
+          shared_value_discarded: true,
+        },
+      ],
+    };
+    const text = render();
+
+    expect(text).toContain("The shared credential of Claude was removed");
+    expect(text).toContain("Connect your own");
+  });
+
+  test("lists the shared credentials the server diagnostics warn about", () => {
+    sharedCheck = {
+      name:        "Shared ACP credentials",
+      status:      "warning",
+      summary:     "1 account credential more than one person can reach",
+      details:     [{ text: "The server secret ANTHROPIC_API_KEY is an ACP account credential every run can reach", warn: true }],
+      remediation: "Have each user connect their own credentials",
+    };
+    const text = render();
+
+    expect(text).toContain("The server secret ANTHROPIC_API_KEY");
+    expect(text).toContain("Have each user connect their own credentials");
+  });
+
+  test("shows a non-admin the agents read-only", () => {
+    const text = render({ admin: false });
+
+    expect(text).toContain("Claude");
+    expect(text).toContain("An admin of this server manages ACP agents");
+    expect(text).not.toContain("New agent");
+    expect(buttons("Save")).toHaveLength(0);
+    expect(select("Default backend").props.disabled).toBe(true);
+    expect(
+      renderer.root.findAll(
+        (node) =>
+          typeof node.props["aria-label"] === "string" &&
+          node.props["aria-label"].startsWith("Actions for"),
+      ),
+    ).toHaveLength(0);
   });
 });

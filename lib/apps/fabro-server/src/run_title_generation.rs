@@ -2,10 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fabro_acp::{self as acp, AcpCommand};
+use fabro_acp::{self as acp, AcpLaunch, Launch};
 use fabro_llm::{Client, Request, client as llm_client};
 use fabro_template::{TemplateContext, TemplateError};
-use fabro_types::settings::run::RunAgentSettings;
 use fabro_types::{MAX_RUN_TITLE_CHARS, RunGraph, RunId};
 use fabro_util::error;
 use lithos_llm::catalog::ProviderId;
@@ -34,7 +33,8 @@ pub(crate) enum TitleBackend {
         model_id:    String,
         provider_id: ProviderId,
     },
-    Acp(AcpCommand),
+    /// The run's ACP agent, as it starts for whoever created the run.
+    Acp(AcpLaunch),
 }
 
 pub(crate) struct GenerateTitleInput<'a> {
@@ -42,12 +42,18 @@ pub(crate) struct GenerateTitleInput<'a> {
     pub(crate) prompt:  TitlePromptInput<'a>,
 }
 
-/// The ACP agent a run's title goes to: the run's `[run.agent.acp]`, when
-/// its settings say `backend = "acp"` and name one. A run on ACP that names
-/// no agent here keeps the API path (its nodes name their own agents).
-pub(crate) fn acp_backend(agent: &RunAgentSettings) -> Option<TitleBackend> {
-    match AcpCommand::for_run(agent) {
-        Ok(command) => command.map(TitleBackend::Acp),
+/// The ACP agent a run's title goes to, from what [`acp::acp_launch`]
+/// decided for whoever created the run: the agent, when it starts for them;
+/// `None` (the API path) when it does not, or when it cannot start at all.
+pub(crate) fn acp_backend(
+    launch: Result<Launch, impl std::error::Error + 'static>,
+) -> Option<TitleBackend> {
+    match launch {
+        Ok(Launch::Acp(launch)) => Some(TitleBackend::Acp(launch)),
+        Ok(Launch::Api { reason }) => {
+            tracing::info!(reason = %reason, "The run's ACP agent is unavailable to its creator; its title is written on the API");
+            None
+        }
         Err(err) => {
             let rendered_error = error::collect_chain(&err).join(": ");
             tracing::warn!(error = %rendered_error, "The run's ACP agent cannot write its title");
@@ -78,8 +84,8 @@ pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> 
             model_id,
             provider_id,
         } => (client, model_id, provider_id),
-        TitleBackend::Acp(command) => {
-            return acp_title(&command, &prompt, input.prompt.run_id)
+        TitleBackend::Acp(launch) => {
+            return acp_title(&launch, &prompt, input.prompt.run_id)
                 .await
                 .unwrap_or(current_title);
         }
@@ -121,13 +127,13 @@ pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> 
 /// shape spelled out, since ACP has no structured output, then the last JSON
 /// object of the answer. `None` (the deterministic title stays) when the
 /// agent fails or its answer has no usable title.
-async fn acp_title(command: &AcpCommand, prompt: &str, run_id: &RunId) -> Option<String> {
+async fn acp_title(launch: &AcpLaunch, prompt: &str, run_id: &RunId) -> Option<String> {
     let prompt = format!(
         "{prompt}\n\nReply with only a JSON object matching this JSON Schema, and nothing \
          else:\n{}",
         title_response_schema()
     );
-    let text = match acp::complete_text(command, &prompt, ACP_TITLE_TIMEOUT).await {
+    let text = match acp::complete_text(launch, &prompt, ACP_TITLE_TIMEOUT).await {
         Ok(completion) => completion.text,
         Err(err) => {
             let rendered_error = error::collect_chain(&err).join(": ");
@@ -422,7 +428,7 @@ mod tests {
         let summary = workflow_summary(&graph);
         let inputs = HashMap::new();
         generate_title_or_current(GenerateTitleInput {
-            backend: TitleBackend::Acp(agent.command()),
+            backend: TitleBackend::Acp(agent.launch()),
             prompt:  TitlePromptInput {
                 run_id:          &run_id,
                 current_title:   "Current",

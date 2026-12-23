@@ -38,6 +38,7 @@ use super::super::{
 };
 use super::lifecycle::{ArchiveAction, queue_run, run_archive_operation, run_response};
 use super::runs::run_provenance;
+use crate::server::acting_user;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -188,7 +189,16 @@ async fn retry_run(
         .await
         .map_err(workflow_operation_error)?;
         let projection = run_records::require_projection(state.as_ref(), new_run_id).await?;
-        queue_run(state.as_ref(), new_run_id, &projection, false, actor).await?;
+        let acting_user = acting_user::start_change(state.as_ref(), &actor).await;
+        queue_run(
+            state.as_ref(),
+            new_run_id,
+            &projection,
+            false,
+            actor,
+            acting_user,
+        )
+        .await?;
         Ok::<_, ApiError>(new_run_id)
     }
     .await;
@@ -349,7 +359,8 @@ async fn fork_at(
     // The fork continues as a run left in flight does: queued in resume
     // mode, on the projection its seeded records folded to.
     let projection = run_records::require_projection(state, new_run_id).await?;
-    queue_run(state, new_run_id, &projection, true, actor).await?;
+    let acting_user = acting_user::start_change(state, &actor).await;
+    queue_run(state, new_run_id, &projection, true, actor, acting_user).await?;
     Ok(ForkOutcome {
         source_run_id: id,
         new_run_id,

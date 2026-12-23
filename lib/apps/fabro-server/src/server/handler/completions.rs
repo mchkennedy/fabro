@@ -40,14 +40,22 @@ async fn create_completion(
     }
     let client = llm_result.client;
     let eligible: HashSet<ProviderId> = client.available_providers().iter().cloned().collect();
-    let (model_id, selected_provider) = match resolve_request_model(
-        catalog.as_ref(),
-        &eligible,
-        req.model.as_deref(),
-        req.provider,
-    ) {
-        Ok(selection) => selection,
-        Err(error) => return ApiError::bad_request(error.to_string()).into_response(),
+    // Given no model and no provider, use the default model for runs, or
+    // the automatic choice when that is not ready.
+    let default = (req.model.is_none() && req.provider.is_none())
+        .then(|| state.default_model_for(&eligible).in_use)
+        .flatten();
+    let (model_id, selected_provider) = match default {
+        Some(choice) => (choice.model.to_string(), choice.provider),
+        None => match resolve_request_model(
+            catalog.as_ref(),
+            &eligible,
+            req.model.as_deref(),
+            req.provider,
+        ) {
+            Ok(selection) => selection,
+            Err(error) => return ApiError::bad_request(error.to_string()).into_response(),
+        },
     };
 
     // The request body is a lithos `Request` plus `stream`, `system`, and

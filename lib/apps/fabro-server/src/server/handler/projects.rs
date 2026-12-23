@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
+use axum::routing::put;
 use axum_extra::extract::Query as ExtraQuery;
 use chrono::Utc;
 use fabro_api::types::{
@@ -14,8 +15,11 @@ use fabro_api::types::{
 use fabro_project::{
     Project, ProjectDraft, ProjectId, ProjectReplace, ProjectRevision, ProjectStoreError,
 };
+use fabro_store::platform_records::ActingUserChange;
 use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
-use fabro_types::{GitHubRepositorySlug, GitRunTarget, RunId, RunIntent, RunIntentArgs};
+use fabro_types::{
+    ActingUser, GitHubRepositorySlug, GitRunTarget, RunId, RunIntent, RunIntentArgs,
+};
 use fabro_util::error as error_util;
 use serde::Serialize;
 use tokio::task;
@@ -28,8 +32,10 @@ use super::super::{
 use super::automations::resolve_git_environment;
 use super::project_setup::github_host;
 use super::{json_with_etag_response, lifecycle, parse_required_if_match, planned_items, runs};
+use crate::auth::permissions;
 use crate::automation_materializer::{AutomationRunMaterializeInput, RunMaterializeError};
 use crate::principal_middleware::RequiredRunManagementActor;
+use crate::server::acting_user;
 use crate::{project_attention, project_catalog};
 
 #[derive(Serialize)]
@@ -59,6 +65,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route(
             "/projects/{id}/runs",
             get(list_project_runs).post(create_project_run),
+        )
+        .route(
+            "/projects/{id}/run-as",
+            put(take_project_run_as).delete(clear_project_run_as),
         )
         .route("/projects/{id}/workflows", get(list_project_workflows))
         .route("/projects/{id}/attention", get(list_project_attention))
@@ -214,7 +224,7 @@ async fn get_project(
 }
 
 async fn replace_project(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -230,8 +240,52 @@ async fn replace_project(
     )?;
     let project = state
         .project_store()
-        .replace(&id, &expected, replacement, Utc::now())
+        .replace(
+            &id,
+            &expected,
+            replacement,
+            Some(&user.identity),
+            Utc::now(),
+        )
         .await?;
+    Ok(project_with_etag_response(StatusCode::OK, project))
+}
+
+/// The caller becomes the user the project's GitHub-started runs act for
+/// when the sender is not a Fabro user. Nobody can name someone else.
+async fn take_project_run_as(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_path_id(id)?;
+    let run_as = ActingUser::new(user.identity.clone(), user.login.clone());
+    let project = state.project_store().set_run_as(&id, Some(&run_as)).await?;
+    Ok(project_with_etag_response(StatusCode::OK, project))
+}
+
+/// Clear the project's run-as user, for that user or an admin.
+async fn clear_project_run_as(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_path_id(id)?;
+    let Some(current) = state.project_store().get(&id).await? else {
+        return Err(ApiError::not_found(format!("project not found: {id}")));
+    };
+    let is_run_as = current
+        .run_as
+        .as_ref()
+        .is_none_or(|run_as| run_as.identity == user.identity);
+    if !is_run_as && !permissions::is_admin(&state, &user).await? {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "only the project's run-as user or an admin can clear it",
+            "project_run_as_forbidden",
+        ));
+    }
+    let project = state.project_store().set_run_as(&id, None).await?;
     Ok(project_with_etag_response(StatusCode::OK, project))
 }
 
@@ -361,20 +415,25 @@ async fn create_project_run(
         trigger,
     };
     let Some(reference) = request.planned_item else {
-        return Ok(launch_project_run(state, &project, launch, actor, headers)
-            .await
-            .1);
+        let acting_user = acting_user::start_change(&state, &actor).await;
+        return Ok(
+            launch_project_run(state, &project, launch, actor, acting_user, headers)
+                .await
+                .1,
+        );
     };
     let item =
         planned_items::prepare_launch(&state, &project, &actor, reference, &mut launch).await?;
     // On its own task: a client that goes away must not leave a run that was
     // started and not linked.
+    let acting_user = acting_user::start_change(&state, &actor).await;
     let starting = tokio::spawn(async move {
         let (run_id, response) = Box::pin(launch_project_run(
             Arc::clone(&state),
             &project,
             launch,
             actor,
+            acting_user,
             headers,
         ))
         .await;
@@ -408,12 +467,13 @@ pub(in crate::server) struct ProjectLaunch {
 /// Start `launch` on `project`: check the workflow and its inputs against the
 /// catalog, materialize it with the workflow files pinned to the default
 /// branch commit the catalog was read at, create the run and queue it to
-/// start.
+/// start, acting for `acting_user`.
 pub(in crate::server) async fn launch_project_run(
     state: Arc<AppState>,
     project: &Project,
     launch: ProjectLaunch,
     actor: fabro_types::Principal,
+    acting_user: ActingUserChange,
     headers: HeaderMap,
 ) -> (Option<RunId>, Response) {
     match prepare_project_run(&state, project, launch).await {
@@ -431,7 +491,8 @@ pub(in crate::server) async fn launch_project_run(
             .await;
             if response.status().is_success() {
                 if let Err(err) =
-                    lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await
+                    lifecycle::queue_run_start(state.as_ref(), run_id, false, actor, acting_user)
+                        .await
                 {
                     tracing::warn!(
                         %run_id,

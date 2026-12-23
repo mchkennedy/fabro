@@ -1,3 +1,4 @@
+pub(crate) mod acp;
 pub(crate) mod artifact;
 pub(crate) mod auth;
 pub(crate) mod cli_reference;
@@ -23,6 +24,7 @@ pub(crate) mod server;
 pub(crate) mod system;
 pub(crate) mod uninstall;
 pub(crate) mod upgrade;
+pub(crate) mod user;
 pub(crate) mod validate;
 pub(crate) mod variable;
 pub(crate) mod version;

@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use fabro_types::AgentBackend;
 use fabro_types::settings::run::{AcpAgentSettings, RunAgentSettings};
 
 use crate::error::AcpError;
+use crate::launch;
 
 /// How an ACP agent is started: its program, arguments and the environment
 /// its config adds; and the model and reasoning effort its settings ask its
@@ -28,13 +28,7 @@ impl AcpCommand {
     /// `backend = "acp"` and name one. `None` keeps the caller on the API: a
     /// run on ACP that names no agent here leaves each node to name its own.
     pub fn for_run(agent: &RunAgentSettings) -> Result<Option<Self>, AcpError> {
-        if agent.backend != Some(AgentBackend::Acp) {
-            return Ok(None);
-        }
-        agent
-            .acp
-            .as_ref()
-            .filter(|acp| acp.names_agent())
+        launch::run_agent_settings(agent)
             .map(Self::from_settings)
             .transpose()
     }
@@ -102,6 +96,7 @@ impl AcpCommand {
 
 #[cfg(test)]
 mod tests {
+    use fabro_types::AgentBackend;
     use fabro_types::settings::run::AcpStdioConfig;
 
     use super::*;

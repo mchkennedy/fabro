@@ -81,6 +81,7 @@ import {
 import { costSourceTag, hasUsage, usageTokenBuckets } from "../lib/usage";
 import { plural } from "../lib/plural";
 import {
+  acpModelNamesOf,
   acpTranscriptOf,
   agentEnvelopesOf,
   commandOutcomeOf,
@@ -1024,12 +1025,19 @@ function StageUsageRows({ usage }: { usage: Usage }) {
 export function ModelUsagePopover({
   providerUsed,
   usage,
+  acpModelNames,
 }: {
   providerUsed: StageModelUsage;
   usage: Usage;
+  /** The model names the stage's ACP session was selected on or reported. */
+  acpModelNames?: ReadonlySet<string>;
 }) {
-  // On ACP the agent owns its model: the stage names the agent's program.
+  // On ACP the agent owns its model: the stage names the model the agent
+  // was selected on or reported, or until then the agent's program.
   const acp = isAcpModelUsage(providerUsed);
+  const namesModel =
+    !acp ||
+    (providerUsed.model != null && (acpModelNames?.has(providerUsed.model) ?? false));
   return (
     <>
       <PopoverHeader>{acp ? "Agent" : "Model"}</PopoverHeader>
@@ -1042,7 +1050,7 @@ export function ModelUsagePopover({
           )
         )}
         {providerUsed.model && (
-          <PopoverRow label={acp ? "Agent" : "Model"}>
+          <PopoverRow label={namesModel ? "Model" : "Agent"}>
             <span className="break-all font-mono">{providerUsed.model}</span>
           </PopoverRow>
         )}
@@ -2256,6 +2264,10 @@ function EventsToolbar({
     () => formatStageModelUsageLabel(providerUsed),
     [providerUsed],
   );
+  const acpModelNames = useMemo(
+    () => (isAcpModelUsage(providerUsed) ? acpModelNamesOf(events) : undefined),
+    [providerUsed, events],
+  );
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3">
@@ -2308,7 +2320,11 @@ function EventsToolbar({
             showFilters ? "" : "ml-auto"
           }`}
           content={
-            <ModelUsagePopover providerUsed={providerUsed} usage={usage} />
+            <ModelUsagePopover
+              providerUsed={providerUsed}
+              usage={usage}
+              acpModelNames={acpModelNames}
+            />
           }
         >
           <CpuChipIcon className="size-3.5" aria-hidden="true" />

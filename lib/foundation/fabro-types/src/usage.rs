@@ -29,6 +29,11 @@ pub struct ModelRef {
 }
 
 impl ModelRef {
+    /// The provider every ACP stage's usage is grouped under. An agent's
+    /// usage is billed by the agent (often on a subscription), so it never
+    /// merges with API usage of the same model name.
+    pub const ACP_PROVIDER: &'static str = "acp";
+
     #[must_use]
     pub fn new(provider: ProviderId, model_id: ModelId) -> Self {
         Self {
@@ -36,6 +41,19 @@ impl ModelRef {
             model_id,
             speed: None,
         }
+    }
+
+    /// The identity of usage an ACP agent reported: provider `acp` and the
+    /// model the agent named, or its program when it named none.
+    #[must_use]
+    pub fn acp(model: &str) -> Self {
+        Self::new(ProviderId::new(Self::ACP_PROVIDER), ModelId::new(model))
+    }
+
+    /// Whether this is an ACP agent's identity ([`ModelRef::acp`]).
+    #[must_use]
+    pub fn is_acp(&self) -> bool {
+        self.provider.as_str() == Self::ACP_PROVIDER
     }
 
     #[must_use]

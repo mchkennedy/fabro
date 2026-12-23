@@ -65,7 +65,11 @@ fn session_detail_round_trips_active_turn_and_last_seq() {
             status: SessionStatus::Running,
             model: Some("gpt-5.4".to_string()),
             provider: Some(lithos_llm::catalog::builtin::openai()),
-            backend: None,
+            backend: Some(fabro_types::AgentBackend::Acp),
+            owner: Some(fabro_types::ActingUser {
+                identity: fabro_types::IdpIdentity::new("https://github.com", "1001").unwrap(),
+                login:    "alice".to_string(),
+            }),
             active_turn: Some(SessionTurn {
                 id:         turn_id,
                 started_at: turn_started_at,
@@ -84,6 +88,7 @@ fn session_detail_round_trips_active_turn_and_last_seq() {
         "the conversation stays in the server's session record"
     );
     assert_eq!(value["last_seq"], 7);
+    assert_eq!(value["owner"]["login"], "alice");
 
     let round_trip: ApiSessionDetail =
         serde_json::from_value(value.clone()).expect("detail should deserialize");

@@ -27,9 +27,9 @@
 use std::sync::Arc;
 
 use fabro_types::{
-    AgentBackend, ArtifactSource, BlobHash, DiffSummary, GitIdentity, PairId, PairTarget,
-    Principal, PullRequestCreationId, PullRequestLink, RunControlAction, RunId, RunNoticeLevel,
-    RunSpec, RunStatus,
+    ActingUser, AgentBackend, ArtifactSource, BlobHash, DiffSummary, GitIdentity, PairId,
+    PairTarget, Principal, PullRequestCreationId, PullRequestLink, RunControlAction, RunId,
+    RunNoticeLevel, RunSpec, RunStatus,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -356,19 +356,40 @@ pub enum RunLifecycleKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunLifecycleRecord {
     /// Which transition this is. Named apart from the record's `kind` tag.
-    pub transition: RunLifecycleKind,
+    pub transition:  RunLifecycleKind,
     /// The status the transition leads to, for a transition that is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status:     Option<RunStatus>,
+    pub status:      Option<RunStatus>,
     /// Why: a denial's reason, a failure's message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason:     Option<String>,
+    pub reason:      Option<String>,
     /// What made the run runnable, or whether a start request is a resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source:     Option<String>,
+    pub source:      Option<String>,
     /// The control a `*_requested` transition asks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action:     Option<RunControlAction>,
+    pub action:      Option<RunControlAction>,
+    /// On a `start_requested`, whether the start changes who the run acts
+    /// for. Absent (as on every record from before it existed) means
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_user: Option<ActingUserChange>,
+}
+
+/// What a start request does to the user a run acts for
+/// (`docs/plans/acp-user-credentials.md`, section 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum ActingUserChange {
+    /// The start was asked for by this user, or by nobody (`None`): the run
+    /// acts for them from now on.
+    Set {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<ActingUser>,
+    },
+    /// A start no one asked for (restart recovery, recovery from a store
+    /// failure) keeps whoever the run acted for.
+    Unchanged,
 }
 
 impl RunLifecycleRecord {
@@ -380,6 +401,7 @@ impl RunLifecycleRecord {
             reason: None,
             source: None,
             action: None,
+            acting_user: None,
         }
     }
 

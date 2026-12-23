@@ -3,7 +3,9 @@ import TestRenderer from "react-test-renderer";
 
 import type {
   RunUsage,
+  RunUsageStage,
   StageTiming,
+  Usage,
 } from "@qltysh/fabro-api-client";
 
 import { makeUsage } from "../lib/test-fixtures";
@@ -227,6 +229,255 @@ describe("RunUsage", () => {
     const footers = renderer.root.findAll((node) => node.type === "tfoot");
     const footerCells = footers[0].findAll((node) => node.type === "td");
     expect(textFromInstance(footerCells[4])).toBe("unknown");
+  });
+
+  describe("ACP stages", () => {
+    const ACP_MODEL = { provider: "acp", model_id: "claude-sonnet-5-5" };
+
+    function acpStage(usage: Usage, overrides: Partial<RunUsageStage> = {}): RunUsageStage {
+      return {
+        stage: { id: "review", name: "review" },
+        model: ACP_MODEL,
+        usage,
+        timing: stageTiming(5000),
+        state: "succeeded",
+        ...overrides,
+      };
+    }
+
+    /** The text of the main table's body row cells, by column. */
+    function rowCells(renderer: TestRenderer.ReactTestRenderer, row = 0): string[] {
+      const body = renderer.root.findAll((node) => node.type === "tbody")[0];
+      const tr = body.findAll((node) => node.type === "tr")[row];
+      return tr.findAll((node) => node.type === "td").map(textFromInstance);
+    }
+
+    function footerCells(renderer: TestRenderer.ReactTestRenderer): string[] {
+      const footer = renderer.root.findAll((node) => node.type === "tfoot")[0];
+      return footer.findAll((node) => node.type === "td").map(textFromInstance);
+    }
+
+    test("a finished ACP stage that reported nothing has a row naming its model", () => {
+      const renderer = renderUsage(
+        runUsage({
+          stages: [acpStage(makeUsage())],
+          totals: { timing: stageTiming(5000), usage: makeUsage() },
+        }),
+      );
+
+      const text = textFromNode(renderer.toJSON());
+      expect(text).not.toContain("No model usage");
+      const cells = rowCells(renderer);
+      expect(cells[0]).toBe("review");
+      expect(cells[1]).toContain("acp:claude-sonnet-5-5");
+      expect(cells[1]).toContain("ACP");
+      expect(cells[2]).toBe("not reported");
+      expect(cells[4]).toBe("not reported");
+      expect(text).not.toContain("0 / 0");
+      // No row reported tokens or a cost: the totals are dashes, with the note.
+      const footer = footerCells(renderer);
+      expect(footer[2]).toBe("—");
+      expect(footer[4]).toContain("—");
+      expect(footer[4]).toContain("Excludes 1 ACP stage that reported no cost.");
+    });
+
+    test("shows the tokens and the reported cost an agent sent", () => {
+      const usage = makeUsage({ input: 1200, output: 300 }, { usd_micros: 240000, source: "provider" });
+      const renderer = renderUsage(
+        runUsage({
+          stages: [acpStage(usage)],
+          totals: { timing: stageTiming(5000), usage },
+          by_model: [{ model: ACP_MODEL, stages: 1, usage }],
+        }),
+      );
+
+      const cells = rowCells(renderer);
+      expect(cells[2]).toContain("1.2k");
+      expect(cells[4]).toContain("$0.24");
+      expect(cells[4]).toContain("reported");
+      expect(footerCells(renderer)[4]).not.toContain("Excludes");
+    });
+
+    test("decides each cell on its own: tokens and no cost", () => {
+      const usage = makeUsage({ input: 1200, output: 300 });
+      const renderer = renderUsage(
+        runUsage({
+          stages: [acpStage(usage)],
+          totals: { timing: stageTiming(5000), usage },
+          by_model: [{ model: ACP_MODEL, stages: 1, usage }],
+        }),
+      );
+
+      const cells = rowCells(renderer);
+      expect(cells[2]).toContain("1.2k");
+      expect(cells[4]).toBe("not reported");
+      expect(textFromNode(renderer.toJSON())).not.toContain("unknown");
+    });
+
+    test("decides each cell on its own: a cost and no tokens", () => {
+      const usage = makeUsage({}, { usd_micros: 500000, source: "provider" });
+      const renderer = renderUsage(
+        runUsage({
+          stages: [acpStage(usage)],
+          totals: { timing: stageTiming(5000), usage },
+          by_model: [{ model: ACP_MODEL, stages: 1, usage }],
+        }),
+      );
+
+      const cells = rowCells(renderer);
+      expect(cells[2]).toBe("not reported");
+      expect(cells[4]).toContain("$0.50");
+      expect(cells[4]).toContain("reported");
+    });
+
+    test("an in-flight ACP row names its model and the cost reported so far", () => {
+      const usage = makeUsage({}, { usd_micros: 120000, source: "provider" });
+      const renderer = renderUsage(
+        runUsage({
+          stages: [acpStage(usage, { state: "running", started_at: new Date().toISOString() })],
+          totals: { timing: stageTiming(), usage },
+          by_model: [{ model: ACP_MODEL, stages: 1, usage }],
+        }),
+      );
+
+      const cells = rowCells(renderer);
+      expect(cells[1]).toContain("acp:claude-sonnet-5-5");
+      expect(cells[2]).toBe("not reported");
+      expect(cells[4]).toContain("$0.12");
+    });
+
+    test("totals sum the priced rows and say which ACP stages reported no cost", () => {
+      const priced = makeUsage({ input: 1200, output: 300 }, 240000);
+      const acp = makeUsage({ input: 500, output: 50 });
+      // The server's total has no cost: one part was unpriced.
+      const total = makeUsage({ input: 1700, output: 350 });
+      const renderer = renderUsage(
+        runUsage({
+          stages: [
+            {
+              stage: { id: "plan", name: "plan" },
+              model: { provider: "openai", model_id: "gpt-5.4" },
+              usage: priced,
+              timing: stageTiming(1000),
+              state: "succeeded",
+            },
+            acpStage(acp),
+          ],
+          totals: { timing: stageTiming(6000), usage: total },
+          by_model: [
+            { model: { provider: "openai", model_id: "gpt-5.4" }, stages: 1, usage: priced },
+            { model: ACP_MODEL, stages: 1, usage: acp },
+          ],
+        }),
+      );
+
+      const footer = footerCells(renderer);
+      expect(footer[2]).toContain("1.7k");
+      expect(footer[4]).toContain("$0.24");
+      expect(footer[4]).toContain("Excludes 1 ACP stage that reported no cost.");
+    });
+
+    test("totals stay unknown when an API row is unpriced", () => {
+      const unpriced = makeUsage({ input: 500, output: 50 });
+      const acp = makeUsage({ input: 100, output: 10 });
+      const total = makeUsage({ input: 600, output: 60 });
+      const renderer = renderUsage(
+        runUsage({
+          stages: [
+            {
+              stage: { id: "work", name: "work" },
+              model: { provider: "openai", model_id: "mystery" },
+              usage: unpriced,
+              timing: stageTiming(1000),
+              state: "succeeded",
+            },
+            acpStage(acp),
+          ],
+          totals: { timing: stageTiming(6000), usage: total },
+          by_model: [
+            { model: { provider: "openai", model_id: "mystery" }, stages: 1, usage: unpriced },
+            { model: ACP_MODEL, stages: 1, usage: acp },
+          ],
+        }),
+      );
+
+      expect(footerCells(renderer)[4]).toContain("unknown");
+    });
+
+    test("an ACP row and an API row of the same model name are told apart", () => {
+      const api = makeUsage({ input: 1200, output: 300 }, 240000);
+      const acp = makeUsage({ input: 500, output: 50 });
+      const apiModel = { provider: "anthropic", model_id: "claude-sonnet-5-5" };
+      const renderer = renderUsage(
+        runUsage({
+          stages: [
+            {
+              stage: { id: "plan", name: "plan" },
+              model: apiModel,
+              usage: api,
+              timing: stageTiming(1000),
+              state: "succeeded",
+            },
+            acpStage(acp),
+          ],
+          totals: { timing: stageTiming(6000), usage: makeUsage({ input: 1700, output: 350 }) },
+          by_model: [
+            { model: apiModel, stages: 1, usage: api },
+            { model: ACP_MODEL, stages: 1, usage: acp },
+          ],
+        }),
+      );
+
+      expect(rowCells(renderer, 0)[1]).toBe("anthropic:claude-sonnet-5-5");
+      expect(rowCells(renderer, 1)[1]).toContain("acp:claude-sonnet-5-5");
+      expect(rowCells(renderer, 1)[1]).toContain("ACP");
+    });
+  });
+
+  test("an in-flight API row with a model and no response yet shows dashes, not zeros", () => {
+    const renderer = renderUsage(
+      runUsage({
+        stages: [
+          {
+            stage: { id: "plan", name: "plan" },
+            model: { provider: "openai", model_id: "gpt-5.4" },
+            usage: makeUsage(),
+            timing: stageTiming(),
+            started_at: new Date().toISOString(),
+            state: "running",
+          },
+        ],
+      }),
+    );
+
+    const body = renderer.root.findAll((node) => node.type === "tbody")[0];
+    const cells = body.findAll((node) => node.type === "td").map(textFromInstance);
+    expect(cells[1]).toBe("openai:gpt-5.4");
+    expect(cells[2]).toBe("— / —");
+    expect(cells[4]).toBe("—");
+  });
+
+  test("a finished row whose cost is exactly zero has usage and shows", () => {
+    const free = makeUsage({}, 0);
+    const renderer = renderUsage(
+      runUsage({
+        stages: [
+          {
+            stage: { id: "free", name: "free" },
+            model: { provider: "openai", model_id: "gpt-5.4" },
+            usage: free,
+            timing: stageTiming(1000),
+            state: "succeeded",
+          },
+        ],
+        totals: { timing: stageTiming(1000), usage: free },
+        by_model: [{ model: { provider: "openai", model_id: "gpt-5.4" }, stages: 1, usage: free }],
+      }),
+    );
+
+    const text = textFromNode(renderer.toJSON());
+    expect(text).not.toContain("No model usage");
+    expect(text).toContain("$0.00");
   });
 
   test("keeps the empty state for runs with no stages", () => {

@@ -8,6 +8,7 @@ use crate::shared::print_json_pretty;
 #[cfg(feature = "sleep_inhibitor")]
 use crate::sleep_inhibitor;
 
+mod acp_snapshot;
 pub(crate) mod ask;
 pub(crate) mod attach;
 pub(crate) mod checkpoints;
@@ -116,6 +117,7 @@ pub(crate) async fn dispatch(
             run_id,
             mode,
             fabro_home,
+            dev_token_only,
         }) => {
             let mcp_token = worker_credentials
                 .mcp_token
@@ -135,6 +137,7 @@ pub(crate) async fn dispatch(
                     run_dir,
                     mode,
                     fabro_home,
+                    dev_token_only,
                     &worker_token,
                     mcp_token.as_deref(),
                 )

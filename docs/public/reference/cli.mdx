@@ -44,7 +44,7 @@ type = "http"
 url = "https://fabro.example.com/api/v1"
 ```
 
-`[cli.exec]` config applies to `fabro exec`. `[run.model]` sets the default workflow model/provider for commands like `fabro run` and `fabro preflight`. `[cli.target]` stores connection info for commands that can target a remote Fabro server.
+`[cli.exec]` config applies to `fabro exec`. `[run.model]` sets the default workflow model/provider for commands like `fabro run` and `fabro preflight`. On a server, **Settings > Models** can override it from the web until the model the file names changes; `fabro model list` marks the server's default model `(default)`. `[cli.target]` stores connection info for commands that can target a remote Fabro server.
 
 `fabro model` uses `[cli.target]` by default when no explicit `--storage-dir` is passed. `fabro exec` remains a direct session unless you select a server with `--server` or `FABRO_SERVER`, even if `[cli.target]` is configured.
 
@@ -91,6 +91,7 @@ fabro [OPTIONS] [COMMAND]
 
 | Command | Description |
 | --- | --- |
+| `fabro acp` | Manage your own ACP agent credentials |
 | `fabro approve` | Approve a pending run for execution |
 | `fabro archive` | Mark terminal runs as archived (reviewed, no further action needed). Archived runs are hidden from default listings |
 | `fabro artifact` | Inspect and copy run artifacts (screenshots, reports, traces) |
@@ -134,11 +135,85 @@ fabro [OPTIONS] [COMMAND]
 | `fabro unarchive` | Restore archived runs to their prior terminal status |
 | `fabro uninstall` | Uninstall Fabro from this machine |
 | `fabro upgrade` | Upgrade fabro to the latest version |
+| `fabro user` | Manage the server's users |
 | `fabro validate` | Validate a workflow |
 | `fabro variable` | Manage server-owned variables |
 | `fabro version` | Show client and server version information |
 | `fabro wait` | Block until a workflow run completes |
 | `fabro workflow` | Workflow operations |
+
+### `fabro acp`
+
+Manage your own ACP agent credentials
+
+```bash
+fabro acp [OPTIONS] <COMMAND>
+```
+
+#### Options
+
+| Option | Description |
+| --- | --- |
+| `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
+
+#### Subcommands
+
+| Command | Description |
+| --- | --- |
+| `fabro acp credentials` | Your own credentials for ACP agents, which runs that act for you use |
+
+#### `fabro acp credentials`
+
+Your own credentials for ACP agents, which runs that act for you use
+
+```bash
+fabro acp credentials [OPTIONS] <COMMAND>
+```
+
+#### Subcommands
+
+| Command | Description |
+| --- | --- |
+| `fabro acp credentials list` | List each agent's credential slots, which you set, and whether it can start for you |
+| `fabro acp credentials remove` | Delete every value you stored for an agent |
+| `fabro acp credentials set` | Store your value for one of an agent's credential slots, read from stdin (or a prompt when stdin is a terminal) |
+
+##### `fabro acp credentials list`
+
+List each agent's credential slots, which you set, and whether it can start for you
+
+```bash
+fabro acp credentials list [OPTIONS]
+```
+
+##### `fabro acp credentials remove`
+
+Delete every value you stored for an agent
+
+```bash
+fabro acp credentials remove [OPTIONS] <AGENT>
+```
+
+#### Arguments
+
+| Name | Description |
+| --- | --- |
+| `AGENT` | The agent's id |
+
+##### `fabro acp credentials set`
+
+Store your value for one of an agent's credential slots, read from stdin (or a prompt when stdin is a terminal)
+
+```bash
+fabro acp credentials set [OPTIONS] <AGENT> <NAME>
+```
+
+#### Arguments
+
+| Name | Description |
+| --- | --- |
+| `AGENT` | The agent's id, as `fabro acp credentials list` shows it |
+| `NAME` | The slot's name, such as CLAUDE_CODE_OAUTH_TOKEN |
 
 ### `fabro approve`
 
@@ -565,8 +640,8 @@ fabro init [OPTIONS] [PATH]
 | `--dry-run` | Show what would be written without writing it |
 | `--force` | Overwrite files that already exist |
 | `--gates <gates>` | Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate |
-| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
 | `--pack <pack>` | Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests, review and release. Asked interactively when omitted in a terminal; otherwise `minimal` |
+| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: auto-merge (the default), ready or draft |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
 | `--stack <stack>` | Use this stack's usual commands instead of detecting them: rust, node, python, go or generic |
 | `-y, --yes` | Accept detected settings without asking |
@@ -1084,8 +1159,8 @@ fabro repo init [OPTIONS] [PATH]
 | `--dry-run` | Show what would be written without writing it |
 | `--force` | Overwrite files that already exist |
 | `--gates <gates>` | Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate |
-| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
 | `--pack <pack>` | Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests, review and release. Asked interactively when omitted in a terminal; otherwise `minimal` |
+| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: auto-merge (the default), ready or draft |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
 | `--stack <stack>` | Use this stack's usual commands instead of detecting them: rust, node, python, go or generic |
 | `-y, --yes` | Accept detected settings without asking |
@@ -1704,6 +1779,78 @@ fabro upgrade [OPTIONS]
 | `--dry-run` | Preview what would happen without making changes |
 | `--force` | Upgrade even if already on the target version |
 | `--prerelease` | Include prereleases (alpha, beta, rc) when selecting the latest version |
+
+### `fabro user`
+
+Manage the server's users
+
+```bash
+fabro user [OPTIONS] <COMMAND>
+```
+
+#### Options
+
+| Option | Description |
+| --- | --- |
+| `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
+
+#### Subcommands
+
+| Command | Description |
+| --- | --- |
+| `fabro user admin` | Grant or revoke admin (admin only) |
+| `fabro user list` | List the server's users and who is an admin (admin only) |
+
+#### `fabro user admin`
+
+Grant or revoke admin (admin only)
+
+```bash
+fabro user admin [OPTIONS] <COMMAND>
+```
+
+#### Subcommands
+
+| Command | Description |
+| --- | --- |
+| `fabro user admin grant` | Make a user an admin |
+| `fabro user admin revoke` | Stop a user being an admin by row |
+
+##### `fabro user admin grant`
+
+Make a user an admin
+
+```bash
+fabro user admin grant [OPTIONS] <LOGIN>
+```
+
+#### Arguments
+
+| Name | Description |
+| --- | --- |
+| `LOGIN` | The user's login, as `fabro user list` shows it |
+
+##### `fabro user admin revoke`
+
+Stop a user being an admin by row
+
+```bash
+fabro user admin revoke [OPTIONS] <LOGIN>
+```
+
+#### Arguments
+
+| Name | Description |
+| --- | --- |
+| `LOGIN` | The user's login, as `fabro user list` shows it |
+
+#### `fabro user list`
+
+List the server's users and who is an admin (admin only)
+
+```bash
+fabro user list [OPTIONS]
+```
 
 ### `fabro validate`
 

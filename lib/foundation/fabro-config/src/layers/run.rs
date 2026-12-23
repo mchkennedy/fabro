@@ -148,11 +148,16 @@ pub enum RunGoalLayer {
 )]
 #[serde(deny_unknown_fields)]
 pub struct RunModelLayer {
-    /// Provider name for workflow model selection.
+    /// Provider name for workflow model selection. On a server, a default
+    /// model chosen in Settings → Models replaces `provider` and `name`;
+    /// changing either here clears that choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[option(value_type = "string")]
     pub provider:  Option<String>,
-    /// Model name for workflow runs.
+    /// Model name for workflow runs: the model a stage uses when the stage,
+    /// the launch flags, the graph's `default_model` and `workflow.toml` name
+    /// none. With neither `name` nor `provider`, the default model of the
+    /// highest-priority provider that has a working key is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[option(value_type = "string")]
     pub name:      Option<String>,

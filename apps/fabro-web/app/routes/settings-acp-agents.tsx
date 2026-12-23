@@ -7,6 +7,7 @@ import { EllipsisVerticalIcon } from "@heroicons/react/20/solid";
 import {
   RunAgentBackend,
   type AcpAgent,
+  type AcpCredentialStatus,
   type RunAgentDefault,
 } from "@qltysh/fabro-api-client";
 
@@ -17,6 +18,7 @@ import {
   Panel,
   PanelSkeleton,
   Row,
+  AdminManagesNotice,
   SettingsPageIntro,
 } from "../components/settings-panel";
 import {
@@ -26,12 +28,14 @@ import {
   PRIMARY_BUTTON_CLASS,
   SECONDARY_BUTTON_CLASS,
 } from "../components/ui";
+import { AcpCredentialNotices } from "../components/acp-credential-notices";
 import { useToast } from "../components/toast";
 import { removeAcpAgentFromList } from "../lib/acp-agent-cache";
 import { ApiError, acpAgentsApi, apiData } from "../lib/api-client";
+import { useMayConfigureServer } from "../lib/flags";
 import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
 import { queryKeys } from "../lib/query-keys";
-import { useAcpAgents, useRunAgentDefault } from "../lib/queries";
+import { useAcpAgents, useRunAgentDefault, useUserAcpCredentials } from "../lib/queries";
 
 const MENU_ITEM_CLASS =
   "flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-fg-3 transition-colors data-focus:bg-overlay data-focus:text-fg data-focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60";
@@ -57,6 +61,8 @@ export default function SettingsAcpAgents() {
   return (
     <div className="space-y-6">
       <SettingsPageIntro description={DESCRIPTION} action={<NewAgentButton />} />
+      <AdminManagesNotice what="ACP agents and the default agent for runs" />
+      <AcpCredentialNotices />
       {runDefault.data && (agents.data || agents.error) ? (
         <RunAgentDefaultPanel
           key={runDefaultKey(runDefault.data)}
@@ -90,6 +96,8 @@ export default function SettingsAcpAgents() {
 }
 
 function NewAgentButton() {
+  const mayConfigure = useMayConfigureServer();
+  if (!mayConfigure) return null;
   return (
     <Link to="/settings/acp-agents/new" className={NEW_BUTTON_CLASS}>
       <PlusIcon className="size-3.5" aria-hidden="true" />
@@ -126,6 +134,7 @@ function RunAgentDefaultPanel({
   const [pending, setPending] = useState<"save" | "reset" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const mayConfigure = useMayConfigureServer();
   const fromFile = current.source === "settings_file";
   const missingAgent = backend === RunAgentBackend.ACP && agentId === "";
   // When settings.toml already satisfies `backend = "acp"` with an inline
@@ -135,7 +144,7 @@ function RunAgentDefaultPanel({
     fromFile && missingAgent && Boolean(current.acp_command);
   const unchanged = backend === current.backend && agentId === (current.acp_agent_id ?? "");
   // A value from settings.toml can be saved as is: that pins it on the server.
-  const canSave = pending === null && !missingAgent && (fromFile || !unchanged);
+  const canSave = mayConfigure && pending === null && !missingAgent && (fromFile || !unchanged);
   // Keep a stored id selectable even if the catalog no longer lists it.
   const unknownAgentId = agentId !== "" && !agents.some((agent) => agent.id === agentId);
 
@@ -192,7 +201,7 @@ function RunAgentDefaultPanel({
           onChange={(e) =>
             setBackend(e.target.value === RunAgentBackend.ACP ? RunAgentBackend.ACP : RunAgentBackend.API)
           }
-          disabled={pending !== null}
+          disabled={!mayConfigure || pending !== null}
           className={INPUT_CLASS}
         >
           <option value={RunAgentBackend.API}>API</option>
@@ -209,7 +218,7 @@ function RunAgentDefaultPanel({
             aria-label="Default ACP agent"
             value={agentId}
             onChange={(e) => setAgentId(e.target.value)}
-            disabled={pending !== null}
+            disabled={!mayConfigure || pending !== null}
             className={INPUT_CLASS}
           >
             <option value="">None</option>
@@ -263,6 +272,7 @@ function RunAgentDefaultPanel({
           <ErrorMessage message={error} />
         </div>
       ) : null}
+      {mayConfigure ? (
       <div className="flex items-center justify-end gap-3 px-4 py-3.5">
         {fromFile ? null : (
           <button
@@ -278,6 +288,7 @@ function RunAgentDefaultPanel({
           {pending === "save" ? "Saving…" : "Save"}
         </button>
       </div>
+      ) : null}
     </Panel>
   );
 }
@@ -293,6 +304,9 @@ function AcpAgentsPanel({
   const toast = useToast();
   const [pendingDelete, setPendingDelete] = useState<AcpAgent | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const yourCredentials = useUserAcpCredentials();
+  const yourStatus = (id: string) =>
+    yourCredentials.data?.data.find((entry) => entry.agent_id === id)?.status;
 
   async function confirmDelete() {
     if (!pendingDelete) return;
@@ -349,6 +363,7 @@ function AcpAgentsPanel({
               key={agent.id}
               agent={agent}
               isDefault={agent.id === defaultAgentId}
+              yourStatus={yourStatus(agent.id)}
               disabled={deleting}
               onDelete={() => setPendingDelete(agent)}
             />
@@ -379,11 +394,14 @@ function AcpAgentsPanel({
 function AcpAgentRow({
   agent,
   isDefault,
+  yourStatus,
   disabled,
   onDelete,
 }: {
   agent: AcpAgent;
   isDefault: boolean;
+  /** Whether the agent can start for the reader; absent while loading. */
+  yourStatus?: AcpCredentialStatus;
   disabled: boolean;
   onDelete: () => void;
 }) {
@@ -425,6 +443,18 @@ function AcpAgentRow({
         ) : (
           <Muted>Options not detected</Muted>
         )}
+        {yourStatus && agent.credentials === "per_user" ? (
+          <div className="mt-0.5 truncate">
+            Your credentials{" "}
+            {yourStatus === "available" ? (
+              <span className="text-fg-2">connected</span>
+            ) : (
+              <Link to="/profile/acp-credentials" className="text-teal-300 hover:underline">
+                missing
+              </Link>
+            )}
+          </div>
+        ) : null}
       </div>
       <RowMenu agent={agent} disabled={disabled} onDelete={onDelete} />
     </div>
@@ -440,6 +470,8 @@ function RowMenu({
   disabled: boolean;
   onDelete: () => void;
 }) {
+  const mayConfigure = useMayConfigureServer();
+  if (!mayConfigure) return null;
   return (
     <Menu as="div" className="relative inline-block">
       <MenuButton

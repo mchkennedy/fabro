@@ -463,8 +463,8 @@ impl Projector {
 
     /// One view pass for the run. Passes over one run run one at a time.
     pub async fn project_run(&self, run_id: RunId) -> Result<PassReport, ProjectError> {
-        // The pass holds the run's whole fold state across awaits; boxed, it
-        // does not make every caller's future as large.
+        // The pass holds a whole run view across its awaits; boxing it keeps
+        // every caller's future small.
         Box::pin(self.project_run_pass(run_id)).await
     }
 

@@ -12,9 +12,27 @@
 # report what Claude Code reports around its answer: its slash commands, a
 # Read call created with an empty input and given its input and result as
 # updates, and a usage_update with the context window and the model.
+# ACP_ENV_RECORD, when set, gets a JSON object of the variables
+# ACP_ENV_RECORD_KEYS names (comma-separated) that are set, and HOME, when
+# the agent starts; each is printed to stderr too, so a test can see it
+# masked.
+# ACP_COST, a number of US dollars, makes each turn send a usage_update with
+# the session's cumulative cost: that many dollars per turn so far.
 import json
 import os
 import sys
+
+if os.environ.get("ACP_ENV_RECORD"):
+    _keys = [
+        key.strip()
+        for key in os.environ.get("ACP_ENV_RECORD_KEYS", "").split(",")
+        if key.strip()
+    ] + ["HOME"]
+    _snapshot = {key: os.environ[key] for key in _keys if key in os.environ}
+    with open(os.environ["ACP_ENV_RECORD"], "w", encoding="utf-8") as _record:
+        _record.write(json.dumps(_snapshot, sort_keys=True))
+    for _key, _value in _snapshot.items():
+        print(f"{_key}={_value}", file=sys.stderr, flush=True)
 
 SESSION = "sess-1"
 MODELS = json.loads(os.environ.get("ACP_MODELS", "[]"))
@@ -107,6 +125,11 @@ def prompt_turn(message):
     TURNS["count"] += 1
     if os.environ.get("ACP_TELEMETRY"):
         telemetry(TURNS["count"])
+    if os.environ.get("ACP_COST"):
+        update({
+            "sessionUpdate": "usage_update", "used": 100 * TURNS["count"], "size": 200000,
+            "cost": {"amount": float(os.environ["ACP_COST"]) * TURNS["count"], "currency": "USD"},
+        })
     send({
         "jsonrpc": "2.0",
         "method": "session/update",

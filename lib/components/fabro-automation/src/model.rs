@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use croner::Cron;
 use croner::errors::CronError;
 use croner::parser::{CronParser, Seconds, Year};
-use fabro_types::{GitRunTarget, RunTarget};
+use fabro_types::{ActingUser, GitRunTarget, RunTarget};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -44,6 +44,11 @@ pub struct Automation {
     /// Most recent scheduler failure. Runtime status is not part of the
     /// optimistic-concurrency revision.
     pub last_error:      Option<String>,
+    /// The user its scheduled runs act for, whose own credentials its ACP
+    /// stages use. Like `last_error`, not part of the revision: taking or
+    /// clearing it is not an edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner:           Option<ActingUser>,
     pub target:          RunTarget,
     pub workflow:        String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +145,7 @@ impl Automation {
             description: replace.description,
             environment_id: replace.environment_id,
             last_error: None,
+            owner: None,
             target: replace.target,
             workflow: replace.workflow,
             workflow_source: replace.workflow_source,

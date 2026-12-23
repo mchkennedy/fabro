@@ -104,6 +104,8 @@ const BOARD_REFRESH_EVENTS = new Set([
 ]);
 
 mock.module("../lib/queries", () => ({
+  useRunAgentDefault: () => ({ data: undefined }),
+  useUserAcpCredentials: () => ({ data: undefined }),
   useProjects: () => ({ data: { data: [] }, isLoading: false }),
   useRunPullRequest: () => ({ data: null, isLoading: false }),
   useAllRuns: (...args: unknown[]) => {

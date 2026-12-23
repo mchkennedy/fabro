@@ -313,11 +313,16 @@ export function createAskFabroAdapter(
       }
 
       // Propagate any error from the stream task. If the cached session was
-      // pruned server-side, clear it so the next turn creates a fresh session.
+      // pruned server-side, or is an ACP session someone else owns (its agent
+      // runs on their credentials), clear it so the next turn creates a
+      // fresh session of the viewer's own.
       try {
         await streamPromise;
       } catch (error) {
-        if (error instanceof ApiError && error.status === 404) {
+        if (
+          error instanceof ApiError &&
+          (error.status === 404 || error.status === 403)
+        ) {
           persisted.clear(options.runId);
           sessionId = null;
         }

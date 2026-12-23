@@ -56,6 +56,32 @@ fn automation_response_round_trips_public_json_shape() {
 }
 
 #[test]
+fn an_automations_owner_round_trips_public_json_shape() {
+    let value = json!({
+        "id": "nightly-deps",
+        "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "name": "Nightly dependency update",
+        "description": null,
+        "environment_id": "daytona-smoke",
+        "last_error": null,
+        "owner": {
+            "identity": { "issuer": "https://github.com", "subject": "1001" },
+            "login": "alice"
+        },
+        "target": { "kind": "git", "repo": "fabro-sh/fabro", "branch": "main" },
+        "workflow": "dependency-update",
+        "triggers": []
+    });
+
+    let api: ApiAutomation = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        api.owner.as_ref().map(|owner| owner.login.as_str()),
+        Some("alice")
+    );
+    assert_eq!(serde_json::to_value(api).unwrap(), value);
+}
+
+#[test]
 fn create_automation_request_round_trips_public_json_shape() {
     let value = json!({
         "id": "nightly-deps",

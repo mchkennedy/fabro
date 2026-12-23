@@ -60,6 +60,8 @@ mock.module("@headlessui/react", () => ({
 }));
 
 mock.module("../lib/queries", () => ({
+  useRunAgentDefault: () => ({ data: undefined }),
+  useUserAcpCredentials: () => ({ data: undefined }),
   useAllRuns: () => ({ data: { data: currentBoardRuns }, isLoading: false }),
   useRunsPage: () => ({ data: null, isLoading: false }),
   useAuthConfig: () => ({ data: { methods: [] } }),

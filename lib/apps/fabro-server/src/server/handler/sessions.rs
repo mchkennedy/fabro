@@ -148,7 +148,7 @@ async fn list_run_sessions(
 }
 
 async fn create_run_session(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Path(run_id): Path<String>,
     Json(request): Json<CreateRunSessionRequest>,
@@ -163,8 +163,10 @@ async fn create_run_session(
     // A request that names a model is on the API. Otherwise a run whose
     // settings name an ACP agent gets its Ask Fabro sessions on that agent.
     if request.model.is_none() && request.provider.is_none() {
-        match acp::run_agent(&state, run_id).await {
-            Ok(Some(_)) => return acp::create_session(&state, run_id, request.title).await,
+        match acp::session_owner(&state, run_id, &user).await {
+            Ok(Some(owner)) => {
+                return acp::create_session(&state, run_id, request.title, owner).await;
+            }
             Ok(None) => {}
             Err(response) => return response,
         }
@@ -180,14 +182,22 @@ async fn create_run_session(
         }
     };
     let eligible = llm_result.provider_ids().into_iter().collect();
-    let (provider, model) = match canonical_session_model(
-        state.catalog().as_ref(),
-        &eligible,
-        request.model.as_deref(),
-        request.provider.as_ref(),
-    ) {
-        Ok(selection) => selection,
-        Err(err) => return err.into_response(),
+    // Given no model and no provider, a session uses the default model for
+    // runs, or the automatic choice when that is not ready.
+    let default = (request.model.is_none() && request.provider.is_none())
+        .then(|| state.default_model_for(&eligible).in_use)
+        .flatten();
+    let (provider, model) = match default {
+        Some(choice) => (choice.provider, choice.model.to_string()),
+        None => match canonical_session_model(
+            state.catalog().as_ref(),
+            &eligible,
+            request.model.as_deref(),
+            request.provider.as_ref(),
+        ) {
+            Ok(selection) => selection,
+            Err(err) => return err.into_response(),
+        },
     };
 
     let session_id = SessionId::new();
@@ -201,6 +211,7 @@ async fn create_run_session(
             model:    Some(model),
             provider: Some(provider),
             backend:  None,
+            owner:    None,
         }),
         now,
     )
@@ -390,7 +401,7 @@ async fn attach_session_events(
 }
 
 async fn submit_turn(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(request): Json<SubmitTurnRequest>,
@@ -403,6 +414,9 @@ async fn submit_turn(
         Ok(context) => context,
         Err(response) => return response,
     };
+    if let Err(err) = acp::ensure_owner(&state, &session, &user) {
+        return err.into_response();
+    }
     let input = request.input;
 
     let turn_id = match request.turn_id {
@@ -723,7 +737,17 @@ async fn build_agent(
     for issue in &llm_result.build_issues {
         warn!(provider = %issue.provider, error = %issue.cause, "LLM provider unavailable due to build issue");
     }
-    let (provider_id, model) = selected_session_model(&catalog, &llm_result, session)?;
+    let record = &session.record;
+    let default = (record.model.is_none() && record.provider.is_none())
+        .then(|| {
+            let eligible = llm_result.provider_ids().into_iter().collect();
+            state.default_model_for(&eligible).in_use
+        })
+        .flatten();
+    let (provider_id, model) = match default {
+        Some(choice) => (choice.provider, choice.model.to_string()),
+        None => selected_session_model(&catalog, &llm_result, session)?,
+    };
     if !llm_result.has_provider(&provider_id) {
         let message = format!("LLM credentials not configured for provider '{provider_id}'");
         return if session.record.model.is_some() {

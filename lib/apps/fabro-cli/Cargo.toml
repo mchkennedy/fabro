@@ -32,6 +32,8 @@ fabro-install = { path = "../../components/fabro-install" }
 fabro-interview = { path = "../../components/fabro-interview" }
 fabro-mcp-server = { path = "../fabro-mcp-server" }
 fabro-petri = { path = "../../components/fabro-petri" }
+fabro-acp-agent-store = { path = "../../components/fabro-acp-agent-store" }
+fabro-db = { path = "../../foundation/fabro-db" }
 fabro-manifest = { path = "../../components/fabro-manifest" }
 fabro-proc = { path = "../../foundation/fabro-proc" }
 fabro-scaffold = { path = "../../components/fabro-scaffold" }

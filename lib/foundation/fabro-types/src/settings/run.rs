@@ -1431,6 +1431,11 @@ pub struct AcpAgentSettings {
     /// An agent of the server's ACP agent catalog, by its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id:               Option<Box<str>>,
+    /// The catalog agent a resolved `id` named. Set by the settings resolver
+    /// alone, so a consumer of resolved settings (a run's pull request
+    /// text, Ask Fabro) can ask whether the agent can start for a user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_id:       Option<Box<str>>,
     /// The agent's default model, as one of the values the agent offers.
     /// A node's own `model` wins over it; absent leaves the agent's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1476,6 +1481,11 @@ pub struct AcpAgentCatalogEntry {
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only_mode:   Option<String>,
+    /// The agent's credential slots: each becomes a `$secret` reference to
+    /// the acting user's value in the catalog Petri is handed, never a
+    /// value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_env:   Vec<String>,
 }
 
 /// How Fabro offers its run tools to an ACP agent (`[run.agent.acp]

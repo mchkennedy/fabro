@@ -7,8 +7,8 @@ use fabro_db::DbPool;
 use fabro_types::settings::run::AcpAgentCatalogEntry;
 use fabro_types::{
     AcpAgentDefinition, AcpAgentDraft, AcpAgentFields, AcpAgentId, AcpAgentOptions,
-    AcpAgentReplace, AcpAgentRevision, AcpAgentView, AgentBackend, RunAgentDefaultSetting,
-    acp_agent_store,
+    AcpAgentReplace, AcpAgentRevision, AcpAgentView, AcpCredentialMode, AgentBackend,
+    RunAgentDefaultSetting, acp_agent_store,
 };
 use serde::de::DeserializeOwned;
 use sqlx::sqlite::SqliteRow;
@@ -111,9 +111,10 @@ impl AcpAgentStore {
             r"
             INSERT INTO acp_agents (
                 id, revision, display_name, description, command_json, env_json,
-                model, reasoning_effort, read_only_mode, detected_json
+                model, reasoning_effort, read_only_mode, detected_json,
+                credential_env_json, credentials
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO NOTHING
             ",
         )
@@ -127,6 +128,8 @@ impl AcpAgentStore {
         .bind(row.reasoning_effort)
         .bind(row.read_only_mode)
         .bind(row.detected_json)
+        .bind(row.credential_env_json)
+        .bind(row.credentials)
         .execute(&self.pool)
         .await?;
         if result.rows_affected() == 0 {
@@ -169,7 +172,9 @@ impl AcpAgentStore {
                 model = ?,
                 reasoning_effort = ?,
                 read_only_mode = ?,
-                detected_json = ?
+                detected_json = ?,
+                credential_env_json = ?,
+                credentials = ?
             WHERE id = ? AND revision = ?
             ",
         )
@@ -182,6 +187,8 @@ impl AcpAgentStore {
         .bind(row.reasoning_effort)
         .bind(row.read_only_mode)
         .bind(row.detected_json)
+        .bind(row.credential_env_json)
+        .bind(row.credentials)
         .bind(row.id)
         .bind(expected.as_str())
         .execute(&mut *transaction)
@@ -254,9 +261,10 @@ impl AcpAgentStore {
             r"
             INSERT INTO acp_agents (
                 id, revision, display_name, description, command_json, env_json,
-                model, reasoning_effort, read_only_mode, detected_json
+                model, reasoning_effort, read_only_mode, detected_json,
+                credential_env_json, credentials
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 revision = excluded.revision,
                 display_name = excluded.display_name,
@@ -266,7 +274,9 @@ impl AcpAgentStore {
                 model = excluded.model,
                 reasoning_effort = excluded.reasoning_effort,
                 read_only_mode = excluded.read_only_mode,
-                detected_json = excluded.detected_json
+                detected_json = excluded.detected_json,
+                credential_env_json = excluded.credential_env_json,
+                credentials = excluded.credentials
             ",
         )
         .bind(row.id)
@@ -279,6 +289,8 @@ impl AcpAgentStore {
         .bind(row.reasoning_effort)
         .bind(row.read_only_mode)
         .bind(row.detected_json)
+        .bind(row.credential_env_json)
+        .bind(row.credentials)
         .execute(&self.pool)
         .await?;
         self.write().defs.insert(id, definition.clone());
@@ -311,6 +323,46 @@ impl AcpAgentStore {
         }
         self.write().defs.remove(id);
         Ok(true)
+    }
+
+    /// Move the known account credentials in the stored agent `id`'s `env`
+    /// to credential slots, returning the values that were in `env`. Empty
+    /// when there were none (nothing is written then). The revision
+    /// changes; detected options are kept.
+    pub async fn take_shared_credentials(
+        &self,
+        id: &AcpAgentId,
+    ) -> Result<BTreeMap<String, String>, AcpAgentStoreError> {
+        let _mutation = self.mutations.lock().await;
+        let Some(current) = self.get(id) else {
+            return Err(AcpAgentStoreError::NotFound { id: id.clone() });
+        };
+        let mut fields = current.fields.clone();
+        let taken =
+            acp_agent_store::take_shared_credentials(&mut fields.env, &mut fields.credential_env);
+        if taken.is_empty() {
+            return Ok(taken);
+        }
+        let definition = definition_from_fields(id.clone(), fields, current.detected.clone())?;
+        let row = AcpAgentSqlRow::from_definition(&definition)?;
+        let result = sqlx::query(
+            r"
+            UPDATE acp_agents SET revision = ?, env_json = ?, credential_env_json = ?
+            WHERE id = ? AND revision = ?
+            ",
+        )
+        .bind(row.revision)
+        .bind(row.env_json)
+        .bind(row.credential_env_json)
+        .bind(row.id)
+        .bind(current.revision.as_str())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AcpAgentStoreError::NotFound { id: id.clone() });
+        }
+        self.write().defs.insert(id.clone(), definition);
+        Ok(taken)
     }
 
     /// Store what the agent `id` offered when its options were detected.
@@ -397,6 +449,7 @@ fn definition_from_fields(
     detected: Option<AcpAgentOptions>,
 ) -> Result<AcpAgentDefinition, AcpAgentStoreError> {
     acp_agent_store::validate_acp_agent_fields(&fields)?;
+    acp_agent_store::validate_acp_agent_credentials(&fields)?;
     let bytes = serde_json::to_vec(&fields).map_err(|source| AcpAgentStoreError::JsonEncode {
         field: "definition",
         source,
@@ -416,7 +469,8 @@ async fn load_definitions(
         r"
         SELECT
             id, revision, display_name, description, command_json, env_json,
-            model, reasoning_effort, read_only_mode, detected_json
+            model, reasoning_effort, read_only_mode, detected_json,
+            credential_env_json, credentials
         FROM acp_agents
         ORDER BY id
         ",
@@ -454,6 +508,17 @@ fn definition_from_row(row: &SqliteRow) -> Result<AcpAgentDefinition, AcpAgentSt
         model:            row.try_get("model")?,
         reasoning_effort: row.try_get("reasoning_effort")?,
         read_only_mode:   row.try_get("read_only_mode")?,
+        credential_env:   decode_json(
+            &id,
+            "credential_env_json",
+            &row.try_get::<String, _>("credential_env_json")?,
+        )?,
+        credentials:      {
+            let text = row.try_get::<String, _>("credentials")?;
+            AcpCredentialMode::from_str(&text).map_err(|_| AcpAgentStoreError::StoredDefault {
+                reason: format!("acp agent {id} has unknown credentials mode {text:?}"),
+            })?
+        },
     };
     acp_agent_store::validate_acp_agent_fields(&fields)?;
     let detected = row
@@ -533,36 +598,40 @@ async fn revision_mismatch_error(
 }
 
 struct AcpAgentSqlRow {
-    id:               String,
-    revision:         String,
-    display_name:     String,
-    description:      Option<String>,
-    command_json:     String,
-    env_json:         String,
-    model:            Option<String>,
-    reasoning_effort: Option<String>,
-    read_only_mode:   Option<String>,
-    detected_json:    Option<String>,
+    id:                  String,
+    revision:            String,
+    display_name:        String,
+    description:         Option<String>,
+    command_json:        String,
+    env_json:            String,
+    model:               Option<String>,
+    reasoning_effort:    Option<String>,
+    read_only_mode:      Option<String>,
+    detected_json:       Option<String>,
+    credential_env_json: String,
+    credentials:         &'static str,
 }
 
 impl AcpAgentSqlRow {
     fn from_definition(definition: &AcpAgentDefinition) -> Result<Self, AcpAgentStoreError> {
         let fields = &definition.fields;
         Ok(Self {
-            id:               definition.id.to_string(),
-            revision:         definition.revision.to_string(),
-            display_name:     fields.display_name.clone(),
-            description:      fields.description.clone(),
-            command_json:     encode_json("command_json", &fields.command)?,
-            env_json:         encode_json("env_json", &fields.env)?,
-            model:            fields.model.clone(),
-            reasoning_effort: fields.reasoning_effort.clone(),
-            read_only_mode:   fields.read_only_mode.clone(),
-            detected_json:    definition
+            id:                  definition.id.to_string(),
+            revision:            definition.revision.to_string(),
+            display_name:        fields.display_name.clone(),
+            description:         fields.description.clone(),
+            command_json:        encode_json("command_json", &fields.command)?,
+            env_json:            encode_json("env_json", &fields.env)?,
+            model:               fields.model.clone(),
+            reasoning_effort:    fields.reasoning_effort.clone(),
+            read_only_mode:      fields.read_only_mode.clone(),
+            detected_json:       definition
                 .detected
                 .as_ref()
                 .map(|detected| encode_json("detected_json", detected))
                 .transpose()?,
+            credential_env_json: encode_json("credential_env_json", &fields.credential_env)?,
+            credentials:         fields.credentials.as_str(),
         })
     }
 }

@@ -2286,6 +2286,8 @@ fn worker_command_sets_worker_args() {
         "resume".to_string(),
         "--fabro-home".to_string(),
         fabro_config::Home::from_env().root().display().to_string(),
+        // The dev token is this server's only sign-in method.
+        "--dev-token-only".to_string(),
     ]);
 }
 
@@ -9539,6 +9541,40 @@ async fn get_aggregate_usage_saturates_total_cost_across_models() {
     );
 }
 
+/// An ACP stage that reported tokens and no cost stays out of the
+/// aggregate, so the API spend it holds keeps its cost.
+#[test]
+fn aggregate_usage_keeps_api_spend_when_an_acp_stage_reports_no_cost() {
+    let mut accumulator = UsageAccumulator::default();
+    let api = test_priced_usage("gpt-5.4", 100, 10);
+    let rollup = |model: ModelRef, usage: Usage| fabro_types::usage_rollup::ProjectionUsageRollup {
+        stages:            Vec::new(),
+        totals:            usage,
+        by_model:          vec![fabro_types::usage_rollup::ProjectionUsageByModel {
+            model,
+            stages: 1,
+            usage,
+        }],
+        timing:            fabro_types::RunTiming::wall_only(1000),
+        usage_visit_count: 1,
+    };
+    accumulate_usage_rollup(&mut accumulator, &rollup(api.model.clone(), api.usage));
+    let unpriced = Usage::from(TokenCounts {
+        input: 50,
+        output: 5,
+        ..TokenCounts::default()
+    });
+    accumulate_usage_rollup(
+        &mut accumulator,
+        &rollup(ModelRef::acp("claude-sonnet-5-5"), unpriced),
+    );
+
+    assert_eq!(accumulator.total_runs, 2);
+    assert_eq!(accumulator.by_model.len(), 1, "no acp row");
+    let total = fabro_types::sum_usage(accumulator.by_model.values().map(|row| row.usage));
+    assert_eq!(total.cost, api.usage.cost);
+}
+
 #[test]
 fn aggregate_usage_counts_projection_rollup_usage_visits() {
     let mut accumulator = UsageAccumulator::default();
@@ -11626,4 +11662,327 @@ async fn diagnostics_passes_the_cloud_sandbox_check_with_only_a_boat_key() {
         .expect("cloud sandbox check should be present");
     assert_eq!(cloud_sandbox.status, CheckStatus::Pass);
     assert_eq!(cloud_sandbox.summary, "Boat configured");
+}
+
+/// The model and provider Petri lowered onto the admitted node named `name`.
+async fn admitted_node_model(
+    state: &AppState,
+    run_id: &str,
+    name: &str,
+) -> (Option<String>, Option<String>) {
+    fn find(value: &serde_json::Value, key: &str) -> Option<String> {
+        match value {
+            serde_json::Value::Object(map) => map
+                .get(key)
+                .and_then(|value| value.as_str().map(str::to_string))
+                .or_else(|| map.values().find_map(|value| find(value, key))),
+            serde_json::Value::Array(items) => items.iter().find_map(|value| find(value, key)),
+            _ => None,
+        }
+    }
+    let run_id: RunId = run_id.parse().unwrap();
+    let projection = state.load_run_projection(&run_id).await.unwrap();
+    let graphs =
+        fabro_petri::admission::load(&state.store_ref().blobs(), &projection.spec.admission)
+            .await
+            .unwrap();
+    let graph = serde_json::to_value(&graphs.graph).unwrap();
+    let node = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == name)
+        .unwrap_or_else(|| panic!("no admitted node {name}: {graph}"));
+    (find(node, "model"), find(node, "provider"))
+}
+
+/// Two providers ready, both with keys.
+fn two_provider_app_state() -> Arc<AppState> {
+    TestAppStateBuilder::new()
+        .env_lookup(|_| None)
+        .vault_entries([
+            (fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key"),
+            (
+                fabro_static::EnvVars::ANTHROPIC_API_KEY,
+                "test-anthropic-api-key",
+            ),
+        ])
+        .build()
+}
+
+async fn store_run_model_default(state: &AppState, provider: &str, model: &str) {
+    state
+        .run_model_default_store()
+        .set(
+            fabro_types::RunModelDefaultSetting {
+                provider: lithos_llm::catalog::ProviderId::new(provider),
+                model:    ModelId::new(model),
+            },
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    state.refresh_manifest_run_settings_from_catalogs();
+}
+
+async fn create_titled_run(app: &Router, source: &str, config: Option<&str>) -> String {
+    let mut intent = test_intent_with_bearer(app, "workflow.fabro", source, config, None).await;
+    intent["title"] = json!("A run");
+    let body = post_run_intent(app, intent).await;
+    body["id"].as_str().unwrap().to_string()
+}
+
+const TWO_MODEL_DOT: &str = r#"digraph Test {
+    graph [goal="Test"]
+    start [shape=Mdiamond]
+    a [shape=box, prompt="Do the work"]
+    b [shape=box, prompt="Check the work", model="gpt-5.4"]
+    exit  [shape=Msquare]
+    start -> a -> b -> exit
+}"#;
+
+/// The saved default reaches only the stages that name no model: a stage
+/// that names its own model keeps it and its own provider.
+#[tokio::test]
+async fn a_saved_default_model_reaches_only_stages_that_name_no_model() {
+    let state = two_provider_app_state();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+
+    let run_id = create_titled_run(&app, TWO_MODEL_DOT, None).await;
+    let (model, provider) = admitted_node_model(&state, &run_id, "a").await;
+    assert_eq!(
+        (model.as_deref(), provider.as_deref()),
+        (Some("claude-sonnet-5.5"), Some("anthropic")),
+        "the stage with no model gets the saved default"
+    );
+    let (model, provider) = admitted_node_model(&state, &run_id, "b").await;
+    assert_eq!(
+        (model.as_deref(), provider.as_deref()),
+        (Some("gpt-5.4"), Some("openai")),
+        "the stage that names its model keeps it and its own provider"
+    );
+
+    // A workflow whose workflow.toml names a model keeps its own.
+    let run_id = create_titled_run(
+        &app,
+        TWO_MODEL_DOT,
+        Some("_version = 1\n\n[run.model]\nname = \"gpt-5.4\"\n"),
+    )
+    .await;
+    let (model, _) = admitted_node_model(&state, &run_id, "a").await;
+    assert_eq!(model.as_deref(), Some("gpt-5.4"));
+}
+
+/// The file's `[run.model.controls]` were written for the file's model and
+/// do not follow the saved default onto the stages.
+#[tokio::test]
+async fn a_saved_default_model_drops_the_files_model_controls() {
+    let state = TestAppStateBuilder::new()
+        .env_lookup(|_| None)
+        .vault_entries([
+            (fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key"),
+            (
+                fabro_static::EnvVars::ANTHROPIC_API_KEY,
+                "test-anthropic-api-key",
+            ),
+        ])
+        .runtime_settings(
+            default_test_server_settings(),
+            "_version = 1\n\n[run.model]\nname = \"gpt-5.4\"\n\n[run.model.controls]\nreasoning_effort = \"xhigh\"\n"
+                .parse::<fabro_config::SettingsLayer>()
+                .unwrap()
+                .run
+                .unwrap(),
+        )
+        .build();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+
+    let run_id = create_titled_run(&app, TWO_MODEL_DOT, None).await;
+    let run_id_typed: RunId = run_id.parse().unwrap();
+    let projection = state.load_run_projection(&run_id_typed).await.unwrap();
+    let graphs =
+        fabro_petri::admission::load(&state.store_ref().blobs(), &projection.spec.admission)
+            .await
+            .unwrap();
+    let graph = serde_json::to_value(&graphs.graph).unwrap();
+    let node = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "a")
+        .unwrap();
+    assert!(
+        !node.to_string().contains("xhigh"),
+        "the file's controls are not passed on: {node}"
+    );
+}
+
+/// A model two providers offer under the same id is pinned to the saved
+/// provider, here an aggregator whose wire id carries a vendor prefix.
+#[tokio::test]
+async fn a_saved_default_model_on_an_aggregator_is_pinned_to_it() {
+    let state = TestAppStateBuilder::new()
+        .env_lookup(|_| None)
+        .llm_overlay_toml("[providers.openrouter]\nenabled = true\n")
+        .vault_entries([
+            (fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key"),
+            (
+                fabro_static::EnvVars::OPENROUTER_API_KEY,
+                "test-openrouter-key",
+            ),
+        ])
+        .build();
+    store_run_model_default(&state, "openrouter", "gpt-5.6-sol").await;
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+
+    let run_id = create_titled_run(&app, TWO_MODEL_DOT, None).await;
+    let (model, provider) = admitted_node_model(&state, &run_id, "a").await;
+    assert_eq!(
+        (model.as_deref(), provider.as_deref()),
+        (Some("gpt-5.6-sol"), Some("openrouter"))
+    );
+    let (_, provider) = admitted_node_model(&state, &run_id, "b").await;
+    assert_eq!(provider.as_deref(), Some("openai"));
+}
+
+/// `PUT /settings/run-model` takes effect for the next run created in the
+/// same process.
+#[tokio::test]
+async fn a_default_model_put_over_http_reaches_the_next_run() {
+    let state = two_provider_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::PUT,
+            "/settings/run-model",
+            &json!({ "provider": "anthropic", "model": "claude-sonnet-5.5" }),
+        ))
+        .await
+        .unwrap();
+    response_json!(response, StatusCode::OK).await;
+
+    let run_id = create_titled_run(&app, TWO_MODEL_DOT, None).await;
+    let (model, provider) = admitted_node_model(&state, &run_id, "a").await;
+    assert_eq!(
+        (model.as_deref(), provider.as_deref()),
+        (Some("claude-sonnet-5.5"), Some("anthropic"))
+    );
+}
+
+/// Ask Fabro offers the saved default as a qualified selector, and falls
+/// back to the automatic choice when the default's provider has no key.
+#[tokio::test]
+async fn ask_fabro_readiness_follows_the_default_model_and_falls_back_when_it_is_not_ready() {
+    let state = two_provider_app_state();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    assert_eq!(
+        state.ask_fabro_readiness().await.default_model.as_deref(),
+        Some("anthropic/claude-sonnet-5.5")
+    );
+
+    // A default whose provider lost its key.
+    let state = TestAppStateBuilder::new()
+        .env_lookup(|_| None)
+        .vault_entries([(fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+        .build();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    let default = state.default_model().await;
+    assert!(!default.ready);
+    let in_use = default.in_use.expect("an automatic choice");
+    assert_eq!(in_use.provider.as_str(), "openai");
+    assert_eq!(
+        state.ask_fabro_readiness().await.default_model,
+        Some(in_use.qualified())
+    );
+}
+
+/// An Ask Fabro session created with no model uses the default model for
+/// runs, with its provider.
+#[tokio::test]
+async fn a_session_created_with_no_model_uses_the_default_model() {
+    let state = two_provider_app_state();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = create_titled_run(&app, MINIMAL_DOT, None).await;
+
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            &format!("/runs/{run_id}/sessions"),
+            &json!({ "title": "Ask Fabro" }),
+        ))
+        .await
+        .unwrap();
+    let created = response_json!(response, StatusCode::CREATED).await;
+    assert_eq!(created["model"], "claude-sonnet-5.5");
+    assert_eq!(created["provider"], "anthropic");
+
+    // A session that names its model keeps it.
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            &format!("/runs/{run_id}/sessions"),
+            &json!({ "title": "Ask Fabro", "model": "gpt-5.4" }),
+        ))
+        .await
+        .unwrap();
+    let created = response_json!(response, StatusCode::CREATED).await;
+    assert_eq!(created["model"], "gpt-5.4");
+    assert_eq!(created["provider"], "openai");
+}
+
+/// A completion that names no model goes to the default model for runs.
+#[tokio::test]
+async fn a_completion_with_no_model_uses_the_default_model() {
+    let anthropic = MockServer::start_async().await;
+    let anthropic_any = anthropic
+        .mock_async(|when, then| {
+            when.any_request();
+            then.status(500);
+        })
+        .await;
+    let openai = MockServer::start_async().await;
+    let openai_any = openai
+        .mock_async(|when, then| {
+            when.any_request();
+            then.status(500);
+        })
+        .await;
+    let state = TestAppStateBuilder::new()
+        .env_lookup(|_| None)
+        .provider_base_url("anthropic", anthropic.url("/v1"))
+        .provider_base_url("openai", openai.url("/v1"))
+        .vault_entries([
+            (fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key"),
+            (
+                fabro_static::EnvVars::ANTHROPIC_API_KEY,
+                "test-anthropic-api-key",
+            ),
+        ])
+        .build();
+    store_run_model_default(&state, "anthropic", "claude-sonnet-5.5").await;
+    let app = crate::test_support::build_test_router(state);
+
+    let response = app
+        .oneshot(json_request(
+            Method::POST,
+            "/completions",
+            &json!({
+                "stream": false,
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+            }),
+        ))
+        .await
+        .unwrap();
+    assert!(!response.status().is_success());
+    assert_eq!(openai_any.calls_async().await, 0, "OpenAI is not called");
+    assert!(
+        anthropic_any.calls_async().await >= 1,
+        "Anthropic is called"
+    );
 }

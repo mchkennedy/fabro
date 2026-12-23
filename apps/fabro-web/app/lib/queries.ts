@@ -1,12 +1,15 @@
 import { useCallback } from "react";
 import useSWR, { type SWRConfiguration } from "swr";
 import type {
+  DiagnosticsCheck,
   AcpAgent,
   AcpAgentListResponse,
   ApiQuestion,
   AuthConfigResponse,
   AuthMeResponse,
   AuthSessionsResponse,
+  SlackLinkListResponse,
+  UserAcpCredentialListResponse,
   Automation,
   AutomationListResponse,
   BoardColumn,
@@ -44,6 +47,7 @@ import type {
   ProviderList,
   PullRequestResponse,
   RunAgentDefault,
+  RunModelDefault,
   RunArtifactListResponse,
   RunGraphFilesResponse,
   RunProjection,
@@ -95,6 +99,7 @@ import {
   secretsApi,
   settingsApi,
   systemApi,
+  usersApi,
   variablesApi,
   workflowsApi,
   type PaginatedEnvelope,
@@ -150,6 +155,23 @@ export function useAuthSessions() {
   return useSWR<AuthSessionsResponse>(
     queryKeys.auth.sessions(),
     () => apiData(() => authApi.listAuthSessions()),
+  );
+}
+
+/** The caller's own ACP credentials, by agent: which slots they set and
+ * whether each agent can start for them. Never a value. */
+export function useUserAcpCredentials() {
+  return useSWR<UserAcpCredentialListResponse>(
+    queryKeys.user.acpCredentials(),
+    () => apiData(() => usersApi.listUserAcpCredentials()),
+  );
+}
+
+/** The Slack users linked to the caller: runs they start act for them. */
+export function useUserSlackLinks() {
+  return useSWR<SlackLinkListResponse>(
+    queryKeys.user.slackLinks(),
+    () => apiData(() => usersApi.listUserSlackLinks()),
   );
 }
 
@@ -859,6 +881,17 @@ export function useAcpAgent(id: string | undefined) {
   );
 }
 
+/**
+ * The shared ACP credentials check: on a server with GitHub sign-in, each
+ * account credential more than one person can reach.
+ */
+export function useAcpSharedCredentialsCheck() {
+  return useSWR<DiagnosticsCheck>(
+    queryKeys.acpAgents.sharedCredentials(),
+    () => apiData(() => acpAgentsApi.checkAcpSharedCredentials()),
+  );
+}
+
 export function useRunAgentDefault() {
   return useSWR<RunAgentDefault>(
     queryKeys.acpAgents.runDefault(),
@@ -938,6 +971,19 @@ export function useModels(provider: string, query: string) {
       ),
     immutableOptions,
   );
+}
+
+export function useRunModelDefault() {
+  return useSWR<RunModelDefault>(
+    queryKeys.models.runDefault(),
+    () => apiData(() => modelsApi.retrieveRunModelDefault()),
+  );
+}
+
+/// Every `useModels` list, whatever its provider filter and query: the
+/// predicate the default model's mutations revalidate with.
+export function isModelListKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === "models" && key[1] === "list";
 }
 
 export function useSecrets() {

@@ -11,8 +11,10 @@ import {
   Muted,
   Panel,
   PanelSkeleton,
+  AdminManagesNotice,
   SettingsPageIntro,
 } from "../components/settings-panel";
+import { useMayConfigureServer } from "../lib/flags";
 import { ConfirmDialog } from "../components/ui";
 import { useToast } from "../components/toast";
 import { ApiError, apiData, mcpServersApi } from "../lib/api-client";
@@ -43,6 +45,7 @@ export default function SettingsMcps() {
   return (
     <div className="space-y-6">
       <SettingsPageIntro description={DESCRIPTION} action={<NewMcpServerMenu />} />
+      <AdminManagesNotice what="the MCP server catalog" />
       {query.data ? (
         <McpServersPanel servers={query.data.data} />
       ) : query.error ? (
@@ -59,6 +62,8 @@ export default function SettingsMcps() {
 }
 
 function NewMcpServerMenu() {
+  const mayConfigure = useMayConfigureServer();
+  if (!mayConfigure) return null;
   return (
     <Menu as="div" className="relative inline-block">
       <MenuButton className={NEW_BUTTON_CLASS}>
@@ -224,6 +229,8 @@ function RowMenu({
   disabled: boolean;
   onDelete: () => void;
 }) {
+  const mayConfigure = useMayConfigureServer();
+  if (!mayConfigure) return null;
   return (
     <Menu as="div" className="relative inline-block">
       <MenuButton

@@ -8,6 +8,7 @@ use croner::errors::CronError;
 use fabro_automation::{
     Automation, AutomationId, AutomationRevision, AutomationTriggerId, parse_schedule_expression,
 };
+use fabro_store::platform_records::ActingUserChange;
 use fabro_types::{AutomationRef, Principal, RunId, RunIntentArgs, SystemActorKind};
 use fabro_util::error as error_util;
 use tokio::time::sleep;
@@ -326,8 +327,13 @@ async fn fire_scheduled_automation_run(
         return;
     }
 
+    // A scheduled run acts for the automation's owner; with none, its ACP
+    // stages run on the API agent.
+    let acting_user = ActingUserChange::Set {
+        user: automation.owner.clone(),
+    };
     if let Err(err) =
-        handler::lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await
+        handler::lifecycle::queue_run_start(state.as_ref(), run_id, false, actor, acting_user).await
     {
         record_scheduler_error(state.as_ref(), &automation_id, err.detail()).await;
         warn!(
@@ -437,6 +443,7 @@ mod tests {
             description: None,
             environment_id: Some("default".to_string()),
             last_error: None,
+            owner: None,
             target: target(),
             workflow_source: None,
             workflow: "workflow.fabro".to_string(),
@@ -462,16 +469,19 @@ mod tests {
     ) -> Automation {
         state
             .automation_store()
-            .create(AutomationDraft {
-                id: AutomationId::new(id).expect("test automation id should be valid"),
-                name: name.to_string(),
-                description: None,
-                environment_id: Some("default".to_string()),
-                target: target(),
-                workflow_source,
-                workflow: "workflow.fabro".to_string(),
-                triggers,
-            })
+            .create(
+                AutomationDraft {
+                    id: AutomationId::new(id).expect("test automation id should be valid"),
+                    name: name.to_string(),
+                    description: None,
+                    environment_id: Some("default".to_string()),
+                    target: target(),
+                    workflow_source,
+                    workflow: "workflow.fabro".to_string(),
+                    triggers,
+                },
+                None,
+            )
             .await
             .expect("test automation should be created")
     }
@@ -708,6 +718,46 @@ mod tests {
                 .map(|run| run.status),
             Some(RunStatus::Runnable)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_run_acts_for_the_automations_owner_and_for_nobody_without_one() {
+        let state = test_state_with_materializer(succeeding_materializer());
+        let owned = create_automation(state.as_ref(), "owned", "Owned", vec![schedule_trigger(
+            "schedule",
+            "* * * * *",
+            true,
+        )])
+        .await;
+        create_automation(state.as_ref(), "unowned", "Unowned", vec![
+            schedule_trigger("schedule", "* * * * *", true),
+        ])
+        .await;
+        let alice = fabro_types::ActingUser::new(
+            fabro_types::IdpIdentity::new("https://github.com", "1001").unwrap(),
+            "alice",
+        );
+        state
+            .automation_store()
+            .set_owner(&owned.id, Some(&alice))
+            .await
+            .unwrap();
+        let mut planner = AutomationSchedulePlanner::default();
+
+        run_due_schedules_once(Arc::clone(&state), &mut planner, prime_time()).await;
+        run_due_schedules_once(Arc::clone(&state), &mut planner, first_due_time()).await;
+
+        let runs = stored_runs(state.as_ref()).await;
+        assert_eq!(runs.len(), 2);
+        for run in runs {
+            let projection = super::super::run_records::projection(&state, run.id)
+                .await
+                .unwrap()
+                .expect("the run projects");
+            let automation = run.automation.as_ref().unwrap().id.as_str();
+            let expected = (automation == "owned").then(|| alice.clone());
+            assert_eq!(projection.acting_user, expected, "{automation}");
+        }
     }
 
     #[tokio::test]

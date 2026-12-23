@@ -85,6 +85,7 @@ than saying "server runtime", which is ambiguous.
 | Optional integration secret | Server process or worker, via the vault | At use |
 | `{{ vars.NAME }}` | Server process | When the run is created, from that run's variable snapshot |
 | `{{ secrets.NAME }}` | The process that owns the value, against the server vault | At consumption time |
+| A user's ACP agent credential | The worker, from the acting user's rows; the server for Ask Fabro, run titles, pull request text and detection | Once when the worker starts; at each launch in the server |
 
 `docs/public/agents/mcp.mdx` documents the same split for MCP server configuration and is a good
 worked example of the shape.
@@ -113,6 +114,33 @@ field and is not covered by the bootstrap rules above.
 
 When such a value is passed to a subprocess, treat it like any other authority-bearing value: see
 [Subprocess Boundaries](#subprocess-boundaries).
+
+## Per-user ACP credentials
+
+An ACP agent's account credential is neither a server secret nor a vault secret: it belongs to
+one user. `user_acp_credentials` (`fabro-acp-agent-store`'s `UserAcpCredentialStore`) holds one
+value per user, agent and slot, with the same at-rest handling as `secrets`, and has no method
+that lists values across users. No API route returns a value.
+
+- The catalog names an agent's slots (`credential_env`); it never holds a value. The run's admitted
+  catalog carries each slot as a `$secret` reference, `acp-user:<agent>:<ENV>`, so the run's
+  stored settings hold no credential.
+- The worker resolves those references from one snapshot, `VaultSecrets::for_run(vault,
+  acting_user_credentials)`, taken when it starts. Its `masker()` covers the values, and the
+  check Petri consults before starting an agent reads the same snapshot.
+- Server-side callers (Ask Fabro, run titles, pull request text, detection) go through
+  `fabro_acp::acp_launch` (via `fabro-server`'s `acp_launch::for_user`), which merges the values
+  into the agent's command and lists them as `sensitive` for redaction.
+- `dev_token_only` (whether `dev-token` is the server's only sign-in method) decides the host's-own
+  sign-in exception. It is read in one place in the server and passed to the worker in its launch
+  spec, since the worker does not read server settings.
+- A host one-shot or a local-sandbox run on a user's credentials gets an empty `HOME`
+  (`HostEnvironment::AllowlistEmptyHome`), so the server account's own agent sign-ins are not
+  picked up.
+- Known credential names (`fabro-static`'s list) are refused in an agent's `env`. The startup
+  upgrade moves them to slots: the value seeds the `dev` user on a dev-token-only server and is
+  discarded otherwise. A diagnostic warns when a vault secret, an environment's `env` or the
+  server account's home holds such a credential on a server with GitHub sign-in.
 
 ## Startup
 

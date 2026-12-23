@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { ApiError } from "./api-client";
 import {
   applyTurnEvent,
   createAskFabroAdapter,
@@ -103,5 +104,55 @@ describe("createAskFabroAdapter on an ACP run", () => {
 
     expect(createBody).toEqual({ title: "Ask Fabro" });
     expect(store["r_acp"]).toBe("ses_acp");
+  });
+
+  test("a session someone else owns is forgotten so the next turn starts the viewer's own", async () => {
+    const store: Record<string, string> = { r_acp: "ses_alice" };
+    const adapter = createAskFabroAdapter({
+      runId: "r_acp",
+      backend: "acp",
+      persistedSession: {
+        read: (runId) => store[runId] ?? null,
+        write: (runId, sessionId) => {
+          store[runId] = sessionId;
+        },
+        clear: (runId) => {
+          delete store[runId];
+        },
+      },
+      createSession: async () => ({ id: "ses_bob" }),
+      streamSessionTurnImpl: async () => {
+        throw new ApiError({
+          status: 403,
+          message:
+            "This conversation runs on alice's ACP agent credentials, so only they can continue it. Start your own conversation to ask about this run.",
+          requestId: null,
+          body: { errors: [{ code: "session_owner_only" }] },
+        });
+      },
+    });
+
+    type RunArgs = Parameters<typeof adapter.run>[0];
+    const result = adapter.run({
+      messages: [{ role: "user", content: [{ type: "text", text: "Hello" }] }],
+      abortSignal: new AbortController().signal,
+      runConfig: {},
+      context: { tools: [] } as unknown as RunArgs["context"],
+      unstable_getMessage: () => ({}) as never,
+    } as unknown as RunArgs);
+    if (!(Symbol.asyncIterator in result)) {
+      throw new Error("expected async iterator");
+    }
+    let failure: unknown = null;
+    try {
+      for await (const _ of result) {
+        // drain
+      }
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(store["r_acp"]).toBeUndefined();
   });
 });

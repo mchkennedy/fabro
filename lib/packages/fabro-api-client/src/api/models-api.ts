@@ -39,6 +39,10 @@ import type { ProviderList } from '../models';
 import type { ProviderTestList } from '../models';
 // @ts-ignore
 import type { ReasoningEffort } from '../models';
+// @ts-ignore
+import type { RunModelDefault } from '../models';
+// @ts-ignore
+import type { UpdateRunModelDefaultRequest } from '../models';
 /**
  * ModelsApi - axios parameter creator
  */
@@ -108,6 +112,78 @@ export const ModelsApiAxiosParamCreator = function (configuration?: Configuratio
          */
         listProviders: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/v1/providers`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
+         * @summary Reset the default model for runs
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        resetRunModelDefault: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/settings/run-model`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Returns the provider and model a run\'s stages use when the workflow and the run name none, where that choice comes from, whether its provider has a working credential, and the model that Ask Fabro, pull request text and completions use right now.
+         * @summary Retrieve the default model for runs
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        retrieveRunModelDefault: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/settings/run-model`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -272,6 +348,47 @@ export const ModelsApiAxiosParamCreator = function (configuration?: Configuratio
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes. Only an admin may set it.
+         * @summary Set the default model for runs
+         * @param {UpdateRunModelDefaultRequest} updateRunModelDefaultRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateRunModelDefault: async (updateRunModelDefaultRequest: UpdateRunModelDefaultRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'updateRunModelDefaultRequest' is not null or undefined
+            assertParamExists('updateRunModelDefault', 'updateRunModelDefaultRequest', updateRunModelDefaultRequest)
+            const localVarPath = `/api/v1/settings/run-model`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(updateRunModelDefaultRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -307,6 +424,30 @@ export const ModelsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.listProviders(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ModelsApi.listProviders']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
+         * @summary Reset the default model for runs
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async resetRunModelDefault(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.resetRunModelDefault(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ModelsApi.resetRunModelDefault']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Returns the provider and model a run\'s stages use when the workflow and the run name none, where that choice comes from, whether its provider has a working credential, and the model that Ask Fabro, pull request text and completions use right now.
+         * @summary Retrieve the default model for runs
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async retrieveRunModelDefault(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<RunModelDefault>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.retrieveRunModelDefault(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ModelsApi.retrieveRunModelDefault']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -351,6 +492,19 @@ export const ModelsApiFp = function(configuration?: Configuration) {
             const localVarOperationServerBasePath = operationServerMap['ModelsApi.testProviders']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
+        /**
+         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes. Only an admin may set it.
+         * @summary Set the default model for runs
+         * @param {UpdateRunModelDefaultRequest} updateRunModelDefaultRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async updateRunModelDefault(updateRunModelDefaultRequest: UpdateRunModelDefaultRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<RunModelDefault>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updateRunModelDefault(updateRunModelDefaultRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ModelsApi.updateRunModelDefault']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
     }
 };
 
@@ -381,6 +535,24 @@ export const ModelsApiFactory = function (configuration?: Configuration, basePat
          */
         listProviders(options?: RawAxiosRequestConfig): AxiosPromise<ProviderList> {
             return localVarFp.listProviders(options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
+         * @summary Reset the default model for runs
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        resetRunModelDefault(options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.resetRunModelDefault(options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Returns the provider and model a run\'s stages use when the workflow and the run name none, where that choice comes from, whether its provider has a working credential, and the model that Ask Fabro, pull request text and completions use right now.
+         * @summary Retrieve the default model for runs
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        retrieveRunModelDefault(options?: RawAxiosRequestConfig): AxiosPromise<RunModelDefault> {
+            return localVarFp.retrieveRunModelDefault(options).then((request) => request(axios, basePath));
         },
         /**
          * Runs the lithos-llm probe and returns its versioned report, including the canonical route, outcome, elapsed time and token usage. Unknown or unavailable models and provider failures produce HTTP 200 reports with a failed outcome. Invalid query options remain HTTP 400 errors.
@@ -415,6 +587,16 @@ export const ModelsApiFactory = function (configuration?: Configuration, basePat
         testProviders(options?: RawAxiosRequestConfig): AxiosPromise<ProviderTestList> {
             return localVarFp.testProviders(options).then((request) => request(axios, basePath));
         },
+        /**
+         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes. Only an admin may set it.
+         * @summary Set the default model for runs
+         * @param {UpdateRunModelDefaultRequest} updateRunModelDefaultRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateRunModelDefault(updateRunModelDefaultRequest: UpdateRunModelDefaultRequest, options?: RawAxiosRequestConfig): AxiosPromise<RunModelDefault> {
+            return localVarFp.updateRunModelDefault(updateRunModelDefaultRequest, options).then((request) => request(axios, basePath));
+        },
     };
 };
 
@@ -444,6 +626,26 @@ export class ModelsApi extends BaseAPI {
      */
     public listProviders(options?: RawAxiosRequestConfig) {
         return ModelsApiFp(this.configuration).listProviders(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
+     * @summary Reset the default model for runs
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public resetRunModelDefault(options?: RawAxiosRequestConfig) {
+        return ModelsApiFp(this.configuration).resetRunModelDefault(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Returns the provider and model a run\'s stages use when the workflow and the run name none, where that choice comes from, whether its provider has a working credential, and the model that Ask Fabro, pull request text and completions use right now.
+     * @summary Retrieve the default model for runs
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public retrieveRunModelDefault(options?: RawAxiosRequestConfig) {
+        return ModelsApiFp(this.configuration).retrieveRunModelDefault(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -480,5 +682,16 @@ export class ModelsApi extends BaseAPI {
      */
     public testProviders(options?: RawAxiosRequestConfig) {
         return ModelsApiFp(this.configuration).testProviders(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes. Only an admin may set it.
+     * @summary Set the default model for runs
+     * @param {UpdateRunModelDefaultRequest} updateRunModelDefaultRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public updateRunModelDefault(updateRunModelDefaultRequest: UpdateRunModelDefaultRequest, options?: RawAxiosRequestConfig) {
+        return ModelsApiFp(this.configuration).updateRunModelDefault(updateRunModelDefaultRequest, options).then((request) => request(this.axios, this.basePath));
     }
 }

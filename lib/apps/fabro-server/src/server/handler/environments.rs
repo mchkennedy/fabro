@@ -19,6 +19,7 @@ use super::super::{
     StatusCode, get,
 };
 use super::{json_with_etag_response, parse_required_if_match};
+use crate::auth::permissions::{self, Permission};
 
 #[derive(Serialize)]
 struct EnvironmentListResponse {
@@ -170,10 +171,11 @@ async fn list_environments(_auth: RequiredUser, State(state): State<Arc<AppState
 }
 
 async fn create_environment(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(request): Json<CreateEnvironmentRequest>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let environment = state
         .environment_store()
         .create(request.into_draft()?)
@@ -195,12 +197,13 @@ async fn get_environment(
 }
 
 async fn replace_environment(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(request): Json<ReplaceEnvironmentRequest>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let id = parse_path_id(id)?;
     let expected = parse_required_if_match(&headers, "environment", &id)?;
     let environment = state
@@ -212,11 +215,12 @@ async fn replace_environment(
 }
 
 async fn delete_environment(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let id = parse_path_id(id)?;
     let expected = parse_required_if_match(&headers, "environment", &id)?;
     if state

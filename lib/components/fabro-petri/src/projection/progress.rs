@@ -17,12 +17,12 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use fabro_types::{
     BlockedReason, CodingAgentEvent, CodingEvent, ContextWindowCountMethod, ContextWindowSnapshot,
-    ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, PendingInterviewRecord,
-    ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource, SkillSummary,
-    StageInferenceProjection, StageModelUsage, StageProjection, ToolCategory, ToolSource,
-    ToolSummary, timing,
+    ContextWindowStaleness, InterviewOption, InterviewQuestionRecord, ModelRef,
+    PendingInterviewRecord, ReviewTarget, ReviewTargetKind, RunStatus, SkillActivationSource,
+    SkillSummary, StageBackendFallback, StageInferenceProjection, StageModelUsage, StageProjection,
+    ToolCategory, ToolSource, ToolSummary, timing,
 };
-use lithos_llm::types::{ReasoningEffort, Speed, Usage};
+use lithos_llm::types::{Cost, CostSource, ReasoningEffort, Speed, Usage};
 use pebble_coding_agent::events::{ErrorData, ErrorKind};
 use pebble_coding_agent::mcp::parse_qualified_name;
 use pebble_coding_agent::projection::{
@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::debug;
 
-use super::model::{model_ref, split_model};
+use super::model::{acp_model_name, model_ref, set_acp_stage_model, split_model};
 use super::{FiringKey, RunView, apply_status};
 use crate::interview::question_type;
 
@@ -143,6 +143,26 @@ impl RunView {
                     Progress::AcpMcp { offered } => {
                         if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
                             fold_acp_mcp(stage, offered);
+                        }
+                    }
+                    // The latest attempt's decision is the stage's: an
+                    // admitted retry clears an earlier fallback, and back.
+                    Progress::AcpAccount { account } => {
+                        if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
+                            fold_acp_account(stage, account);
+                        }
+                    }
+                    Progress::BackendFallback {
+                        agent,
+                        reason,
+                        model,
+                    } => {
+                        if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
+                            fold_backend_fallback(stage, StageBackendFallback {
+                                agent,
+                                reason,
+                                model,
+                            });
                         }
                     }
                     Progress::BranchStarted {
@@ -429,6 +449,23 @@ enum Progress {
         #[serde(default)]
         event: Value,
     },
+    /// The host admitted a stage's ACP agent, on `account`'s credentials
+    /// (null for an agent that claims none), once per attempt.
+    #[serde(rename = "attractor.acp.account")]
+    AcpAccount {
+        #[serde(default)]
+        account: Option<String>,
+    },
+    /// The host refused a stage's ACP agent and the stage runs on the API
+    /// agent instead, once per attempt.
+    #[serde(rename = "agent.backend.fallback")]
+    BackendFallback {
+        #[serde(default)]
+        agent:  Option<String>,
+        reason: String,
+        #[serde(default)]
+        model:  Option<String>,
+    },
     /// The MCP servers an ACP session was offered, by name and transport,
     /// once the session opened.
     #[serde(rename = "attractor.acp.mcp")]
@@ -562,6 +599,38 @@ fn close_inference(stage: &mut StageProjection, session_id: &str, at: DateTime<U
     }
 }
 
+/// The host admitted the stage's ACP agent for this attempt. The stage's
+/// usage identity follows the attempt: a model an earlier attempt that fell
+/// back ran on (an API model) gives way to the agent's, so the usage row,
+/// the account and the fallback all describe the last start.
+fn fold_acp_account(stage: &mut StageProjection, account: Option<String>) {
+    stage.credential_login = account;
+    stage.backend_fallback = None;
+    if stage.model.as_ref().is_some_and(|model| !model.is_acp()) {
+        stage.model = None;
+        stage.model = stage.usage_model();
+    }
+}
+
+/// The host refused the stage's ACP agent for this attempt, which runs on
+/// the API agent instead. An ACP identity an earlier attempt (or this
+/// attempt's prompt) set gives way: the API session's route names the
+/// stage's model from here.
+fn fold_backend_fallback(stage: &mut StageProjection, fallback: StageBackendFallback) {
+    stage.credential_login = None;
+    stage.backend_fallback = Some(fallback);
+    if stage.model.as_ref().is_some_and(ModelRef::is_acp) {
+        stage.model = None;
+    }
+    if stage
+        .provider_used
+        .as_ref()
+        .is_some_and(|used| used.mode == StageModelUsage::MODE_ACP)
+    {
+        stage.provider_used = None;
+    }
+}
+
 /// The prompt step's prompt onto its stage, with the identity it runs
 /// under: the `provider/model` selector, or on ACP (`backend: "acp"`) the
 /// backend and the agent's program.
@@ -583,6 +652,9 @@ fn fold_prompt(
             .provider_used
             .as_ref()
             .is_some_and(|used| used.mode == StageModelUsage::MODE_ACP && used.model.is_some());
+        // The program is the only name known here: it names the stage's
+        // model only while nothing more specific has.
+        set_acp_stage_model(stage, agent.as_deref(), false);
         if !named {
             stage.provider_used = Some(StageModelUsage::new(
                 StageModelUsage::MODE_ACP,
@@ -615,6 +687,9 @@ fn fold_acp_model(
     reasoning_effort: Option<&str>,
 ) {
     if let Some(model) = model {
+        // `default` (what Claude Code answers from `session/new`) is not a
+        // model name: the program stays the stage's model.
+        set_acp_stage_model(stage, Some(&model), true);
         stage.provider_used = Some(StageModelUsage {
             reasoning_effort: reasoning_effort.and_then(acp_reasoning_effort),
             ..StageModelUsage::new(
@@ -713,6 +788,14 @@ pub(super) fn fold_acp(stage: &mut StageProjection, event: &Value, at: DateTime<
             stage.close_open_acp_inference(at);
             if let Some(model) = acp_reported_model(update) {
                 set_acp_model(stage, session_id, model);
+            }
+            // The session's cost so far, while the stage runs: cumulative,
+            // so it replaces. `step.finished` then sets the stage's usage
+            // from `acp.usage`.
+            if stage.completion.is_none() {
+                if let Some(cost) = acp_reported_cost(update) {
+                    stage.usage.cost = Some(cost);
+                }
             }
             if let (Some(used), Some(size)) = (
                 update.get("used").and_then(Value::as_u64),
@@ -1029,14 +1112,39 @@ fn acp_reported_model(update: &Value) -> Option<String> {
         .pointer("/_meta/_claude~1model")
         .or_else(|| update.pointer("/_meta/model"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("default"))
+        .and_then(acp_model_name)
         .map(str::to_owned)
+}
+
+/// The session's cumulative cost a `usage_update` carries, when it is in US
+/// dollars, finite and not negative: converted to micros exactly as Petri
+/// converts it (rounded to the nearest), so the live figure and the final
+/// one cannot differ.
+fn acp_reported_cost(update: &Value) -> Option<Cost> {
+    let cost = update.get("cost")?;
+    if cost.get("currency").and_then(Value::as_str) != Some("USD") {
+        return None;
+    }
+    let amount = cost
+        .get("amount")
+        .and_then(Value::as_f64)
+        .filter(|amount| amount.is_finite() && *amount >= 0.0)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded and non-negative; saturates on out-of-range values, as Petri's does"
+    )]
+    let usd_micros = (amount * 1_000_000.0).round() as u64;
+    Some(Cost {
+        usd_micros,
+        source: CostSource::Provider,
+    })
 }
 
 /// The model the agent reports onto the stage's ACP identity, keeping the
 /// effort its selection named, and onto the agent's route.
 fn set_acp_model(stage: &mut StageProjection, session_id: &str, model: String) {
+    set_acp_stage_model(stage, Some(&model), true);
     match stage.provider_used.as_mut() {
         Some(used) if used.mode == StageModelUsage::MODE_ACP => {
             used.model = Some(model.clone());
@@ -1099,6 +1207,81 @@ mod tests {
 
     use super::*;
 
+    fn fallback_of(model: &str) -> StageBackendFallback {
+        StageBackendFallback {
+            agent:  Some("claude".to_string()),
+            reason: "no_credentials".to_string(),
+            model:  Some(model.to_string()),
+        }
+    }
+
+    /// An attempt on ACP, then a retry that falls back: the usage identity,
+    /// the account and the fallback all describe the retry.
+    #[test]
+    fn a_retry_that_falls_back_goes_under_its_api_model() {
+        let mut stage = StageProjection::new(fabro_types::first_event_seq(1));
+        let at = Utc::now();
+        fold_acp_account(&mut stage, Some("alice".to_string()));
+        fold_prompt(
+            &mut stage,
+            None,
+            None,
+            Some("acp"),
+            Some("claude-agent-acp".into()),
+            at,
+        );
+        assert_eq!(stage.usage_model(), Some(ModelRef::acp("claude-agent-acp")));
+        assert_eq!(stage.credential_login.as_deref(), Some("alice"));
+
+        fold_backend_fallback(&mut stage, fallback_of("gpt-5.4"));
+        assert_eq!(stage.usage_model(), None, "no ACP identity is left");
+        assert_eq!(stage.credential_login, None);
+        // The API session's prompt names the route.
+        fold_prompt(&mut stage, None, Some("openai/gpt-5.4"), None, None, at);
+        let model = stage.usage_model().expect("an API model");
+        assert!(!model.is_acp(), "{model:?}");
+        assert_eq!(Some(model), model_ref(Some("openai"), "gpt-5.4"));
+        assert!(stage.backend_fallback.is_some());
+    }
+
+    /// An attempt that fell back, then a retry admitted on ACP whose agent
+    /// names no model: the stage goes back under the agent.
+    #[test]
+    fn a_retry_admitted_on_acp_goes_back_under_the_agent() {
+        let mut stage = StageProjection::new(fabro_types::first_event_seq(1));
+        let at = Utc::now();
+        fold_backend_fallback(&mut stage, fallback_of("gpt-5.4"));
+        fold_prompt(&mut stage, None, Some("openai/gpt-5.4"), None, None, at);
+        assert_eq!(stage.usage_model(), model_ref(Some("openai"), "gpt-5.4"));
+
+        // The account may come before or after the attempt's prompt.
+        let mut before = stage.clone();
+        fold_acp_account(&mut before, Some("alice".to_string()));
+        fold_prompt(
+            &mut before,
+            None,
+            None,
+            Some("acp"),
+            Some("claude-agent-acp".into()),
+            at,
+        );
+        let mut after = stage;
+        fold_prompt(
+            &mut after,
+            None,
+            None,
+            Some("acp"),
+            Some("claude-agent-acp".into()),
+            at,
+        );
+        fold_acp_account(&mut after, Some("alice".to_string()));
+        for stage in [before, after] {
+            assert_eq!(stage.usage_model(), Some(ModelRef::acp("claude-agent-acp")));
+            assert_eq!(stage.credential_login.as_deref(), Some("alice"));
+            assert_eq!(stage.backend_fallback, None);
+        }
+    }
+
     /// The kinds the fold matches are the ones the Attractor steps emit.
     #[test]
     fn the_progress_kinds_are_petris() {
@@ -1113,6 +1296,8 @@ mod tests {
                 Progress::BranchStarted { .. } => "branch.started",
                 Progress::Acp { .. } => "acp",
                 Progress::AcpMcp { .. } => "acp.mcp",
+                Progress::AcpAccount { .. } => "acp.account",
+                Progress::BackendFallback { .. } => "backend.fallback",
                 Progress::Other => "other",
             }
         };
@@ -1129,6 +1314,14 @@ mod tests {
         assert_eq!(kind_of(json!({ "kind": acp::MODEL_EVENT })), "acp.model");
         assert_eq!(kind_of(json!({ "kind": acp::ENVELOPE_KIND })), "acp");
         assert_eq!(kind_of(json!({ "kind": acp::MCP_EVENT })), "acp.mcp");
+        assert_eq!(
+            kind_of(json!({ "kind": acp::admission::ACCOUNT_EVENT, "account": "alice" })),
+            "acp.account"
+        );
+        assert_eq!(
+            kind_of(json!({ "kind": acp::admission::FALLBACK_EVENT, "reason": "no_credentials" })),
+            "backend.fallback"
+        );
         assert_eq!(
             kind_of(json!({
                 "kind": parallel::BRANCH_STARTED_EVENT,
@@ -1467,6 +1660,111 @@ mod tests {
             stage
                 .agent
                 .is_none_or(|agent| agent.totals.context_window.is_none())
+        );
+    }
+
+    fn usage_update(cost: &Value) -> Value {
+        json!({ "method": "session/update", "session_id": "s", "seq": 1, "update": {
+            "sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": cost,
+        }})
+    }
+
+    /// A USD cost on a `usage_update` is the running stage's cost so far,
+    /// reported by the agent; a later one replaces it.
+    #[test]
+    fn an_acp_usage_update_in_usd_sets_the_live_cost() {
+        let mut stage = acp_stage();
+        fold_acp(
+            &mut stage,
+            &usage_update(&json!({ "amount": 0.25, "currency": "USD" })),
+            instant(0),
+        );
+        fold_acp(
+            &mut stage,
+            &usage_update(&json!({ "amount": 0.456_789_1, "currency": "USD" })),
+            instant(1),
+        );
+        assert_eq!(
+            stage.usage.cost,
+            Some(Cost {
+                usd_micros: 456_789,
+                source:     CostSource::Provider,
+            })
+        );
+        assert_eq!(stage.usage.tokens.total(), 0, "no tokens live");
+    }
+
+    #[test]
+    fn an_acp_usage_update_cost_that_is_not_usd_money_sets_none() {
+        for cost in [
+            json!({ "amount": 0.25, "currency": "EUR" }),
+            json!({ "amount": -0.25, "currency": "USD" }),
+            json!({ "amount": "NaN", "currency": "USD" }),
+            json!({ "currency": "USD" }),
+            json!(null),
+        ] {
+            let mut stage = acp_stage();
+            fold_acp(&mut stage, &usage_update(&cost), instant(0));
+            assert_eq!(stage.usage.cost, None, "{cost}");
+        }
+    }
+
+    #[test]
+    fn an_acp_usage_update_after_completion_changes_nothing() {
+        let mut stage = acp_stage();
+        stage.completion = Some(fabro_types::StageCompletion {
+            outcome:        fabro_types::StageOutcome::Succeeded,
+            notes:          None,
+            failure_reason: None,
+            timestamp:      instant(0),
+        });
+        fold_acp(
+            &mut stage,
+            &usage_update(&json!({ "amount": 0.25, "currency": "USD" })),
+            instant(1),
+        );
+        assert_eq!(stage.usage.cost, None);
+    }
+
+    /// The stage's `model` is the identity its usage goes under: the
+    /// program until the agent names more, never the `default` alias, and
+    /// the model a `usage_update` reports once there is one.
+    #[test]
+    fn an_acp_stage_names_its_model_under_acp() {
+        let prompt = |stage: &mut StageProjection| {
+            fold_prompt(
+                stage,
+                Some("Write the spec.".to_string()),
+                None,
+                Some("acp"),
+                Some("claude-code-acp".to_string()),
+                instant(0),
+            );
+        };
+        let mut fresh = acp_stage();
+        prompt(&mut fresh);
+        assert_eq!(fresh.model, Some(ModelRef::acp("claude-code-acp")));
+
+        let mut aliased = acp_stage();
+        fold_acp_model(&mut aliased, Some("default".to_string()), Some("high"));
+        prompt(&mut aliased);
+        assert_eq!(
+            aliased.model,
+            Some(ModelRef::acp("claude-code-acp")),
+            "`default` is not a model"
+        );
+        for (at, event) in exchanges().into_iter().take(6) {
+            fold_acp(&mut aliased, &event, at);
+        }
+        assert_eq!(aliased.model, Some(ModelRef::acp("claude-sonnet-5-5")));
+
+        let mut selected = acp_stage();
+        fold_acp_model(&mut selected, Some("opus".to_string()), None);
+        prompt(&mut selected);
+        assert_eq!(
+            selected.model,
+            Some(ModelRef::acp("opus")),
+            "the selection stays"
         );
     }
 

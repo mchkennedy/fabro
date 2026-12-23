@@ -351,6 +351,12 @@ async fn main_inner(worker_credentials: commands::run::WorkerCredentials) -> (St
             Commands::Secret(ns) => {
                 commands::secret::dispatch(ns, &base_ctx).await?;
             }
+            Commands::User(ns) => {
+                commands::user::dispatch(ns, &base_ctx).await?;
+            }
+            Commands::Acp(ns) => {
+                commands::acp::dispatch(ns, &base_ctx).await?;
+            }
             Commands::Variable(ns) => {
                 commands::variable::dispatch(ns, &base_ctx).await?;
             }

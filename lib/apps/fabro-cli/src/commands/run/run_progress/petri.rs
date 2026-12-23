@@ -193,12 +193,13 @@ fn envelope_progress_event(view: PetriItem<'_>, node_id: String) -> Option<Progr
 }
 
 /// The stage's model usage from a finished visit's metrics, when the step
-/// reported one.
+/// reported one: a Pebble agent's, a prompt's, or an ACP agent session's.
 fn usage_of(outcome: &Value) -> Option<ProgressUsage> {
     let custom = outcome.pointer("/metrics/custom")?;
     let usage = custom
         .get("pebble.usage")
-        .or_else(|| custom.get("prompt.usage"))?;
+        .or_else(|| custom.get("prompt.usage"))
+        .or_else(|| custom.get("acp.usage"))?;
     let tokens = usage.get("tokens")?;
     Some(ProgressUsage {
         input_tokens:  tokens.get("input").and_then(Value::as_u64).unwrap_or(0),
@@ -320,5 +321,18 @@ mod tests {
                 .is_none(),
             "output is not a progress line"
         );
+    }
+
+    /// An ACP agent stage's usage is its session's, under `acp.usage`.
+    #[test]
+    fn usage_of_reads_an_acp_sessions_usage() {
+        let outcome = json!({ "metrics": { "custom": { "acp.usage": {
+            "tokens": { "input": 20, "output": 10 },
+            "cost": { "usd_micros": 250_000, "source": "provider" },
+        }}}});
+        let usage = usage_of(&outcome).expect("the session's usage");
+        assert_eq!(usage.input_tokens, 20);
+        assert_eq!(usage.output_tokens, 10);
+        assert_eq!(usage.cost, Some(0.25));
     }
 }

@@ -54,6 +54,7 @@ impl RunSessionProjection {
                     record.model.clone_from(&props.model);
                     record.provider.clone_from(&props.provider);
                     record.backend = props.backend;
+                    record.owner.clone_from(&props.owner);
                     self.sessions.insert(session_id, ProjectedRunSession {
                         record,
                         last_seq: event.seq,
@@ -138,6 +139,7 @@ mod tests {
                     model:    Some("test-model".to_string()),
                     provider: None,
                     backend:  None,
+                    owner:    None,
                 }),
             ),
             event(
@@ -207,6 +209,7 @@ mod tests {
                     model:    None,
                     provider: None,
                     backend:  None,
+                    owner:    None,
                 }),
             ),
             event(
@@ -249,6 +252,7 @@ mod tests {
                     model:    None,
                     provider: None,
                     backend:  None,
+                    owner:    None,
                 }),
             ),
             event(
@@ -259,6 +263,7 @@ mod tests {
                     model:    None,
                     provider: None,
                     backend:  None,
+                    owner:    None,
                 }),
             ),
             event(

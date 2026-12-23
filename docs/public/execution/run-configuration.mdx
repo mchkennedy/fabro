@@ -680,11 +680,12 @@ Fabro resolves workflow behavior in this order (first match wins):
 
 | Source | Priority |
 |---|---|
-| Node-level [stylesheet](/workflows/stylesheets) | Highest |
+| A node's own attributes or a [stylesheet](/workflows/stylesheets) rule | Highest |
 | CLI flags (`--model`, `--provider`, `--environment`) | |
-| Run config TOML (`workflow.toml` or equivalent) | |
 | Graphviz graph attributes (`default_model`, `default_provider`) | |
-| Built-in defaults | Lowest |
+| Run config TOML (`workflow.toml` or equivalent) | |
+| The server's run defaults, such as its default model (`[run.model]`, or the one chosen in **Settings > Models**) | |
+| Built-in defaults (for the model: the default of the highest-priority provider with a working key) | Lowest |
 
 <Note>
 Stylesheet rules on individual nodes always take priority over run config values.

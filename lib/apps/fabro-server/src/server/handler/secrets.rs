@@ -7,6 +7,7 @@ use super::super::{
     ApiError, AppState, CreateSecretRequest, DeleteSecretRequest, IntoResponse, Json, RequiredUser,
     Response, Router, SecretStoreError, SecretType, State, StatusCode, get,
 };
+use crate::auth::permissions::{self, Permission};
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new().route(
@@ -25,10 +26,13 @@ async fn list_secrets(_auth: RequiredUser, State(state): State<Arc<AppState>>) -
 }
 
 async fn create_secret(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(body): Json<CreateSecretRequest>,
 ) -> Response {
+    if let Err(err) = permissions::require(&state, &user, Permission::ServerConfigure).await {
+        return err.into_response();
+    }
     let secret_type = body.type_;
     let name = body.name;
     let value = body.value;
@@ -88,10 +92,13 @@ async fn create_secret(
 }
 
 async fn delete_secret_by_name(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(body): Json<DeleteSecretRequest>,
 ) -> Response {
+    if let Err(err) = permissions::require(&state, &user, Permission::ServerConfigure).await {
+        return err.into_response();
+    }
     let name = body.name;
     match state.stores.vault.remove(&name).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

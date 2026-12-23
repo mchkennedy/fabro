@@ -19,9 +19,12 @@ pub(crate) async fn resume_command(
     let client = ctx.server().await?;
     let run_id = client.resolve_run(&args.run).await?.id;
 
+    let json = ctx.json_output();
+    if !json {
+        super::start::warn_if_default_agent_unavailable(client.as_ref(), printer).await;
+    }
     super::start::start_run_with_client(client.as_ref(), &run_id, true).await?;
 
-    let json = ctx.json_output();
     if args.detach {
         if json {
             print_json_pretty(&serde_json::json!({ "run_id": run_id }))?;

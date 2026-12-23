@@ -2,10 +2,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fabro_llm::api;
+use axum::routing::put;
+use chrono::Utc;
+use fabro_api::types::{
+    RunModelChoice, RunModelDefault, RunModelDefaultSource, UpdateRunModelDefaultRequest,
+};
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_llm::probe::{self, ApiKeyProbeError, ModelTestStatus};
+use fabro_llm::{api, selection};
 use fabro_redact::redact_string;
+use fabro_types::RunModelDefaultSetting;
+use lithos_llm::catalog::ModelId;
 use lithos_llm::client::{ProbeOptions, ProbeOutcome};
 use lithos_llm::types::ReasoningEffort;
 
@@ -14,7 +21,9 @@ use super::super::{
     ProviderCredentialTestRequest, ProviderCredentialTestResponse, ProviderId, ProviderList, Query,
     RequiredUser, Response, Router, State, StatusCode, default_page_limit, error, get, post,
 };
+use crate::auth::permissions::{self, Permission};
 use crate::diagnostics;
+use crate::run_model_default::{DefaultModel, DefaultModelSource, RunModelDefaultStoreError};
 
 const CREDENTIAL_TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -28,6 +37,15 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             post(test_provider_credentials),
         )
         .route("/providers/test", post(test_providers))
+        .route("/settings/run-model", get(get_run_model_default))
+}
+
+/// The mutations of the default model, which demo mode does not offer.
+pub(super) fn settings_routes() -> Router<Arc<AppState>> {
+    Router::new().route(
+        "/settings/run-model",
+        put(update_run_model_default).delete(reset_run_model_default),
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -72,8 +90,15 @@ async fn list_models(
     let configured: HashSet<ProviderId> =
         state.ready_llm_provider_ids().await.into_iter().collect();
 
+    let run_default = state.default_model_for(&configured).resolved;
     let mut data = api::models(&catalog, &configured)
         .into_iter()
+        .map(|mut model| {
+            model.run_default = run_default.as_ref().is_some_and(|choice| {
+                choice.provider == model.provider && choice.model == model.id
+            });
+            model
+        })
         .filter(|model| {
             provider_id
                 .as_ref()
@@ -250,4 +275,111 @@ async fn test_model(
         _ => {}
     }
     Json(report).into_response()
+}
+
+async fn get_run_model_default(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    Json(run_model_default_view(state.default_model().await)).into_response()
+}
+
+async fn update_run_model_default(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<UpdateRunModelDefaultRequest>,
+) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
+    let unprocessable = |detail: String| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail);
+    let catalog = state.catalog();
+    let provider = request.provider.trim();
+    let model = request.model.trim();
+    if provider.is_empty() || model.is_empty() {
+        return Err(unprocessable(
+            "provider and model must not be empty".to_string(),
+        ));
+    }
+    // Resolve against the listed providers, as `GET /providers` lists them.
+    let provider_id = catalog
+        .enabled_provider(provider)
+        .map(|enabled| enabled.id().clone())
+        .filter(|id| {
+            catalog
+                .listed_providers()
+                .iter()
+                .any(|listed| listed.id() == id)
+        })
+        .ok_or_else(|| unprocessable(format!("unknown model provider '{provider}'")))?;
+    let offering = selection::resolve_on_provider(&catalog, &provider_id, model)
+        .map_err(|err| unprocessable(err.to_string()))?;
+    let setting = RunModelDefaultSetting {
+        provider: offering.provider.id().clone(),
+        model:    ModelId::new(offering.model.id().to_string()),
+    };
+    let ready: HashSet<ProviderId> = state.ready_llm_provider_ids().await.into_iter().collect();
+    if !ready.contains(&setting.provider) {
+        return Err(unprocessable(format!(
+            "model provider '{}' has no working credential; add its key first",
+            setting.provider
+        )));
+    }
+    state
+        .run_model_default_store()
+        .set(setting.clone(), Utc::now())
+        .await
+        .map_err(store_error)?;
+    state.refresh_manifest_run_settings_from_catalogs();
+    tracing::info!(provider = %setting.provider, model = %setting.model, "Default model for runs stored");
+    Ok(Json(run_model_default_view(state.default_model_for(&ready))).into_response())
+}
+
+async fn reset_run_model_default(
+    RequiredUser(user): RequiredUser,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
+    state
+        .run_model_default_store()
+        .clear()
+        .await
+        .map_err(store_error)?;
+    state.refresh_manifest_run_settings_from_catalogs();
+    tracing::info!("Default model for runs reset to settings.toml");
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Used as a `map_err` adapter, which hands the error over by value."
+)]
+fn store_error(err: RunModelDefaultStoreError) -> ApiError {
+    error!(error = %err, "Default model store operation failed");
+    ApiError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "default model store operation failed",
+    )
+}
+
+fn run_model_default_view(default: DefaultModel) -> RunModelDefault {
+    RunModelDefault {
+        provider:   default
+            .resolved
+            .as_ref()
+            .map(|choice| choice.provider.to_string()),
+        model:      default
+            .resolved
+            .as_ref()
+            .map(|choice| choice.model.to_string()),
+        configured: default.configured,
+        source:     match default.source {
+            DefaultModelSource::Web => RunModelDefaultSource::Web,
+            DefaultModelSource::SettingsFile => RunModelDefaultSource::SettingsFile,
+            DefaultModelSource::Automatic => RunModelDefaultSource::Automatic,
+        },
+        ready:      default.ready,
+        in_use:     default.in_use.map(|choice| RunModelChoice {
+            provider: choice.provider,
+            model:    choice.model.to_string(),
+        }),
+    }
 }

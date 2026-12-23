@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ActingUser } from './acting-user';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { AutomationGitWorkflowSource } from './automation-git-workflow-source';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -48,5 +51,9 @@ export interface Automation {
      */
     'workflow': string;
     'workflow_source'?: AutomationGitWorkflowSource;
+    /**
+     * The user its scheduled runs act for, whose own credentials their ACP stages use. Absent when it has none: those stages run on the API agent. Creating an automation makes the creator its owner; an edit by anyone else clears it.
+     */
+    'owner'?: ActingUser;
     'triggers': Array<AutomationTrigger>;
 }

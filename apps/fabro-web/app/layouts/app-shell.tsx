@@ -27,7 +27,7 @@ import {
 import { ErrorState } from "../components/state";
 import { TooltipProvider } from "../components/ui";
 import { DemoModeProvider } from "../lib/demo-mode";
-import { FlagsProvider } from "../lib/flags";
+import { AdminProvider, FlagsProvider } from "../lib/flags";
 import { useAttention, useAuthMe } from "../lib/queries";
 import { navigation } from "./navigation";
 
@@ -135,7 +135,7 @@ export default function AppShell() {
     );
   }
 
-  const { user, provider, demoMode, flags } = auth;
+  const { user, provider, demoMode, flags, is_admin: isAdmin } = auth;
   const currentNav = navigation.find((item) => activeFor(item, pathname));
   const title = currentNav?.name ?? "";
   const lastMatch = matches[matches.length - 1];
@@ -152,6 +152,7 @@ export default function AppShell() {
   return (
     <DemoModeProvider value={demoMode}>
     <FlagsProvider value={flags}>
+    <AdminProvider value={isAdmin}>
     <TooltipProvider>
     <div
       className={classNames(
@@ -341,6 +342,7 @@ export default function AppShell() {
       <ShellMain fullHeight={fullHeight} maxWidth={maxWidth} />
     </div>
     </TooltipProvider>
+    </AdminProvider>
     </FlagsProvider>
     </DemoModeProvider>
   );

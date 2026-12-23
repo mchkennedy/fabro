@@ -20,6 +20,9 @@
 export interface AskFabro {
     'available': boolean;
     'unavailable_reason': AskFabroUnavailableReasonEnum | null;
+    /**
+     * The model a new API session on this run uses, as a provider-qualified `provider/model`: the server\'s default model for runs when its provider is ready, else the automatic choice. Null when no provider is ready.
+     */
     'default_model': string | null;
     /**
      * Where a new session on this run runs: `acp` when the run\'s settings say `[run.agent] backend = \"acp\"` and name an agent in `[run.agent.acp]`, `api` otherwise. An `acp` session needs no model; a request that names one is on the API.

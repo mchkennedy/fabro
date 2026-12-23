@@ -1121,6 +1121,31 @@ async fn a_release_is_cut_on_its_date_and_not_before() {
 }
 
 #[tokio::test]
+async fn a_release_cut_on_its_date_acts_for_whoever_planned_it() {
+    let fixture = fixture().await;
+    fixture.github.commit("First (#1)");
+    let now = morning();
+    let planned = fixture
+        .plan(json!({"version": "1.0.0", "target_date": day(now)}))
+        .await;
+    let id = text(&planned["id"]);
+    round(&fixture, now).await;
+
+    let cut = fixture.get(&format!("/releases/{id}")).await;
+    let run = fixture
+        .send(
+            "GET",
+            &format!("/runs/{}", text(&cut["run"]["id"])),
+            None,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    // The fixture plans as the dev-token user.
+    assert_eq!(run["acting_user"]["login"], "dev", "{run}");
+}
+
+#[tokio::test]
 async fn a_date_that_was_missed_is_made_up_for() {
     let fixture = fixture().await;
     fixture.github.commit("First (#1)");

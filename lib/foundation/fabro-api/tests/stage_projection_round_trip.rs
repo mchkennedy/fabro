@@ -473,3 +473,31 @@ fn assert_same_type<T: 'static, U: 'static>() {
         type_name::<U>()
     );
 }
+
+#[test]
+fn a_stages_acp_account_and_backend_fallback_match_openapi_json_shape() {
+    use fabro_api::types::StageBackendFallback as ApiStageBackendFallback;
+    use fabro_types::StageBackendFallback;
+
+    assert_same_type::<ApiStageBackendFallback, StageBackendFallback>();
+    let mut stage = StageProjection::new(std::num::NonZeroU32::new(1).unwrap());
+    stage.credential_login = Some("alice".to_string());
+    stage.backend_fallback = Some(StageBackendFallback {
+        agent:  Some("claude".to_string()),
+        reason: "no_credentials".to_string(),
+        model:  Some("claude-sonnet".to_string()),
+    });
+    let value = serde_json::to_value(&stage).unwrap();
+    assert_eq!(value["credential_login"], json!("alice"));
+    assert_eq!(
+        value["backend_fallback"],
+        json!({ "agent": "claude", "reason": "no_credentials", "model": "claude-sonnet" })
+    );
+    let api: ApiStageProjection = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&api).unwrap(), value);
+
+    let bare =
+        serde_json::to_value(StageProjection::new(std::num::NonZeroU32::new(1).unwrap())).unwrap();
+    assert!(bare.get("credential_login").is_none());
+    assert!(bare.get("backend_fallback").is_none());
+}

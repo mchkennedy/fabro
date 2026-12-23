@@ -1,6 +1,7 @@
 import { StageState } from "@qltysh/fabro-api-client";
 import type {
   PaginatedRunStageList,
+  StageBackendFallback,
   StageHandler,
   StageModelUsage,
   Usage,
@@ -39,6 +40,17 @@ export interface Stage {
    */
   wallTimeMs?: number | null;
   providerUsed: StageModelUsage | null;
+  /**
+   * The account an ACP stage's agent ran as: the acting user's login, for an
+   * agent whose credentials are each user's own. Optional so hand-built
+   * stages can omit it.
+   */
+  credentialLogin?: string | null;
+  /**
+   * Why an ACP stage ran on the API agent instead of its ACP agent, and on
+   * which model. Optional so hand-built stages can omit it.
+   */
+  backendFallback?: StageBackendFallback | null;
   /**
    * Tokens and cost for this visit alone, the same figures the Usage tab
    * sums into its per-node rows. All-zero counts mean the stage called no
@@ -140,6 +152,8 @@ export function mapRunStagesToSidebarStages(
       startedAt: stage.started_at ?? null,
       wallTimeMs: stage.wall_time_ms ?? null,
       providerUsed: stage.provider_used ?? null,
+      credentialLogin: stage.credential_login ?? null,
+      backendFallback: stage.backend_fallback ?? null,
       usage: stage.usage,
     });
   }

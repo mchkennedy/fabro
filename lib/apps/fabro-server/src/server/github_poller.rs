@@ -256,6 +256,7 @@ async fn comment_event(
         kind: TriggerKind::Comment { body: comment.body },
         repository: project.repository.clone(),
         sender_bot: comment.user.is_bot(),
+        sender_id: comment.user.id,
         sender: comment.user.login,
         issue_number,
         issue_url,
@@ -314,6 +315,7 @@ fn label_event(project: &Project, event: IssueEvent) -> Option<TriggerEvent> {
         kind:         TriggerKind::Label { name: label.name },
         repository:   project.repository.clone(),
         sender_bot:   actor.is_bot(),
+        sender_id:    actor.id,
         sender:       actor.login,
         issue_number: issue.number,
         issue_url:    issue.html_url,
@@ -437,6 +439,7 @@ mod tests {
 
     fn user(login: &str) -> GitHubUser {
         GitHubUser {
+            id:        None,
             login:     login.to_string(),
             user_type: "User".to_string(),
         }

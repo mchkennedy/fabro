@@ -38,6 +38,37 @@ function textOf(tree: TestRenderer.ReactTestRenderer): string {
 }
 
 describe("StagePopover rendering", () => {
+  test("an ACP stage shows the account its agent ran as", () => {
+    const stage = makeStage({ credentialLogin: "alice" });
+    const text = textOf(render(<StagePopover runId="run-1" stage={stage} duration="1m 30s" />));
+    expect(text).toContain("Account");
+    expect(text).toContain("alice");
+  });
+
+  test("an ACP stage that ran on the API agent shows why", () => {
+    const stage = makeStage({
+      backendFallback: { agent: "claude", reason: "no_credentials", model: "claude-sonnet-4-6" },
+    });
+    const text = textOf(render(<StagePopover runId="run-1" stage={stage} duration="1m 30s" />));
+    expect(text).toContain("API agent");
+    expect(text).toContain("No credentials for claude");
+    expect(text).not.toContain("Account");
+  });
+
+  test("a stage that fell back names the API model it ran on, as the Usage tab does", () => {
+    // The projection replaces the ACP identity with the API route on a
+    // fallback, so the popover, the run's notice and the usage row agree.
+    const stage = makeStage({
+      providerUsed:    { mode: "agent", provider: "openai", model: "gpt-5.4" },
+      backendFallback: { agent: "claude", reason: "no_credentials", model: "gpt-5.4" },
+    });
+    const text = textOf(render(<StagePopover runId="run-1" stage={stage} duration="1m 30s" />));
+    expect(text).toContain("Model");
+    expect(text).toContain("gpt-5.4");
+    expect(text).toContain("No credentials for claude");
+    expect(text).not.toContain("Account");
+  });
+
   test("succeeded stage shows the model and the projection's tokens", () => {
     const stage = makeStage({
       status: "succeeded",
@@ -51,6 +82,15 @@ describe("StagePopover rendering", () => {
     expect(text).toContain("claude-opus-4-7");
     expect(text).toContain("12.4k in");
     expect(text).toContain("3.1k out");
+  });
+
+  test("succeeded stage that reported no tokens shows no zero counts", () => {
+    const stage = makeStage({ status: "succeeded", usage: makeUsage() });
+    const tree = render(<StagePopover runId="run-1" stage={stage} duration="1m 30s" />);
+    const text = textOf(tree);
+    expect(text).toContain("claude-opus-4-7");
+    expect(text).not.toContain("Tokens");
+    expect(text).not.toContain("0 in");
   });
 
   test("failed stage shows the model and nothing it must load", () => {
