@@ -5,7 +5,7 @@ import { ComputerDesktopIcon } from "@heroicons/react/24/outline";
 import type { ServerSandboxProviderSettings } from "@qltysh/fabro-api-client";
 import { BoatAccountPanel } from "../components/boat-account";
 import { useMayConfigureServer } from "../lib/flags";
-import { useServerSettings } from "../lib/queries";
+import { useSecrets, useServerSettings } from "../lib/queries";
 import {
   Dot,
   Panel,
@@ -36,6 +36,10 @@ type SandboxProvider = {
   bundled: boolean;
   secretName?: string;
 };
+
+// The names of the secrets in the vault, or null while the list is not known
+// (still loading, or it could not be read).
+type StoredSecrets = ReadonlySet<string> | null;
 
 const DESCRIPTION =
   "Runtime environments where workflow stages execute. Configured via settings.toml.";
@@ -73,17 +77,39 @@ function pluginDescription(settings: ServerSandboxProviderSettings): string {
 export default function SettingsSandboxes() {
   const query = useServerSettings();
   const settings = query.data;
+  const secrets = useSecrets();
+  const storedSecrets: StoredSecrets = useMemo(
+    () => (secrets.data ? new Set(secrets.data.data.map((secret) => secret.name)) : null),
+    [secrets.data],
+  );
+  const boatEnabled = settings?.server.sandbox.providers[BOAT_PROVIDER]?.enabled ?? false;
+  // Boat answers for its account only with a key. Without one the Providers
+  // row offers to add it, so the account is not asked for; when the secret
+  // list could not be read, the account request says what is wrong.
+  const boatKeyStored = secrets.error
+    ? true
+    : (storedSecrets?.has(BUNDLED_PROVIDER_COPY[BOAT_PROVIDER].secretName ?? "") ?? false);
 
   return (
     <div className="space-y-6">
       <SettingsPageIntro description={DESCRIPTION} />
-      {settings ? <ProvidersPanel settings={settings.server.sandbox.providers} /> : <PanelSkeleton />}
-      {settings?.server.sandbox.providers[BOAT_PROVIDER]?.enabled ? <BoatAccountPanel /> : null}
+      {settings ? (
+        <ProvidersPanel settings={settings.server.sandbox.providers} storedSecrets={storedSecrets} />
+      ) : (
+        <PanelSkeleton />
+      )}
+      {boatEnabled && boatKeyStored ? <BoatAccountPanel /> : null}
     </div>
   );
 }
 
-function ProvidersPanel({ settings }: { settings: ProviderSettingsMap }) {
+function ProvidersPanel({
+  settings,
+  storedSecrets,
+}: {
+  settings: ProviderSettingsMap;
+  storedSecrets: StoredSecrets;
+}) {
   const providers: SandboxProvider[] = useMemo(
     () =>
       Object.keys(settings)
@@ -123,11 +149,11 @@ function ProvidersPanel({ settings }: { settings: ProviderSettingsMap }) {
   return (
     <Panel title="Providers">
       {enabled.map((provider) => (
-        <ProviderRow key={provider.id} provider={provider} />
+        <ProviderRow key={provider.id} provider={provider} storedSecrets={storedSecrets} />
       ))}
       {showDisabledRows
         ? disabled.map((provider) => (
-            <ProviderRow key={provider.id} provider={provider} />
+            <ProviderRow key={provider.id} provider={provider} storedSecrets={storedSecrets} />
           ))
         : null}
       {enabled.length > 0 && disabled.length > 0 ? (
@@ -150,7 +176,17 @@ function ProvidersPanel({ settings }: { settings: ProviderSettingsMap }) {
   );
 }
 
-function ProviderRow({ provider }: { provider: SandboxProvider }) {
+function ProviderRow({
+  provider,
+  storedSecrets,
+}: {
+  provider: SandboxProvider;
+  storedSecrets: StoredSecrets;
+}) {
+  // A provider's key is missing only once the secret list says so: it is not
+  // reported missing while the list is unknown.
+  const keyMissing =
+    provider.secretName != null && storedSecrets != null && !storedSecrets.has(provider.secretName);
   return (
     <Row
       title={
@@ -163,7 +199,7 @@ function ProviderRow({ provider }: { provider: SandboxProvider }) {
         </span>
       }
     >
-      <ProviderStatus provider={provider} />
+      <ProviderStatus provider={provider} keyMissing={keyMissing} />
     </Row>
   );
 }
@@ -202,7 +238,13 @@ function ProviderLogo({ provider }: { provider: SandboxProvider }) {
   );
 }
 
-function ProviderStatus({ provider }: { provider: SandboxProvider }) {
+function ProviderStatus({
+  provider,
+  keyMissing,
+}: {
+  provider: SandboxProvider;
+  keyMissing: boolean;
+}) {
   // Adding the provider's key is a server secret: only an admin may.
   const mayConfigure = useMayConfigureServer();
   return (
@@ -213,7 +255,12 @@ function ProviderStatus({ provider }: { provider: SandboxProvider }) {
           {provider.enabled ? "Enabled" : "Disabled"}
         </span>
       </span>
-      {!provider.enabled && provider.secretName && mayConfigure ? (
+      {/* An enabled provider with no key refuses every run, so say what it
+          lacks to everyone; a disabled one runs nothing either way. */}
+      {keyMissing && provider.enabled ? (
+        <span className="text-xs text-fg-muted">Needs {provider.secretName}</span>
+      ) : null}
+      {keyMissing && provider.secretName && mayConfigure ? (
         <Link
           to={`/settings/secrets/new?name=${encodeURIComponent(provider.secretName)}`}
           className="text-xs text-teal-500 hover:underline"
