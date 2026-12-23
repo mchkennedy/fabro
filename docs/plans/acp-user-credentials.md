@@ -1331,3 +1331,25 @@ owner must push that branch and pin it before merging.
   the `fabro-cli` test fixture in `run/start.rs` (so `fabro-cli`'s tests did
   not compile between `2d13a86d2` and the fix), and the fallback scenario
   test used `unwrap()`.
+
+### Merge with the default model and usage stats branches
+
+- Merged `feat/acp-usage-stats` (which carries `feat/default-model-setting`)
+  with `--no-ff`. Conflicts were resolved keeping both sides: both new
+  stores in `AppStores` and in the reconciliation harness; the run model
+  default reconciled before the declared ACP agents, as on its branch; both
+  sets of routes in `real_routes`; both notes in the scripted agent's header;
+  in the sandbox image guide, the per-user credential line and the usage
+  branch's sentence on ACP cost; in the worker's publisher, the default model
+  branch's `run_model_selector` beside this branch's precomputed ACP launch,
+  and both branches' tests.
+- Migrations: the default model branch owns `2026122201_run_model_default`,
+  so this branch's are now `2026122202_users.sql` and
+  `2026122203_acp_agent_credentials.sql`; `2026122301` to `2026122304` are
+  unchanged. The merge commit itself still had the duplicate prefix (it
+  compiles; the migrator refuses it at runtime); the next commit renames.
+  `fabro-acp-agent-store`'s startup migration
+  (`2026122201_shared_credentials_to_slots.rs`) is a module the store calls
+  directly, not a versioned sqlx migration, so its name cannot collide and
+  is kept. A database created by an earlier build of this branch recorded
+  `2026122201` as `users` and will be refused; delete it.
