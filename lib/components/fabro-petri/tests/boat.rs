@@ -315,7 +315,10 @@ mod bootstrap {
 
     struct Bootstrapped {
         outcome: engine::RunOutcome,
+        /// The run's `sandbox.bootstrap.*` records.
         records: Vec<PlatformRecord>,
+        /// The run's `run.notice` records, as `(code, message)`.
+        notices: Vec<(String, String)>,
     }
 
     async fn run(fake: &FakeBoat, snapshot: Option<&str>, timeout: Duration) -> Bootstrapped {
@@ -377,13 +380,29 @@ mod bootstrap {
             }),
         });
         let outcome = engine::run(request).await.expect("the run finishes");
-        let records = records
+        let all: Vec<PlatformRecord> = records
             .records(&run_id)
             .into_iter()
             .map(|stored| stored.record)
+            .collect();
+        let notices = all
+            .iter()
+            .filter_map(|record| match record {
+                PlatformRecord::RunNotice(notice) => {
+                    Some((notice.code.clone(), notice.message.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let records = all
+            .into_iter()
             .filter(|record| record.kind().to_string().starts_with("sandbox.bootstrap."))
             .collect();
-        Bootstrapped { outcome, records }
+        Bootstrapped {
+            outcome,
+            records,
+            notices,
+        }
     }
 
     fn finished(records: &[PlatformRecord]) -> &SandboxBootstrapFinishedRecord {
@@ -474,12 +493,32 @@ mod bootstrap {
     }
 
     #[tokio::test]
-    async fn no_script_means_no_records() {
+    async fn no_script_runs_nothing_and_says_so_in_a_notice() {
         let fake = FakeBoat::start().await;
         fake.save_snapshot("prepared-by-hand", &[("prepared", b"")]);
         let run = run(&fake, Some("prepared-by-hand"), Duration::from_mins(1)).await;
         assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
         assert!(run.records.is_empty(), "{:?}", run.records);
+        let [(code, message)] = run.notices.as_slice() else {
+            panic!("one notice: {:?}", run.notices);
+        };
+        assert_eq!(code, "sandbox_bootstrap_script_missing");
+        assert!(
+            message.contains(".fabro/sandbox/bootstrap.sh") && message.contains("not bootstrapped"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_script_that_runs_leaves_no_missing_notice() {
+        let fake = FakeBoat::start().await;
+        fake.save_snapshot("with-script", &[(
+            SCRIPT_PATH,
+            b"touch \"$HOME/prepared\"\n".as_slice(),
+        )]);
+        let run = run(&fake, Some("with-script"), Duration::from_mins(1)).await;
+        assert_eq!(run.outcome.status, RunStatus::Success, "{:?}", run.outcome);
+        assert!(run.notices.is_empty(), "{:?}", run.notices);
     }
 
     #[tokio::test]

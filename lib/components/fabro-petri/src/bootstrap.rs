@@ -8,18 +8,20 @@
 //! SHA-256 in `~/.cache/fabro/bootstrap/`: a resume on the same machine, or
 //! a machine started from a snapshot taken after bootstrapping, finds the
 //! stamp and skips it; a new machine or an edited script runs it. No file
-//! means nothing to do and nothing recorded.
+//! means nothing to run: the run goes on, with a warning in the worker's
+//! log and a `run.notice` saying the sandbox was not bootstrapped, since a
+//! script that was never committed otherwise looks like a script that ran.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fabro_store::platform_records::{
-    PlatformRecord, SandboxBootstrapFinishedRecord, SandboxBootstrapOutputRecord,
-    SandboxBootstrapStartedRecord,
+    PlatformRecord, PlatformRecordKind, RunNoticeRecord, SandboxBootstrapFinishedRecord,
+    SandboxBootstrapOutputRecord, SandboxBootstrapStartedRecord,
 };
-use fabro_types::RunId;
 use fabro_types::settings::run::EnvironmentBootstrapSettings;
+use fabro_types::{RunId, RunNoticeCode, RunNoticeLevel};
 use petri_runtime::driver::lifecycle::ScopeAcquiredError;
 use petri_runtime::executor::{ExecEnv, OutputMode, ProcessSpec};
 use petri_runtime::ir::LogStream;
@@ -126,7 +128,7 @@ pub(crate) async fn prepare(
 ) -> Result<(), ScopeAcquiredError> {
     let probe = probe(env, &spec.path).await?;
     let sha = match &probe {
-        Probe::Absent => return Ok(()),
+        Probe::Absent => return note_missing(spec, workspace, records, run_id).await,
         Probe::Stamped { sha } | Probe::Pending { sha } => sha.clone(),
     };
     append(
@@ -211,6 +213,62 @@ pub(crate) async fn prepare(
         Some(failure) => Err(ScopeAcquiredError::new(failure)),
         None => Ok(()),
     }
+}
+
+/// What the run's notice says when the workspace has no script at `path`.
+fn missing_message(path: &str) -> String {
+    format!(
+        "No bootstrap script at {path} in the sandbox's workspace, so the sandbox was not \
+         bootstrapped. Commit the script to the repository, or set image.bootstrap.enabled = \
+         false on the environment if its machines need none."
+    )
+}
+
+/// Says that there was no script to run: a warning in the worker's log,
+/// which the run's log shows, and one `run.notice` per run and path, so a
+/// resume or a second sandbox does not repeat it.
+async fn note_missing(
+    spec: &BootstrapSpec,
+    workspace: &str,
+    records: &dyn PlatformRecords,
+    run_id: &RunId,
+) -> Result<(), ScopeAcquiredError> {
+    warn!(
+        run_id = %run_id,
+        workspace,
+        path = %spec.path,
+        "no bootstrap script in the sandbox's workspace; the sandbox was not bootstrapped"
+    );
+    let code: &'static str = RunNoticeCode::SandboxBootstrapScriptMissing.into();
+    let message = missing_message(&spec.path);
+    let noticed = records
+        .read_kind(run_id, PlatformRecordKind::RunNotice)
+        .await
+        .map_err(|error| {
+            ScopeAcquiredError::new(format!(
+                "the run's notices could not be read for the sandbox bootstrap: {error}"
+            ))
+        })?
+        .into_iter()
+        .any(|stored| {
+            matches!(
+                stored.record,
+                PlatformRecord::RunNotice(notice) if notice.code == code && notice.message == message
+            )
+        });
+    if noticed {
+        return Ok(());
+    }
+    append(
+        records,
+        run_id,
+        PlatformRecord::RunNotice(RunNoticeRecord {
+            level: RunNoticeLevel::Warn,
+            code: code.to_owned(),
+            message,
+        }),
+    )
+    .await
 }
 
 fn finished(
@@ -394,6 +452,43 @@ mod tests {
         );
         assert_eq!(parse_probe("pending ../../etc\n"), None);
         assert_eq!(parse_probe(""), None);
+    }
+
+    #[tokio::test]
+    async fn a_missing_script_is_noticed_once_per_run_and_path() {
+        use crate::test_support::MemoryPlatformRecords;
+
+        let records = MemoryPlatformRecords::new();
+        let run_id = RunId::new();
+        let spec = BootstrapSpec {
+            path:    ".fabro/sandbox/bootstrap.sh".to_owned(),
+            timeout: Duration::from_mins(1),
+        };
+        // A resume, or a second sandbox of the run, finds the first notice.
+        for workspace in ["workspace", "workspace", "other"] {
+            note_missing(&spec, workspace, &records, &run_id)
+                .await
+                .expect("the notice is recorded");
+        }
+        let stored = records.records(&run_id);
+        let [stored] = stored.as_slice() else {
+            panic!("one notice: {stored:?}");
+        };
+        let PlatformRecord::RunNotice(notice) = &stored.record else {
+            panic!("a notice: {stored:?}");
+        };
+        assert_eq!(notice.level, RunNoticeLevel::Warn);
+        assert_eq!(notice.code, "sandbox_bootstrap_script_missing");
+        assert_eq!(notice.message, missing_message(&spec.path));
+
+        let moved = BootstrapSpec {
+            path: "ci/boat.sh".to_owned(),
+            ..spec
+        };
+        note_missing(&moved, "workspace", &records, &run_id)
+            .await
+            .expect("the notice is recorded");
+        assert_eq!(records.records(&run_id).len(), 2);
     }
 
     #[test]

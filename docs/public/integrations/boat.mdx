@@ -107,7 +107,7 @@ When a run acquires a machine, after the repository is checked out, Fabro runs t
 - a machine started from a snapshot saved after bootstrapping skips it, which is the quickest way to fast starts;
 - an edited script has a new hash and runs again, so make the script safe to run twice.
 
-No script at the path means nothing to do. The run page shows a **Bootstrap** phase before the first stage, with its output, and the run log carries its lines labelled `bootstrap`. A script that exits non-zero or runs past its timeout fails the run with `sandbox_init_failed` and the script's last lines of output.
+No script at the path means nothing to run: the run goes on with the machine as it started, the run log carries a warning from the worker, and the run's events carry a `run.notice` with the code `sandbox_bootstrap_script_missing`. The script is read from the run's checkout, so it must be committed and pushed to the branch the run starts from. The run page shows a **Bootstrap** phase before the first stage, with its output, and the run log carries its lines labelled `bootstrap`. A script that exits non-zero or runs past its timeout fails the run with `sandbox_init_failed` and the script's last lines of output.
 
 ```toml title="settings.toml"
 [environments.boat.image.bootstrap]
@@ -169,6 +169,10 @@ Boat refused the key or could not be reached when it was saved. Check the key in
 ### The run fails with `sandbox_init_failed` after the bootstrap
 
 The bootstrap script failed or timed out. The **Bootstrap** phase on the run page shows its last lines. Fix the script, or raise `image.bootstrap.timeout`.
+
+### An agent stage fails with "env: 'claude-agent-acp': No such file or directory"
+
+The machine was not bootstrapped, or the script does not install the adapter. Look in the run log for `no bootstrap script in the sandbox's workspace`: it means the checkout has no `.fabro/sandbox/bootstrap.sh`, usually because the script was written by `fabro repo init` and not yet committed and pushed.
 
 ### Preflight says the size cannot start
 
