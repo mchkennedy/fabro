@@ -4,7 +4,7 @@ Spec: none. The requirements are in this plan.
 
 Status: being built on `feat/boat-sandbox-provider`. Phase 0 skipped (no Boat
 account; see Deviations). Phase 1 (the driver) done against `fake_boat`; the
-live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. Phase 4 (step 13) done against `fake_boat`. Phase 5 (steps 14 to 16) done against `fake_boat`; no live usage figures were read. Phase 6 (step 17, docs and changelog) done. Every step is done; what needs a live Boat account is listed under Deviations. The plan text below
+live tests are written and not run. Phase 2 done (steps 6 to 11); the live checks of steps 9 and 10 are written or listed, not run. Phase 3 (step 12) done against `fake_boat` and the scripted agent; the real-agent check is not run. Phase 4 (step 13) done against `fake_boat`. Phase 5 (steps 14 to 16) done against `fake_boat`; no live usage figures were read. Phase 6 (step 17, docs and changelog) done. Merged with the ACP credentials, usage stats and default model branches (see Deviations). Every step is done; what needs a live Boat account is listed under Deviations. The plan text below
 is draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
 of 2026-12-22 (see Owner decisions). Facts about Boat come from
@@ -1349,3 +1349,102 @@ live):
 - **Step 17, no adapter package names.** The ACP section of the Boat page
   writes `npm install -g <adapter-package>`, like the scaffold, rather
   than naming a package that was not checked.
+
+### Merge with the ACP credentials, usage stats and default model branches
+
+- **The merge.** `feat/acp-user-credentials` (which carries
+  `feat/acp-usage-stats` and `feat/default-model-setting`) was merged with
+  `--no-ff`, keeping both sides: in `fabro-api`'s re-export list,
+  `SandboxUsage` beside the ACP types; in the security page, the Boat
+  sentences of the two secrets bullets and the per-user credentials bullet;
+  in `petri-stream.test.ts`, both imports; in the CLI's run progress, the
+  bootstrap test beside the ACP usage test under one `use super::*`; in the
+  projector, the ACP branch's comment over the same boxed pass; in the
+  server tests, the Boat tests beside the default model tests; in
+  `acp_agent_detect.rs`, both sides' imports (the ACP branch's
+  credential-checked `detect` and the Boat branch's `boat_spec`, which did
+  not overlap). The two changelog pages for 2026-12-22 became one page with
+  a section for each ("Your own account for ACP agents" first, as merged).
+- **One Petri pin.** `Cargo.toml` takes the ACP branch's lines exactly: the
+  seven packages on `e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4`, the head of
+  the fork's `fabro/acp-credentials-and-boat` (a superset of `5d657f1e`: the
+  sandbox backend is the same, the ACP admission check is added).
+  `Cargo.lock` was regenerated with `cargo metadata` from this branch's lock,
+  so it changes only in the Petri source lines; regenerating from the ACP
+  branch's lock instead would have moved unrelated crates. The ACP branch's
+  doc comment and test in `fabro_petri::engine` (a linked provider refused
+  with `UnsupportedProvider`) are replaced by the real mapping (`boat` →
+  `SandboxBackend::Linked`, an unknown kind refused) and a test of
+  `boat_sandbox` (snapshot, size, auto-stop; Boat's base machine when none).
+- **Migrations.** This branch's are now
+  `2026122305_environment_boat_settings.sql` and
+  `2026122306_run_sandbox_usage.sql`, after the ACP branches'
+  `2026122201`–`2026122203` and `2026122301`–`2026122304`. Nothing in code
+  named them; `fabro-config`'s migrations (`2026050101`, `2026052801`,
+  `2026091801`) and `fabro-acp-agent-store`'s startup module
+  (`2026122201_shared_credentials_to_slots.rs`, not a versioned sqlx
+  migration) do not collide. A database made by an earlier build of this
+  branch recorded the old numbers and will be refused; delete it.
+- **The admin rule.** The Boat key is a server secret and Boat's settings
+  (snapshot, size, bootstrap) are an environment's, so both already go
+  through the guarded `POST`/`DELETE /secrets` and
+  `POST`/`PUT`/`DELETE /environments` handlers; no second check was added.
+  The secret guard answers before Fabro asks Boat about a key, so a
+  non-admin cannot probe Boat with one. Test:
+  `tests/it/api/boat_admin.rs`, a non-admin gets 403 on each and the fake
+  Boat receives no request. The sizes, a run's sandbox usage and metrics,
+  and the account endpoint stay open to everyone signed in: the ACP
+  precedent leaves the secret list, environments and agents readable by
+  every user, so the account with its 31-day spend is left open too (an
+  owner's decision, listed below). Web: Settings → Sandboxes hides the "Add
+  secret →" link of Daytona and Boat from a non-admin and still shows the
+  Boat account panel (`settings-sandboxes.test.tsx`); the environment
+  form's Boat fields are reached only through the controls the ACP branch
+  already hides.
+- **Per-user ACP credentials on Boat.** Nothing Boat-specific was needed:
+  the worker's check (`AcpCheck`) and `VaultSecrets::for_run` are
+  provider-independent, and Petri applies `Start.env` to the agent's spawn,
+  which the Boat driver runs over SSH as `env NAME=value … program` inside
+  its wrapper. Tests in `fabro-petri/tests/boat.rs`: with a stored value the
+  agent on the machine sees it, the stage records the account, and neither
+  the run's records, the fake's API requests nor the machine's environment
+  file carry it; without one the agent never starts and the stage falls
+  back with `no_credentials`. The driver's log lines and errors name the
+  sandbox and the SSH error, never the command line. **Exposure:** the
+  value is an argument of the wrapper `bash` for the agent's lifetime, so
+  any process on that machine can read it from `ps` or `/proc` (on Docker
+  only from the agent's `/proc/<pid>/environ`); a Boat machine belongs to
+  one run. Writing per-command environment to a self-deleting `0600` file
+  instead would hide it from the process list at the cost of an SFTP write
+  per command; not done, listed for the owner. The bootstrap process is
+  built with no environment of its own (`bootstrap::run_process`, tested)
+  and runs before any agent, so it never receives a user's credentials.
+  The Boat docs page says all of this.
+- **Detection.** `acp_agent_detect::detect` already checked the requester's
+  credentials before choosing a provider, so Boat detection follows the
+  ACP rule unchanged: 422 `acp_detect_needs_credential` before any machine
+  is made (`boat_admin.rs` checks the fake saw no create), and with
+  credentials a `small` machine whose agent gets the value.
+- **The Usage tab.** The run total in the Sandbox section used the server's
+  model total, so an ACP stage that reported no cost made the run total
+  unknown, against the usage branch's rule (leave such rows out and say
+  so). It now takes the model total the tab already computed and repeats
+  its "Excludes N ACP stages…" note; test in `run-usage.test.tsx`.
+- **The CLI.** The run summary of `fabro run` and `fabro resume` printed
+  only the models' usage. It now also reads `GET /runs/{id}/usage` and
+  prints `Sandbox:   $0.02 (2 machines, 40 minutes billed)` and, when both
+  parts have a known cost, `Total:     … (models and sandboxes)` (a run
+  whose models reported tokens and no cost gets no total). A server that
+  cannot answer gets no sandbox line. `fabro-client` gained
+  `retrieve_run_usage`. The live progress shows the bootstrap phase and each
+  stage's usage; sandbox cost is read every two minutes by the server and
+  is not part of the progress stream.
+- **Acting users.** Scheduled, webhook, Slack and release runs resolve
+  their acting user in `queue_run`/`launch_project_run` before any provider
+  is chosen; a Boat environment changes nothing there.
+- **The default model.** Preflight admits through Petri's check with the
+  server's run settings, which carry the saved default; nothing of this
+  branch picks an API model (Boat detection selects no model).
+- **Generated files.** `fabro-api-client` regenerated with no change;
+  `cargo dev docs check` up to date.
+
