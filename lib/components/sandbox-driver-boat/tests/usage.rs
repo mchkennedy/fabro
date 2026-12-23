@@ -1,11 +1,11 @@
 //! Usage, metrics and usage by label, read through the client against the
 //! fake Boat API.
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sandbox_driver::{SandboxProvider, SandboxSource, SandboxSpec, SnapshotId};
 use sandbox_driver_boat::BASE_SNAPSHOT;
-use sandbox_driver_boat::client::MetricsRange;
+use sandbox_driver_boat::client::{LONGEST_USAGE_WINDOW, MetricsRange, USAGE_WINDOW_LIMIT};
 use sandbox_driver_boat::fake_boat::{FakeBoat, InjectedFailure};
 
 fn spec(run: &str) -> SandboxSpec {
@@ -111,4 +111,26 @@ async fn usage_by_label_counts_deleted_sandboxes() {
     );
     second.delete().await.unwrap();
     other.delete().await.unwrap();
+}
+
+/// Boat counts the usage window up to its own "now", so a window that starts
+/// exactly at the limit on the caller's clock is already too long when the
+/// request arrives. `LONGEST_USAGE_WINDOW` is the window callers ask for.
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_by_label_window_stays_inside_boats_limit() {
+    let fake = FakeBoat::start().await;
+    let client = fake.client();
+
+    let at_the_limit = SystemTime::now() - USAGE_WINDOW_LIMIT;
+    let err = client
+        .usage_by_label("petri.run", Some(at_the_limit))
+        .await
+        .expect_err("a window at Boat's limit is past it on arrival");
+    assert!(err.to_string().contains("invalid_window"), "{err}");
+
+    let longest = SystemTime::now() - LONGEST_USAGE_WINDOW;
+    client
+        .usage_by_label("petri.run", Some(longest))
+        .await
+        .expect("the longest window callers ask for is inside the limit");
 }

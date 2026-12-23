@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -10,7 +10,7 @@ use fabro_api::types::{
 };
 use fabro_types::{SandboxInfo, SandboxListResponse, SandboxProviderKind};
 use lithos_llm::types::{Cost, CostSource};
-use sandbox_driver_boat::client::{Limits as BoatLimits, UsageByLabel};
+use sandbox_driver_boat::client::{LONGEST_USAGE_WINDOW, Limits as BoatLimits, UsageByLabel};
 use sandbox_driver_boat::sizes::SizeOffer;
 
 use super::super::AppState;
@@ -61,7 +61,7 @@ async fn retrieve_sandbox_provider_account(
     let client = credentials
         .client()
         .map_err(|err| bad_gateway(anyhow::Error::new(err).context("failed to connect to Boat")))?;
-    let since = SystemTime::now() - Duration::from_hours(31 * 24);
+    let since = SystemTime::now() - LONGEST_USAGE_WINDOW;
     let (limits, usage) = tokio::try_join!(
         client.limits(),
         client.usage_by_label("petri.run", Some(since))
