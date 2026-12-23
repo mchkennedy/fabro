@@ -148,3 +148,91 @@ async fn only_an_admin_sets_the_boat_key_and_boat_environments() {
         );
     }
 }
+
+/// Detecting an agent on a Boat environment follows the ACP rule: a
+/// requester with no credentials for it is told so (422) before any machine
+/// is made, and one with credentials starts it on a machine with their
+/// value, which the answer does not carry.
+#[tokio::test]
+async fn boat_detection_needs_the_requesters_credentials_before_making_a_machine() {
+    const MARKER: &str = "sk-alice-boat-marker-1c9e";
+    let fake = FakeBoat::start().await;
+    let (app, state, _dir) = boat_multi_user_app(&fake);
+    sign_in(&state, ALICE, false).await;
+    sign_in(&state, BOB, false).await;
+
+    // The dev-token user is an admin: the key, a Boat environment and an
+    // agent with a slot.
+    let mut environment = boat_environment("boat-one");
+    environment["image"]["snapshot"] = Value::Null;
+    environment["resources"]["size"] = Value::Null;
+    for (uri, body, expected) in [
+        ("/api/v1/secrets", boat_key(FAKE_API_KEY), StatusCode::OK),
+        ("/api/v1/environments", environment, StatusCode::CREATED),
+    ] {
+        let response = send(&app, "POST", uri, None, Some(body)).await;
+        assert_eq!(status_of(&response), expected, "{uri}");
+    }
+    let agent = fabro_acp::test_support::ScriptedAcpAgent::new();
+    let command = agent.command();
+    let mut line = vec![command.program.clone()];
+    line.extend(command.args.iter().cloned());
+    let created = send(
+        &app,
+        "POST",
+        "/api/v1/acp-agents",
+        None,
+        Some(json!({
+            "id": "scripted",
+            "display_name": "Scripted",
+            "command": line,
+            "credential_env": ["SCRIPTED_TOKEN"],
+        })),
+    )
+    .await;
+    assert_eq!(status_of(&created), StatusCode::CREATED);
+    let stored = send(
+        &app,
+        "PUT",
+        "/api/v1/user/acp-credentials/scripted",
+        Some(&bearer(ALICE)),
+        Some(json!({ "values": { "SCRIPTED_TOKEN": MARKER } })),
+    )
+    .await;
+    assert_eq!(status_of(&stored), StatusCode::OK);
+    let detect = json!({ "environment_id": "boat-one" });
+
+    let refused = send(
+        &app,
+        "POST",
+        "/api/v1/acp-agents/scripted/detect",
+        Some(&bearer(BOB)),
+        Some(detect.clone()),
+    )
+    .await;
+    let refused =
+        crate::helpers::response_json(refused, StatusCode::UNPROCESSABLE_ENTITY, "bob detects")
+            .await;
+    assert_eq!(refused["errors"][0]["code"], "acp_detect_needs_credential");
+    assert!(
+        fake.requests_to("POST", "/sandboxes").is_empty(),
+        "no machine for a requester without credentials"
+    );
+
+    let detected = send(
+        &app,
+        "POST",
+        "/api/v1/acp-agents/scripted/detect",
+        Some(&bearer(ALICE)),
+        Some(detect),
+    )
+    .await;
+    let detected = crate::helpers::response_json(detected, StatusCode::OK, "alice detects").await;
+    assert!(!detected.to_string().contains(MARKER), "{detected}");
+    assert_eq!(agent.environment()["SCRIPTED_TOKEN"], MARKER);
+    assert_eq!(fake.requests_to("POST", "/sandboxes").len(), 1);
+    assert!(fake.sandbox_ids().is_empty(), "the machine was deleted");
+    for request in fake.requests() {
+        assert!(!request.body.to_string().contains(MARKER), "{request:?}");
+    }
+}

@@ -142,11 +142,13 @@ npm install -g <adapter-package>
 
 Where there is no checkout (model detection, a run with no GitHub target), use `npx -y <package>` as the agent's command, or `opencode acp`, which needs no download. **Detect models** starts a `small` machine from the environment's snapshot with a five-minute auto-stop and deletes it afterwards.
 
+An agent on Boat signs in exactly as on Docker: with the [per-user credentials](/agents/acp#per-user-credentials) of the user the run acts for, and on the run's API model when that user has none. A user's value reaches only the agent's own process. Fabro hands it to the machine over SSH as part of the command that starts the agent, so while the agent runs it can be read from the machine's process list (`ps`) and from `/proc`, by any process on that machine, the run's own commands included. On Docker the process list shows only the agent's name, though the run's commands can still read the value from the agent's `/proc/<pid>/environ`. It is not written to the machine's environment file, the bootstrap script never receives it, and run records, logs and errors mask it. A Boat machine belongs to one run, so no other user's run shares it.
+
 A Boat machine has no route to the Fabro server's host, so an ACP agent on Boat gets [Fabro's run tools](/agents/acp) only when `server.api.sandbox_url` is an address the internet can reach. Preflight warns when it is not set.
 
 ## Usage and cost
 
-Every two minutes while a run is live, and once more after each machine stops, the server reads each of the run's machines from Boat and keeps a copy, since Boat forgets a deleted machine after 30 days. The run's **Usage** tab shows a **Sandbox** section: each machine's size, billed time (machine time at the size's rate), peak CPU and memory, out-of-memory kills and cost, with a **Run total** that adds the model cost. Costs are Boat's list price.
+Every two minutes while a run is live, and once more after each machine stops, the server reads each of the run's machines from Boat and keeps a copy, since Boat forgets a deleted machine after 30 days. The run's **Usage** tab shows a **Sandbox** section: each machine's size, billed time (machine time at the size's rate), peak CPU and memory, out-of-memory kills and cost, with a **Run total** that adds the model cost (ACP stages that reported no cost are left out of it and counted in a note, as in the model total). `fabro run` and `fabro resume` print a `Sandbox:` line and the run's total under the models' `Cost:` when the run ends. Costs are Boat's list price.
 
 **Settings → Sandboxes** shows a **Boat account** panel: whether the account may start machines and why not, the plan, running machines, plan hours left, the wallet, start limits, and what Fabro's runs spent in the last 31 days by Boat's own count, deleted machines included.
 

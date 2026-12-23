@@ -627,4 +627,41 @@ describe("RunUsage", () => {
     expect(sandboxFooter).toContain("unknown");
     expect(textFromNode(renderer.toJSON())).toContain("running");
   });
+
+  test("an ACP stage that reported no cost is left out of the run total, not made unknown", () => {
+    const acpModel = { provider: "acp", model_id: "claude-sonnet-5-5" };
+    const acpUsage = makeUsage({ input: 400, output: 40 });
+    const renderer = renderUsage(
+      runUsage({
+        stages: [
+          {
+            stage: { id: "review", name: "review" },
+            model: acpModel,
+            usage: acpUsage,
+            timing: stageTiming(5000),
+            state: "succeeded",
+          },
+        ],
+        totals: { timing: stageTiming(5000), usage: acpUsage },
+        by_model: [{ model: acpModel, stages: 1, usage: acpUsage }],
+        sandboxes: [
+          {
+            provider: "boat",
+            sandbox_id: "bx_1",
+            billed_seconds: 600,
+            cost: { usd_micros: 6_000, source: "provider" },
+            running: false,
+            captured_at: "2026-12-22T10:00:00Z",
+          },
+        ],
+        sandbox_cost: { usd_micros: 6_000, source: "provider" },
+      }),
+    );
+    const footers = renderer.root.findAll((node) => node.type === "tfoot");
+    const sandboxFooter = textFromInstance(footers[footers.length - 1]);
+    expect(sandboxFooter).toContain("Run total");
+    expect(sandboxFooter).not.toContain("unknown");
+    expect(sandboxFooter.match(/\$0\.01/g)?.length).toBe(2);
+    expect(sandboxFooter).toContain("Excludes 1 ACP stage that reported no cost.");
+  });
 });

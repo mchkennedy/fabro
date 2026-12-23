@@ -6,14 +6,24 @@ import { formatBytesAsMemory, formatDurationSecs, formatUsdMicros } from "../lib
 const EMPTY_VALUE = "—";
 
 /**
+ * What the models of a run cost, as the Usage tab's model total shows it:
+ * `null` when a used API model has no known cost. ACP rows that reported no
+ * cost are left out of that total (and said so), not made unknown.
+ */
+export interface ModelCost {
+  usdMicros:   number | null;
+  /** ACP rows left out because they reported no cost. */
+  acpUnpriced: number;
+}
+
+/**
  * The run's whole cost: its models' and its sandboxes'. `null` when a part
  * that was used has no known cost, so the total is never understated.
  */
-export function runTotalCostMicros(usage: RunUsage): number | null {
-  const models = usage.by_model.length ? (usage.totals.usage.cost?.usd_micros ?? null) : 0;
+export function runTotalCostMicros(usage: RunUsage, models: ModelCost): number | null {
   const sandboxes = usage.sandboxes.length ? (usage.sandbox_cost?.usd_micros ?? null) : 0;
-  if (models == null || sandboxes == null) return null;
-  return models + sandboxes;
+  if (models.usdMicros == null || sandboxes == null) return null;
+  return models.usdMicros + sandboxes;
 }
 
 function formatPeakCpu(percent: number | null | undefined): string {
@@ -42,9 +52,18 @@ function BilledTime({ sandbox }: { sandbox: SandboxUsage }) {
 }
 
 /** One row per sandbox the run used, with a sandbox total and the run's total. */
-export function SandboxUsageSection({ usage }: { usage: RunUsage }) {
+export function SandboxUsageSection({
+  usage,
+  models,
+  acpNote,
+}: {
+  usage:    RunUsage;
+  models:   ModelCost;
+  /** The model total's note on ACP rows that reported no cost. */
+  acpNote?: string | null;
+}) {
   if (!usage.sandboxes.length) return null;
-  const runTotal = runTotalCostMicros(usage);
+  const runTotal = runTotalCostMicros(usage, models);
   return (
     <div>
       <h3 className="mb-3 text-sm font-semibold text-fg">Sandbox</h3>
@@ -112,6 +131,11 @@ export function SandboxUsageSection({ usage }: { usage: RunUsage }) {
               </td>
               <td className="px-4 py-3 text-right font-mono text-xs font-medium text-fg">
                 <Cost micros={runTotal} />
+                {acpNote && runTotal != null ? (
+                  <div className="text-fg-muted mt-1 font-sans text-[11px] font-normal">
+                    {acpNote}
+                  </div>
+                ) : null}
               </td>
             </tr>
           </tfoot>

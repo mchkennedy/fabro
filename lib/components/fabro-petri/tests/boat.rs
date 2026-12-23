@@ -598,3 +598,183 @@ async fn an_acp_agent_stage_runs_on_a_boat_machine() {
         cwd.display()
     );
 }
+
+const SLOT: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+const ALICE_TOKEN: &str = "alice-oauth-token-value-on-boat";
+
+/// What an ACP stage on a Boat machine did for one acting user.
+struct AcpOnBoat {
+    outcome: engine::RunOutcome,
+    agent:   fabro_acp::test_support::ScriptedAcpAgent,
+    records: Vec<serde_json::Value>,
+    fake:    FakeBoat,
+}
+
+/// One agent stage on the catalog agent `claude`, whose credential slot is
+/// a reference to the acting user's value, run on a Boat machine through
+/// Fabro's check and the run's secrets, as the worker runs it. `alice` has
+/// stored a value; `bob` has not.
+async fn acp_on_boat_as(login: &str) -> AcpOnBoat {
+    use std::collections::{BTreeMap, HashMap};
+
+    use fabro_acp::test_support::ScriptedAcpAgent;
+    use fabro_petri::acp_admission::AcpCheck;
+    use fabro_petri::secrets::VaultSecrets;
+    use fabro_types::auth::IdpIdentity;
+    use fabro_types::{AcpAgentFields, AcpAgentId, AcpCredentialMode, ActingUser};
+    use pebble_coding_agent::test_support::{ScriptedCall, scripted_client, text_response};
+
+    let fake = FakeBoat::start().await;
+    let agent = ScriptedAcpAgent::new();
+    let config = agent.settings().config.expect("a stdio config");
+    let claude = AcpAgentId::new("claude").expect("an agent id");
+    let catalog = format!(
+        "[agents.claude]\nconfig = {{ command = {}, args = {}, env = {{ {SLOT} = {{ \"$secret\" \
+         = \"acp-user:claude:{SLOT}\" }} }} }}\n",
+        serde_json::json!(config.command),
+        serde_json::json!(config.args),
+    );
+    let user = ActingUser {
+        identity: IdpIdentity::new(
+            "https://github.com",
+            if login == "alice" { "1001" } else { "1002" },
+        )
+        .expect("an identity"),
+        login:    login.into(),
+    };
+    let credentials = if login == "alice" {
+        BTreeMap::from([(
+            claude.clone(),
+            BTreeMap::from([(SLOT.to_owned(), ALICE_TOKEN.to_owned())]),
+        )])
+    } else {
+        BTreeMap::new()
+    };
+    let root = tempfile::tempdir().expect("a temporary run directory");
+    let check = AcpCheck {
+        agents:         HashMap::from([(claude, AcpAgentFields {
+            command: vec![config.command.clone()],
+            credentials: AcpCredentialMode::PerUser,
+            credential_env: vec![SLOT.into()],
+            ..AcpAgentFields::default()
+        })]),
+        acting_user:    Some(user),
+        credentials:    credentials.clone(),
+        dev_token_only: false,
+        empty_home:     root.path().join("acp-home"),
+    };
+    let (client, _provider) = scripted_client(vec![ScriptedCall::response(text_response(
+        "hello from the api",
+    ))]);
+    let runtime = RuntimeSpec {
+        sandbox: boat_config(&fake),
+        acp_agent_catalog_toml: Some(catalog),
+        acp_check: Some(check),
+        model_client: Some(client),
+        ..RuntimeSpec::default()
+    };
+    let graphs = support::admit(
+        &[
+            (
+                "workflow.toml",
+                "_version = 1\n\n[workflow]\ngraph = \"workflow.fabro\"\n\n[run.agent]\nbackend = \
+                 \"acp\"\n\n[run.agent.acp]\nid = \"claude\"\n",
+            ),
+            (
+                "workflow.fabro",
+                r#"digraph Credentials {
+                    graph [goal="Say hello", default_max_retries=0, default_model="model", default_provider="test"]
+                    start [shape=Mdiamond]
+                    work [shape=box, prompt="Say hello"]
+                    exit [shape=Msquare]
+                    start -> work -> exit
+                }"#,
+            ),
+        ],
+        Launch::default(),
+        &runtime,
+    );
+    let store = Arc::new(MemoryRunStore::new());
+    let mut request = support::run_request(
+        "boat-acp-credentials",
+        root.path(),
+        graphs,
+        Arc::clone(&store) as Arc<dyn petri_store::RunStore>,
+        runtime,
+        support::no_questions(Arc::new(support::Silent)),
+    );
+    request.provider = SandboxProviderKind::BOAT;
+    request.secrets = Some(Arc::new(VaultSecrets::for_run(
+        &fabro_vault::Vault::from_entries(HashMap::new()),
+        &credentials,
+    )));
+    let outcome = engine::run(request).await.expect("the run finishes");
+    let records = support::all_records(store.as_ref(), "boat-acp-credentials").await;
+    AcpOnBoat {
+        outcome,
+        agent,
+        records,
+        fake,
+    }
+}
+
+/// The acting user's stored value reaches the agent's process on the Boat
+/// machine through the check, as on Docker, and no record of the run, no
+/// Boat API request and no sandbox environment carries it.
+#[tokio::test]
+async fn an_acp_agent_on_boat_starts_with_the_acting_users_credentials() {
+    let ran = acp_on_boat_as("alice").await;
+    assert_eq!(ran.outcome.status, RunStatus::Success, "{:?}", ran.outcome);
+    assert_eq!(ran.agent.prompts().len(), 1, "the agent answered the stage");
+    let seen = ran.agent.environment();
+    assert_eq!(seen.get(SLOT).map(String::as_str), Some(ALICE_TOKEN));
+    assert!(
+        !seen
+            .get("HOME")
+            .is_some_and(|home| home.ends_with("acp-home")),
+        "a sandbox run's agent keeps the machine's HOME: {seen:?}"
+    );
+
+    let records = serde_json::to_string(&ran.records).expect("records serialize");
+    assert!(
+        records.contains("attractor.acp.account"),
+        "the account is recorded"
+    );
+    assert!(
+        !records.contains(ALICE_TOKEN),
+        "no record carries the value"
+    );
+    for request in ran.fake.requests() {
+        let text = format!("{} {} {}", request.path, request.query, request.body);
+        assert!(!text.contains(ALICE_TOKEN), "{text}");
+    }
+    let ids = ran.fake.sandbox_ids();
+    let home = ran.fake.home(&ids[0]).expect("the machine's home");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "reads the fake machine's sandbox environment file on the test's own disk"
+    )]
+    let sandbox_env = std::fs::read(home.join(".sandbox-driver-boat/env")).unwrap_or_default();
+    assert!(
+        !String::from_utf8_lossy(&sandbox_env).contains(ALICE_TOKEN),
+        "the machine's own environment does not hold the value"
+    );
+}
+
+/// A user with no stored value: the agent never starts on the machine and
+/// the stage runs on the API agent, as on Docker.
+#[tokio::test]
+async fn an_acp_agent_on_boat_falls_back_to_the_api_without_credentials() {
+    let ran = acp_on_boat_as("bob").await;
+    assert_eq!(ran.outcome.status, RunStatus::Success, "{:?}", ran.outcome);
+    assert!(ran.agent.prompts().is_empty(), "the agent never started");
+    let fallback = ran
+        .records
+        .iter()
+        .find(|record| record.to_string().contains("agent.backend.fallback"))
+        .expect("the stage fell back");
+    assert!(
+        fallback.to_string().contains("no_credentials"),
+        "{fallback}"
+    );
+}

@@ -1,6 +1,6 @@
 import { Fragment, useMemo } from "react";
 
-import { SandboxUsageSection } from "../components/sandbox-usage";
+import { SandboxUsageSection, type ModelCost } from "../components/sandbox-usage";
 import { EmptyState } from "../components/state";
 import { Tooltip } from "../components/ui";
 import {
@@ -293,6 +293,11 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
   const totalNote = total.acpUnpriced > 0 ? excludedAcpNote(total.acpUnpriced) : null;
 
   const hasSandboxUsage = (runUsage?.sandboxes.length ?? 0) > 0;
+  const modelCost: ModelCost = {
+    usdMicros:
+      total.cost === "unknown" ? null : total.cost == null ? 0 : total.cost.usd_micros,
+    acpUnpriced: total.acpUnpriced,
+  };
 
   if (!visibleRows.length && !(runUsage && hasSandboxUsage)) {
     return (
@@ -312,7 +317,7 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
   if (!visibleRows.length && runUsage) {
     return (
       <div className="mx-auto max-w-5xl space-y-6">
-        <SandboxUsageSection usage={runUsage} />
+        <SandboxUsageSection usage={runUsage} models={modelCost} acpNote={totalNote} />
       </div>
     );
   }
@@ -422,7 +427,7 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
         </div>
       ) : null}
 
-      {runUsage ? <SandboxUsageSection usage={runUsage} /> : null}
+      {runUsage ? <SandboxUsageSection usage={runUsage} models={modelCost} acpNote={totalNote} /> : null}
     </div>
   );
 }

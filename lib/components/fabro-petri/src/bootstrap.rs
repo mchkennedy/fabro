@@ -295,6 +295,17 @@ struct Ran {
     tail:      VecDeque<String>,
 }
 
+/// The bootstrap process: the script with its path and SHA, and no
+/// environment of its own. It runs before any agent starts and is given
+/// nothing but the sandbox's environment: never a user's ACP credentials,
+/// which reach only the agent's own process.
+fn run_process(spec: &BootstrapSpec, sha: &str) -> ProcessSpec {
+    let script = run_script();
+    ProcessSpec::new("bash", &["-c", &script, "fabro-bootstrap", &spec.path, sha])
+        .with_output(OutputMode::Lines)
+        .with_timeout(Some(spec.timeout))
+}
+
 async fn execute(
     env: &Arc<dyn ExecEnv>,
     spec: &BootstrapSpec,
@@ -303,12 +314,8 @@ async fn execute(
     records: &dyn PlatformRecords,
     run_id: &RunId,
 ) -> Result<Ran, String> {
-    let script = run_script();
-    let process = ProcessSpec::new("bash", &["-c", &script, "fabro-bootstrap", &spec.path, sha])
-        .with_output(OutputMode::Lines)
-        .with_timeout(Some(spec.timeout));
     let mut handle = env
-        .spawn(process)
+        .spawn(run_process(spec, sha))
         .await
         .map_err(|error| error.to_string())?;
     let mut tail = VecDeque::with_capacity(TAIL_LINES);
@@ -394,5 +401,17 @@ mod tests {
         assert!(probe_script().contains("p=$1"));
         assert!(run_script().contains(r#"bash -- "$1""#));
         assert!(!run_script().contains("bootstrap.sh"));
+    }
+
+    #[test]
+    fn the_bootstrap_process_carries_no_environment_of_its_own() {
+        let spec = BootstrapSpec {
+            path:    ".fabro/sandbox/bootstrap.sh".to_owned(),
+            timeout: Duration::from_mins(10),
+        };
+        let process = run_process(&spec, SHA);
+        assert!(process.env.is_empty(), "{:?}", process.env);
+        assert_eq!(process.args[3], ".fabro/sandbox/bootstrap.sh");
+        assert_eq!(process.args[4], SHA);
     }
 }

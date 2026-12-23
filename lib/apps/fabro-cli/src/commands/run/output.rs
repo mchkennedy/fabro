@@ -167,11 +167,18 @@ pub(crate) async fn print_run_summary_with_client(
         return Ok(());
     };
 
+    // The sandbox lines are extra: a server that cannot answer gets none.
+    let sandbox = client
+        .retrieve_run_usage(run_id)
+        .await
+        .map(|usage| sandbox_lines(&usage, conclusion.usage.as_ref()))
+        .unwrap_or_default();
     print_run_conclusion(
         &conclusion,
         run_id,
         None,
         pr_url.as_deref(),
+        &sandbox,
         styles,
         printer,
     );
@@ -186,6 +193,7 @@ pub(crate) fn print_run_conclusion(
     run_id: impl std::fmt::Display,
     pushed_branch: Option<&str>,
     pr_url: Option<&str>,
+    sandbox_lines: &[String],
     styles: &Styles,
     printer: Printer,
 ) {
@@ -213,6 +221,9 @@ pub(crate) fn print_run_conclusion(
         for line in usage_lines(&usage) {
             fabro_util::printerr!(printer, "{}", styles.dim.apply_to(line));
         }
+    }
+    for line in sandbox_lines {
+        fabro_util::printerr!(printer, "{}", styles.dim.apply_to(line));
     }
 
     if let Some(ref failure) = conclusion.failure {
@@ -272,6 +283,47 @@ fn usage_lines(usage: &Usage) -> Vec<String> {
                 format_tokens_human(usage.tokens.reasoning),
             ));
         }
+    }
+    lines
+}
+
+/// The run summary's sandbox lines, beside the models' `Cost:`: what the
+/// run's sandboxes billed, and the run's total when both parts have a known
+/// cost. A run with no recorded sandbox usage (any provider but Boat) gets
+/// none.
+fn sandbox_lines(usage: &types::RunUsage, models: Option<&Usage>) -> Vec<String> {
+    if usage.sandboxes.is_empty() {
+        return Vec::new();
+    }
+    let count = usage.sandboxes.len();
+    let machines = if count == 1 {
+        "1 machine".to_string()
+    } else {
+        format!("{count} machines")
+    };
+    let billed: u64 = usage
+        .sandboxes
+        .iter()
+        .map(|sandbox| sandbox.billed_seconds)
+        .sum();
+    let billed = HumanDuration(Duration::from_secs(billed));
+    let mut lines = vec![match usage.sandbox_cost {
+        Some(cost) => format!(
+            "Sandbox:   {} ({machines}, {billed} billed)",
+            format_usd_micros(cost.usd_micros)
+        ),
+        None => format!("Sandbox:   {billed} billed ({machines}, cost unknown)"),
+    }];
+    let model_cost = match models {
+        None => Some(0),
+        Some(models) if models.total_tokens() == 0 && models.cost.is_none() => Some(0),
+        Some(models) => models.cost.map(|cost| cost.usd_micros),
+    };
+    if let (Some(sandboxes), Some(models)) = (usage.sandbox_cost, model_cost) {
+        lines.push(format!(
+            "Total:     {} (models and sandboxes)",
+            format_usd_micros(models + sandboxes.usd_micros)
+        ));
     }
     lines
 }
@@ -416,9 +468,11 @@ async fn print_assets_with_client(
 
 #[cfg(test)]
 mod tests {
+    use fabro_api::types;
+    use fabro_types::{SandboxProviderKind, SandboxUsage};
     use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
 
-    use super::usage_lines;
+    use super::{sandbox_lines, usage_lines};
 
     fn cost(usd_micros: u64) -> Cost {
         Cost {
@@ -451,5 +505,81 @@ mod tests {
         assert_eq!(usage_lines(&priced), ["Cost:      $0.25 (1.5k toks)"]);
         let unpriced = Usage::from(tokens);
         assert_eq!(usage_lines(&unpriced), ["Toks:      1.5k"]);
+    }
+
+    fn run_usage(sandboxes: &[(u64, Option<u64>)]) -> types::RunUsage {
+        let sandboxes: Vec<SandboxUsage> = sandboxes
+            .iter()
+            .enumerate()
+            .map(|(index, (billed, cost_micros))| SandboxUsage {
+                provider:          SandboxProviderKind::BOAT,
+                sandbox_id:        format!("bx_{index}"),
+                size:              None,
+                billed_seconds:    *billed,
+                machine_seconds:   None,
+                cost:              cost_micros.map(cost),
+                peak_cpu:          None,
+                peak_memory_bytes: None,
+                oom_kills:         None,
+                running:           false,
+                captured_at:       chrono::Utc::now(),
+            })
+            .collect();
+        let sandbox_cost = sandboxes
+            .iter()
+            .map(|sandbox| sandbox.cost.map(|cost| cost.usd_micros))
+            .sum::<Option<u64>>()
+            .map(cost);
+        serde_json::from_value(serde_json::json!({
+            "stages": [],
+            "totals": { "timing": { "wall_time_ms": 0, "inference_time_ms": 0, "tool_time_ms": 0, "active_time_ms": 0 }, "usage": { "tokens": TokenCounts::default() } },
+            "by_model": [],
+            "sandboxes": sandboxes,
+            "sandbox_cost": sandbox_cost,
+        }))
+        .expect("a run usage")
+    }
+
+    #[test]
+    fn a_run_without_sandbox_usage_prints_no_sandbox_line() {
+        assert!(sandbox_lines(&run_usage(&[]), None).is_empty());
+    }
+
+    #[test]
+    fn sandbox_usage_prints_beside_the_models_cost_with_the_runs_total() {
+        let models = Usage {
+            tokens: TokenCounts {
+                input: 1_000,
+                ..TokenCounts::default()
+            },
+            cost:   Some(cost(250_000)),
+        };
+        assert_eq!(
+            sandbox_lines(
+                &run_usage(&[(1800, Some(18_000)), (600, Some(6_000))]),
+                Some(&models)
+            ),
+            [
+                "Sandbox:   $0.02 (2 machines, 40 minutes billed)",
+                "Total:     $0.27 (models and sandboxes)",
+            ]
+        );
+    }
+
+    /// An ACP agent's tokens with no cost: the sandbox line still prints,
+    /// and no total is made up.
+    #[test]
+    fn no_total_is_printed_when_a_part_has_no_known_cost() {
+        let unpriced = Usage::from(TokenCounts {
+            input: 1_000,
+            ..TokenCounts::default()
+        });
+        assert_eq!(
+            sandbox_lines(&run_usage(&[(600, Some(6_000))]), Some(&unpriced)),
+            ["Sandbox:   $0.01 (1 machine, 10 minutes billed)"]
+        );
+        assert_eq!(sandbox_lines(&run_usage(&[(60, None)]), None), [
+            "Sandbox:   60 seconds billed (1 machine, cost unknown)"
+        ]);
     }
 }
