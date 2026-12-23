@@ -44,6 +44,7 @@ import type {
   ProviderList,
   PullRequestResponse,
   RunAgentDefault,
+  RunModelDefault,
   RunArtifactListResponse,
   RunGraphFilesResponse,
   RunProjection,
@@ -908,6 +909,19 @@ export function useModels(provider: string, query: string) {
       ),
     immutableOptions,
   );
+}
+
+export function useRunModelDefault() {
+  return useSWR<RunModelDefault>(
+    queryKeys.models.runDefault(),
+    () => apiData(() => modelsApi.retrieveRunModelDefault()),
+  );
+}
+
+/// Every `useModels` list, whatever its provider filter and query: the
+/// predicate the default model's mutations revalidate with.
+export function isModelListKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === "models" && key[1] === "list";
 }
 
 export function useSecrets() {

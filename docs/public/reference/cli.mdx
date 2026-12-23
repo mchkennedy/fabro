@@ -44,7 +44,7 @@ type = "http"
 url = "https://fabro.example.com/api/v1"
 ```
 
-`[cli.exec]` config applies to `fabro exec`. `[run.model]` sets the default workflow model/provider for commands like `fabro run` and `fabro preflight`. `[cli.target]` stores connection info for commands that can target a remote Fabro server.
+`[cli.exec]` config applies to `fabro exec`. `[run.model]` sets the default workflow model/provider for commands like `fabro run` and `fabro preflight`. On a server, **Settings > Models** can override it from the web until the model the file names changes; `fabro model list` marks the server's default model `(default)`. `[cli.target]` stores connection info for commands that can target a remote Fabro server.
 
 `fabro model` uses `[cli.target]` by default when no explicit `--storage-dir` is passed. `fabro exec` remains a direct session unless you select a server with `--server` or `FABRO_SERVER`, even if `[cli.target]` is configured.
 
@@ -565,8 +565,8 @@ fabro init [OPTIONS] [PATH]
 | `--dry-run` | Show what would be written without writing it |
 | `--force` | Overwrite files that already exist |
 | `--gates <gates>` | Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate |
-| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
 | `--pack <pack>` | Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests, review and release. Asked interactively when omitted in a terminal; otherwise `minimal` |
+| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: auto-merge (the default), ready or draft |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
 | `--stack <stack>` | Use this stack's usual commands instead of detecting them: rust, node, python, go or generic |
 | `-y, --yes` | Accept detected settings without asking |
@@ -1084,8 +1084,8 @@ fabro repo init [OPTIONS] [PATH]
 | `--dry-run` | Show what would be written without writing it |
 | `--force` | Overwrite files that already exist |
 | `--gates <gates>` | Human review gates for the sdlc pack, as `spec=required,architecture=optional,pre-pr=off`. Each gate is off, optional or required; `all` and `none` set every gate |
-| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: `auto-merge` (the default), `ready` or `draft` |
 | `--pack <pack>` | Workflows to write: `minimal` is one hello workflow; `sdlc` is spec, architecture review, implementation, tests, review and release. Asked interactively when omitted in a terminal; otherwise `minimal` |
+| `--pull-requests <mode>` | How each workflow leaves the pull request it opens: auto-merge (the default), ready or draft |
 | `--server <server>` | Fabro server target: http(s) URL or absolute Unix socket path |
 | `--stack <stack>` | Use this stack's usual commands instead of detecting them: rust, node, python, go or generic |
 | `-y, --yes` | Accept detected settings without asking |

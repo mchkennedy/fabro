@@ -172,7 +172,7 @@ _version = 1
         .expect("the built-in OpenAI provider should have a default model");
     assert_eq!(
         created["ask_fabro"]["default_model"].as_str(),
-        Some(default_openai_model.model.id().as_str())
+        Some(format!("openai/{}", default_openai_model.model.id()).as_str())
     );
 
     let get_request = Request::builder()

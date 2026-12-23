@@ -208,7 +208,10 @@ impl GitHubPublisher {
             repository,
             base_branch: target.branch.clone(),
             goal: spec.graph.goal.clone(),
-            model: settings.model.name.clone(),
+            model: run_model_selector(
+                settings.model.provider.as_deref(),
+                settings.model.name.as_deref(),
+            ),
             agent: settings.agent.clone(),
             credentials,
             push_tokens,
@@ -385,6 +388,22 @@ async fn push(
     ))
 }
 
+/// The run's model as one selector: `name` as written, pinned to `provider`
+/// when the settings name both, so the provider is not lost. A name that is
+/// already qualified (the server's saved default is) is used as given.
+fn run_model_selector(provider: Option<&str>, name: Option<&str>) -> Option<String> {
+    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+    match provider
+        .map(str::trim)
+        .filter(|provider| !provider.is_empty())
+    {
+        Some(provider) if !name.starts_with(&format!("{provider}/")) => {
+            Some(format!("{provider}/{name}"))
+        }
+        _ => Some(name.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -472,5 +491,29 @@ mod tests {
             first.encoded(),
             BASE64_STANDARD.encode("x-access-token:token-1")
         );
+    }
+
+    #[test]
+    fn the_run_model_keeps_its_provider() {
+        assert_eq!(
+            run_model_selector(None, Some("anthropic/claude-sonnet-5.5")).as_deref(),
+            Some("anthropic/claude-sonnet-5.5"),
+            "a qualified name is used as given"
+        );
+        assert_eq!(
+            run_model_selector(Some("openai"), Some("gpt-5.4")).as_deref(),
+            Some("openai/gpt-5.4"),
+            "provider and name are joined"
+        );
+        assert_eq!(
+            run_model_selector(Some("openai"), Some("openai/gpt-5.4")).as_deref(),
+            Some("openai/gpt-5.4")
+        );
+        assert_eq!(
+            run_model_selector(None, Some("sonnet")).as_deref(),
+            Some("sonnet")
+        );
+        assert_eq!(run_model_selector(Some("openai"), None), None);
+        assert_eq!(run_model_selector(None, None), None);
     }
 }

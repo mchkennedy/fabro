@@ -2,8 +2,10 @@
 
 Spec: none. The requirements are in this plan.
 
-Status: draft 2, written from `main` at `db504ecab`. Draft 1 was reviewed by
-Gemini 4 Neon; the Review section at the end records what changed. Not built.
+Status: built on `feat/default-model-setting` (steps 1 to 10), from `main` at
+`72b62ff98`. Draft 2 was written from `db504ecab`; draft 1 was reviewed by
+Gemini 4 Neon, and the Review section at the end records what changed. What
+the build did differently is under Deviations.
 
 ## Problem
 
@@ -431,4 +433,57 @@ against the code before being taken. Taken:
 
 ## Deviations
 
-Filled in during implementation.
+1. **Where the type lives.** `RunModelDefaultSetting` is in
+   `fabro_types::catalog_api`, beside `Model`, whose `ProviderId` and
+   `ModelId` it uses, rather than in `acp_agent_store.rs`, which is about ACP
+   agents. It has a `qualified()` helper for the `provider/model` selector.
+2. **What admission stores.** Petri resolves the qualified name at admission:
+   the admitted node carries `model = "claude-sonnet-5.5"` and
+   `provider = "anthropic"`, not the qualified string. The regression tests
+   assert those pairs. A run of the same test with `provider` overlaid (draft
+   1's design) fails, as intended.
+3. **Model ids with a slash.** Catalog model ids carry no slash: OpenRouter's
+   offering is `gpt-5.6-sol`, and `openai/gpt-5.6-sol` is its API id. The
+   risk case is covered as `openrouter/gpt-5.6-sol` saved while OpenAI (which
+   offers the same id) is also ready: the stage is pinned to OpenRouter.
+4. **Step 2's test** checks the resolved run settings and the settings TOML
+   handed to Petri, across a reload and a reset. That a created run uses the
+   value is tested at admission in steps 3 and 6
+   (`a_default_model_put_over_http_reaches_the_next_run`).
+5. **First reconcile pass.** With no fingerprint recorded yet, the new scope
+   records one and keeps a saved default, as `run_agent_default` does.
+6. **Pull request text with no ready provider.** The server path used
+   `default_offering_for`, which falls through to any provider's default when
+   none is ready. It now uses `in_use`, which is `None` then, so the request
+   gets the existing 400 "no LLM model is available for PR generation"
+   instead of a model that cannot run. The helper is
+   `pull_request_text_model` in `handler/pull_requests.rs`, tested there.
+7. **Session and completion paths.** The default applies only when the
+   request (or stored session) names neither a model nor a provider; anything
+   named goes through the existing resolution unchanged.
+8. **API shapes.** `RunModelDefault` and `RunModelChoice` are generated API
+   DTOs (a projection of the resolver's result), not replacements.
+   `Model.run_default` is in the schema's `required` list and
+   `#[serde(default)]` in Rust. The three routes document 401. `PUT` also
+   refuses empty values with 422. In demo mode `PUT` and `DELETE` answer 405
+   (the demo router has only the `GET`). `AskFabro.default_model` gained a
+   description saying it is qualified.
+9. **Web.** The reset button reads "Reset": while a value is stored the API
+   does not say whether the file names one, so the help text explains both
+   outcomes. The ACP notice names the agent by id, to avoid loading the
+   agents list. Save is disabled while the chosen provider has no key, so an
+   unusable current value stays visible but cannot be saved again. The new
+   `isModelListKey` predicate in `queries.ts` revalidates every models list.
+10. **CLI fixture.** The second row of the existing fixture gained
+    `"run_default": true` instead of adding a new row. The marker is added by
+    a `list_model_row` wrapper, so `model_row` (shared with `fabro model
+    test`) is unchanged.
+11. **Generated docs.** `cargo dev docs refresh` also rewrote the
+    `--pull-requests` rows of `reference/cli.mdx` (main's file had drifted
+    from the generator). That output is committed as generated.
+12. **Migration name.** `2026122201_run_model_default.sql`. Other branches
+    started the same day may add a migration with the same prefix; rename on
+    merge if they collide.
+13. **Worker path, provider only.** `publish.rs` joins `provider` and `name`
+    when both are set. A `[run.model]` with a provider and no name still
+    falls back to the automatic choice there, as before.
