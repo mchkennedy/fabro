@@ -4,6 +4,7 @@ import { ChevronDownIcon } from "@heroicons/react/16/solid";
 import { ComputerDesktopIcon } from "@heroicons/react/24/outline";
 import type { ServerSandboxProviderSettings } from "@qltysh/fabro-api-client";
 import { BoatAccountPanel } from "../components/boat-account";
+import { useMayConfigureServer } from "../lib/flags";
 import { useServerSettings } from "../lib/queries";
 import {
   Dot,
@@ -202,6 +203,8 @@ function ProviderLogo({ provider }: { provider: SandboxProvider }) {
 }
 
 function ProviderStatus({ provider }: { provider: SandboxProvider }) {
+  // Adding the provider's key is a server secret: only an admin may.
+  const mayConfigure = useMayConfigureServer();
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className="inline-flex items-center gap-2">
@@ -210,7 +213,7 @@ function ProviderStatus({ provider }: { provider: SandboxProvider }) {
           {provider.enabled ? "Enabled" : "Disabled"}
         </span>
       </span>
-      {!provider.enabled && provider.secretName ? (
+      {!provider.enabled && provider.secretName && mayConfigure ? (
         <Link
           to={`/settings/secrets/new?name=${encodeURIComponent(provider.secretName)}`}
           className="text-xs text-teal-500 hover:underline"

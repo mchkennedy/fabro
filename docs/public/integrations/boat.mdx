@@ -30,7 +30,7 @@ Save the key from **Settings → Sandboxes** in the web app, or from the CLI:
 fabro secret set BOAT_API_KEY boat_...
 ```
 
-Fabro checks the key with Boat when it is saved, and refuses a key Boat rejects. It reads the key from the vault only, never from process env or `server.env`. Two non-secret settings are read from the server's environment and passed to workers:
+Only an [admin](/administration/server-configuration#admins) can save or remove the key, and create or change a Boat environment (its snapshot, size and bootstrap script), as with every server secret and environment. Everyone signed in can read the sizes, a run's sandbox usage and the Boat account panel. Fabro checks the key with Boat when it is saved, and refuses a key Boat rejects. It reads the key from the vault only, never from process env or `server.env`. Two non-secret settings are read from the server's environment and passed to workers:
 
 | Variable | Description |
 |---|---|
