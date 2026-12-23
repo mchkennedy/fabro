@@ -141,7 +141,7 @@ export const ModelsApiAxiosParamCreator = function (configuration?: Configuratio
             };
         },
         /**
-         * Removes the stored default so `settings.toml`, or the automatic choice, applies again.
+         * Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
          * @summary Reset the default model for runs
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -349,7 +349,7 @@ export const ModelsApiAxiosParamCreator = function (configuration?: Configuratio
             };
         },
         /**
-         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes.
+         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes. Only an admin may set it.
          * @summary Set the default model for runs
          * @param {UpdateRunModelDefaultRequest} updateRunModelDefaultRequest
          * @param {*} [options] Override http request option.
@@ -427,7 +427,7 @@ export const ModelsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Removes the stored default so `settings.toml`, or the automatic choice, applies again.
+         * Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
          * @summary Reset the default model for runs
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -493,7 +493,7 @@ export const ModelsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes.
+         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes. Only an admin may set it.
          * @summary Set the default model for runs
          * @param {UpdateRunModelDefaultRequest} updateRunModelDefaultRequest
          * @param {*} [options] Override http request option.
@@ -537,7 +537,7 @@ export const ModelsApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.listProviders(options).then((request) => request(axios, basePath));
         },
         /**
-         * Removes the stored default so `settings.toml`, or the automatic choice, applies again.
+         * Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
          * @summary Reset the default model for runs
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -588,7 +588,7 @@ export const ModelsApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.testProviders(options).then((request) => request(axios, basePath));
         },
         /**
-         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes.
+         * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes. Only an admin may set it.
          * @summary Set the default model for runs
          * @param {UpdateRunModelDefaultRequest} updateRunModelDefaultRequest
          * @param {*} [options] Override http request option.
@@ -629,7 +629,7 @@ export class ModelsApi extends BaseAPI {
     }
 
     /**
-     * Removes the stored default so `settings.toml`, or the automatic choice, applies again.
+     * Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
      * @summary Reset the default model for runs
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -685,7 +685,7 @@ export class ModelsApi extends BaseAPI {
     }
 
     /**
-     * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes.
+     * Stores the default model for runs. The pair is resolved against the listed providers and stored by its canonical ids. The stored value overrides `[run.model]` in `settings.toml` until the model the file names changes. Only an admin may set it.
      * @summary Set the default model for runs
      * @param {UpdateRunModelDefaultRequest} updateRunModelDefaultRequest
      * @param {*} [options] Override http request option.

@@ -5677,7 +5677,7 @@ paths:
         Stores the default model for runs. The pair is resolved against the
         listed providers and stored by its canonical ids. The stored value
         overrides `[run.model]` in `settings.toml` until the model the file
-        names changes.
+        names changes. Only an admin may set it.
       requestBody:
         required: true
         content:
@@ -5709,6 +5709,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: The model does not resolve, or its provider has no working credential
           headers:
@@ -5731,12 +5740,21 @@ paths:
       operationId: resetRunModelDefault
       tags: [Models]
       summary: Reset the default model for runs
-      description: Removes the stored default so `settings.toml`, or the automatic choice, applies again.
+      description: Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
       responses:
         "204":
           description: Stored default removed
         "401":
           description: Authentication required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not an admin of the server
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"

@@ -21,6 +21,7 @@ use super::super::{
     ProviderCredentialTestRequest, ProviderCredentialTestResponse, ProviderId, ProviderList, Query,
     RequiredUser, Response, Router, State, StatusCode, default_page_limit, error, get, post,
 };
+use crate::auth::permissions::{self, Permission};
 use crate::diagnostics;
 use crate::run_model_default::{DefaultModel, DefaultModelSource, RunModelDefaultStoreError};
 
@@ -284,10 +285,11 @@ async fn get_run_model_default(
 }
 
 async fn update_run_model_default(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(request): Json<UpdateRunModelDefaultRequest>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let unprocessable = |detail: String| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail);
     let catalog = state.catalog();
     let provider = request.provider.trim();
@@ -332,9 +334,10 @@ async fn update_run_model_default(
 }
 
 async fn reset_run_model_default(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     state
         .run_model_default_store()
         .clear()

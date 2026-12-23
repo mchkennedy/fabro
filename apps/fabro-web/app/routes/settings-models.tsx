@@ -22,6 +22,7 @@ import {
   useRunModelDefault,
 } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
+import { useMayConfigureServer } from "../lib/flags";
 import { Spinner } from "../components/state";
 import { useToast } from "../components/toast";
 import {
@@ -30,6 +31,7 @@ import {
   Panel,
   PanelSkeleton,
   Row,
+  AdminManagesNotice,
   SettingsPageIntro,
 } from "../components/settings-panel";
 import { plural } from "../lib/plural";
@@ -68,6 +70,7 @@ export default function SettingsModels() {
   return (
     <div className="space-y-8">
       <SettingsPageIntro description="LLM providers configured on this Fabro server." />
+      <AdminManagesNotice what="the default model for runs" />
       {query.data ? (
         <>
           <RunModelDefaultSection
@@ -202,6 +205,7 @@ function RunModelDefaultPanel({
   onReset:   () => unknown;
 }) {
   const toast = useToast();
+  const mayConfigure = useMayConfigureServer();
   const [provider, setProvider] = useState(current.provider ?? "");
   const [model, setModel] = useState(current.model ?? "");
   const [pending, setPending] = useState<"save" | "reset" | null>(null);
@@ -234,6 +238,7 @@ function RunModelDefaultPanel({
   // A value from the file, or the automatic one, can be saved as is: that
   // pins it on the server.
   const canSave =
+    mayConfigure &&
     pending === null &&
     provider !== "" &&
     model !== "" &&
@@ -336,7 +341,7 @@ function RunModelDefaultPanel({
           aria-label="Default provider"
           value={provider}
           onChange={(e) => chooseProvider(e.target.value)}
-          disabled={pending !== null}
+          disabled={!mayConfigure || pending !== null}
           className={INPUT_CLASS}
         >
           {provider === "" ? <option value="">None</option> : null}
@@ -356,7 +361,7 @@ function RunModelDefaultPanel({
           aria-label="Default model"
           value={model}
           onChange={(e) => setModel(e.target.value)}
-          disabled={pending !== null}
+          disabled={!mayConfigure || pending !== null}
           className={INPUT_CLASS}
         >
           {model === "" ? <option value="">None</option> : null}
@@ -387,21 +392,23 @@ function RunModelDefaultPanel({
           <ErrorMessage message={error} />
         </div>
       ) : null}
-      <div className="flex items-center justify-end gap-3 px-4 py-3.5">
-        {current.source === "web" ? (
-          <button
-            type="button"
-            onClick={reset}
-            disabled={pending !== null}
-            className={SECONDARY_BUTTON_CLASS}
-          >
-            {pending === "reset" ? "Resetting…" : "Reset"}
+      {mayConfigure ? (
+        <div className="flex items-center justify-end gap-3 px-4 py-3.5">
+          {current.source === "web" ? (
+            <button
+              type="button"
+              onClick={reset}
+              disabled={pending !== null}
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              {pending === "reset" ? "Resetting…" : "Reset"}
+            </button>
+          ) : null}
+          <button type="button" onClick={save} disabled={!canSave} className={PRIMARY_BUTTON_CLASS}>
+            {pending === "save" ? "Saving…" : "Save"}
           </button>
-        ) : null}
-        <button type="button" onClick={save} disabled={!canSave} className={PRIMARY_BUTTON_CLASS}>
-          {pending === "save" ? "Saving…" : "Save"}
-        </button>
-      </div>
+        </div>
+      ) : null}
     </Panel>
   );
 }
@@ -859,6 +866,7 @@ function ModelTableRow({
   settingDefault: boolean;
   onSetDefault:   () => void;
 }) {
+  const mayConfigure = useMayConfigureServer();
   return (
     <tr className="border-b border-line last:border-b-0">
       <td className="whitespace-nowrap px-3 py-2.5 text-fg-3">
@@ -877,7 +885,7 @@ function ModelTableRow({
         <TestStatusCell state={state} />
       </td>
       <td className="whitespace-nowrap px-3 py-2.5 text-right">
-        {model.run_default ? null : (
+        {model.run_default || !mayConfigure ? null : (
           <button
             type="button"
             onClick={onSetDefault}

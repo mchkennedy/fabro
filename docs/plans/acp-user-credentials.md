@@ -1353,3 +1353,12 @@ owner must push that branch and pin it before merging.
   directly, not a versioned sqlx migration, so its name cannot collide and
   is kept. A database created by an earlier build of this branch recorded
   `2026122201` as `users` and will be refused; delete it.
+- The default model for runs is server configuration, so `PUT` and `DELETE
+  /settings/run-model` now require `Permission::ServerConfigure` (403
+  documented); `GET` stays open to every signed-in user. Settings → Models
+  shows a non-admin the "An admin of this server manages…" line, the
+  default and its source in disabled selects, and no Save, Reset or "Set as
+  default". The CLI has no command that sets the default (`fabro model
+  list` only marks it), so only the docs changed there: `models.mdx`, the
+  admin lists in `server-configuration.mdx` and `security.mdx`, and the
+  changelog. Demo mode still shows the controls; its router has no `PUT`.

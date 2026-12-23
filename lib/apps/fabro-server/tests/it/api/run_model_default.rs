@@ -307,3 +307,44 @@ async fn demo_mode_reads_the_default_and_cannot_change_it() {
     }
     assert_eq!(get_default(&app).await["source"], "automatic");
 }
+
+#[tokio::test]
+async fn only_an_admin_sets_or_resets_the_default_and_everyone_reads_it() {
+    use std::sync::Arc;
+
+    use fabro_server::test_support::test_multi_user_server_settings;
+
+    use super::users::{ALICE, BOB, bearer, send as send_as, sign_in, status_of};
+
+    let state = builder(RunLayer::default())
+        .runtime_settings(
+            test_multi_user_server_settings(&["alice", "bob"], ""),
+            RunLayer::default(),
+        )
+        .build();
+    // The first GitHub user to sign in is the admin.
+    sign_in(&state, ALICE, true).await;
+    sign_in(&state, BOB, false).await;
+    let app = build_test_router(Arc::clone(&state));
+    let path = crate::helpers::api("/settings/run-model");
+    let choice = json!({ "provider": "anthropic", "model": "sonnet" });
+    let (alice, bob) = (bearer(ALICE), bearer(BOB));
+
+    let response = send_as(&app, "PUT", &path, Some(&bob), Some(choice.clone())).await;
+    assert_eq!(status_of(&response), StatusCode::FORBIDDEN, "bob is not an admin");
+    let response = send_as(&app, "DELETE", &path, Some(&bob), None).await;
+    assert_eq!(status_of(&response), StatusCode::FORBIDDEN, "bob is not an admin");
+    let response = send_as(&app, "GET", &path, Some(&bob), None).await;
+    assert_eq!(status_of(&response), StatusCode::OK, "anyone signed in reads it");
+
+    let response = send_as(&app, "PUT", &path, Some(&alice), Some(choice.clone())).await;
+    assert_eq!(status_of(&response), StatusCode::OK, "alice is the admin");
+    let response = send_as(&app, "DELETE", &path, Some(&alice), None).await;
+    assert_eq!(status_of(&response), StatusCode::NO_CONTENT);
+
+    // With no authorization header the request is the dev-token user's.
+    let response = send_as(&app, "PUT", &path, None, Some(choice)).await;
+    assert_eq!(status_of(&response), StatusCode::OK, "the dev-token user is an admin");
+    let response = send_as(&app, "DELETE", &path, None, None).await;
+    assert_eq!(status_of(&response), StatusCode::NO_CONTENT);
+}
