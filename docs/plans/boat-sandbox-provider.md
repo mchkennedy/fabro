@@ -665,7 +665,7 @@ repeated here.
 | `lib/foundation/fabro-static/src/{env_vars,secret_registry}.rs` | Boat variables and secret |
 | `lib/foundation/fabro-config/src/layers/environment.rs`, `resolve/environment.rs` | `size`, `snapshot`, `bootstrap`; Boat validation |
 | `lib/components/fabro-environment/src/store.rs`, `lib/components/fabro-install/src/lib.rs` | The new `BundledProvider` arm |
-| `lib/foundation/fabro-db/migrations/<date>_run_sandbox_usage.sql` | New table |
+| `lib/foundation/fabro-db/migrations/2026122306_run_sandbox_usage.sql` | New table |
 | `lib/apps/fabro-server/src/{sandbox_access,server,spawn_env,diagnostics,run_manifest}.rs` | Section 6; preflight |
 | `lib/apps/fabro-server/src/server/sandbox_usage.rs` (new) | The store and the supervisor task |
 | `lib/apps/fabro-server/src/server/handler/{runs,secrets,sandbox,usage}.rs`, new `sandbox_providers.rs` | Admission, key check, capability gates, `vnc_supported`, the `ssh` message, usage fields, sizes, account, metrics |
@@ -1033,7 +1033,8 @@ live):
 - **`BOAT` before `BundledProvider::Boat`.** Step 6 adds the
   `SandboxProviderKind::BOAT` constant for validation; `boat` is still a
   plugin kind until step 8 makes it bundled.
-- **Storage.** Migration `2026122201_environment_boat_settings.sql` adds
+- **Storage.** Migration `2026122201_environment_boat_settings.sql` (renamed
+  `2026122305_…` at the merge with the ACP branches) adds
   `image_snapshot`, `image_bootstrap_{enabled,path,timeout}` and
   `resources_size` to `environments`. The API's `EnvironmentImageSettings`
   gains optional `snapshot` and `bootstrap`, and
