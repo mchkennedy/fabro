@@ -3,6 +3,8 @@ import { Link } from "react-router";
 import { ChevronDownIcon } from "@heroicons/react/16/solid";
 import { ComputerDesktopIcon } from "@heroicons/react/24/outline";
 import type { ServerSandboxProviderSettings } from "@qltysh/fabro-api-client";
+import { BoatAccountPanel } from "../components/boat-account";
+import { useMayConfigureServer } from "../lib/flags";
 import { useServerSettings } from "../lib/queries";
 import {
   Dot,
@@ -13,6 +15,7 @@ import {
 } from "../components/settings-panel";
 import { plural } from "../lib/plural";
 import {
+  BOAT_PROVIDER,
   DAYTONA_PROVIDER,
   DOCKER_PROVIDER,
   LOCAL_PROVIDER,
@@ -53,6 +56,11 @@ const BUNDLED_PROVIDER_COPY: Record<string, Omit<SandboxProvider, "id" | "enable
     description: "Run stages in cloud sandboxes managed by Daytona.",
     secretName: "DAYTONA_API_KEY",
   },
+  [BOAT_PROVIDER]: {
+    name: "Boat",
+    description: "Run stages on cloud machines managed by Boat.",
+    secretName: "BOAT_API_KEY",
+  },
 };
 
 function pluginDescription(settings: ServerSandboxProviderSettings): string {
@@ -70,6 +78,7 @@ export default function SettingsSandboxes() {
     <div className="space-y-6">
       <SettingsPageIntro description={DESCRIPTION} />
       {settings ? <ProvidersPanel settings={settings.server.sandbox.providers} /> : <PanelSkeleton />}
+      {settings?.server.sandbox.providers[BOAT_PROVIDER]?.enabled ? <BoatAccountPanel /> : null}
     </div>
   );
 }
@@ -194,6 +203,8 @@ function ProviderLogo({ provider }: { provider: SandboxProvider }) {
 }
 
 function ProviderStatus({ provider }: { provider: SandboxProvider }) {
+  // Adding the provider's key is a server secret: only an admin may.
+  const mayConfigure = useMayConfigureServer();
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className="inline-flex items-center gap-2">
@@ -202,7 +213,7 @@ function ProviderStatus({ provider }: { provider: SandboxProvider }) {
           {provider.enabled ? "Enabled" : "Disabled"}
         </span>
       </span>
-      {!provider.enabled && provider.secretName ? (
+      {!provider.enabled && provider.secretName && mayConfigure ? (
         <Link
           to={`/settings/secrets/new?name=${encodeURIComponent(provider.secretName)}`}
           className="text-xs text-teal-500 hover:underline"

@@ -165,6 +165,9 @@ impl EnvVars {
     pub const AWS_SECRET_ACCESS_KEY: &'static str = "AWS_SECRET_ACCESS_KEY";
     pub const AWS_SESSION_TOKEN: &'static str = "AWS_SESSION_TOKEN";
     pub const AWS_WEB_IDENTITY_TOKEN_FILE: &'static str = "AWS_WEB_IDENTITY_TOKEN_FILE";
+    pub const BOAT_API_KEY: &'static str = "BOAT_API_KEY";
+    pub const BOAT_API_URL: &'static str = "BOAT_API_URL";
+    pub const BOAT_ORG: &'static str = "BOAT_ORG";
     pub const DAYTONA_API_KEY: &'static str = "DAYTONA_API_KEY";
     pub const DAYTONA_API_URL: &'static str = "DAYTONA_API_URL";
     pub const DAYTONA_ORGANIZATION_ID: &'static str = "DAYTONA_ORGANIZATION_ID";
@@ -324,6 +327,9 @@ mod tests {
             EnvVars::AWS_SECRET_ACCESS_KEY,
             EnvVars::AWS_SESSION_TOKEN,
             EnvVars::AWS_WEB_IDENTITY_TOKEN_FILE,
+            EnvVars::BOAT_API_KEY,
+            EnvVars::BOAT_API_URL,
+            EnvVars::BOAT_ORG,
             EnvVars::DAYTONA_API_KEY,
             EnvVars::DAYTONA_API_URL,
             EnvVars::DAYTONA_ORGANIZATION_ID,

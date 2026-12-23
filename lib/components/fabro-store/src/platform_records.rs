@@ -148,6 +148,15 @@ pub enum PlatformRecordKind {
     #[serde(rename = "run.paired")]
     #[strum(serialize = "run.paired")]
     RunPaired,
+    #[serde(rename = "sandbox.bootstrap.started")]
+    #[strum(serialize = "sandbox.bootstrap.started")]
+    SandboxBootstrapStarted,
+    #[serde(rename = "sandbox.bootstrap.output")]
+    #[strum(serialize = "sandbox.bootstrap.output")]
+    SandboxBootstrapOutput,
+    #[serde(rename = "sandbox.bootstrap.finished")]
+    #[strum(serialize = "sandbox.bootstrap.finished")]
+    SandboxBootstrapFinished,
 }
 
 /// One platform record, tagged by `kind` on the wire.
@@ -215,6 +224,17 @@ pub enum PlatformRecord {
     NotificationSent(NotificationSentRecord),
     #[serde(rename = "run.paired")]
     RunPaired(RunPairedRecord),
+    /// Fabro began preparing a sandbox with the repository's bootstrap
+    /// script: the script exists in the workspace.
+    #[serde(rename = "sandbox.bootstrap.started")]
+    SandboxBootstrapStarted(SandboxBootstrapStartedRecord),
+    /// Output the bootstrap script wrote, at most about once a second.
+    #[serde(rename = "sandbox.bootstrap.output")]
+    SandboxBootstrapOutput(SandboxBootstrapOutputRecord),
+    /// The bootstrap ended: it ran, or the machine already had this
+    /// script's stamp.
+    #[serde(rename = "sandbox.bootstrap.finished")]
+    SandboxBootstrapFinished(SandboxBootstrapFinishedRecord),
 }
 
 impl PlatformRecord {
@@ -242,6 +262,9 @@ impl PlatformRecord {
             Self::PullRequestUnlinked(_) => PlatformRecordKind::PullRequestUnlinked,
             Self::NotificationSent(_) => PlatformRecordKind::NotificationSent,
             Self::RunPaired(_) => PlatformRecordKind::RunPaired,
+            Self::SandboxBootstrapStarted(_) => PlatformRecordKind::SandboxBootstrapStarted,
+            Self::SandboxBootstrapOutput(_) => PlatformRecordKind::SandboxBootstrapOutput,
+            Self::SandboxBootstrapFinished(_) => PlatformRecordKind::SandboxBootstrapFinished,
         }
     }
 
@@ -270,7 +293,10 @@ impl PlatformRecord {
             | Self::PullRequestFailed(_)
             | Self::PullRequestLinked(_)
             | Self::PullRequestUnlinked(_)
-            | Self::RunPaired(_) => None,
+            | Self::RunPaired(_)
+            | Self::SandboxBootstrapStarted(_)
+            | Self::SandboxBootstrapOutput(_)
+            | Self::SandboxBootstrapFinished(_) => None,
         }
     }
 }
@@ -636,6 +662,51 @@ pub struct RunPairedRecord {
     pub target:  PairTarget,
 }
 
+/// The sandbox a bootstrap record is about: the workspace Petri named for
+/// the scope that acquired it, unique within the run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SandboxBootstrapStartedRecord {
+    pub workspace:  String,
+    /// The script's path, relative to the workspace.
+    pub path:       String,
+    /// The SHA-256 of the script, hex: what its stamp is named after.
+    pub script_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SandboxBootstrapOutputRecord {
+    pub workspace: String,
+    /// Standard output and error, merged, as the script wrote them.
+    pub chunk:     String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SandboxBootstrapFinishedRecord {
+    pub workspace:   String,
+    /// `None` when the script did not exit by itself: it timed out or its
+    /// process ended by a signal, or it was skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code:   Option<i32>,
+    pub duration_ms: u64,
+    /// The machine already had this script's stamp, so it did not run.
+    #[serde(default)]
+    pub skipped:     bool,
+    #[serde(default)]
+    pub timed_out:   bool,
+    /// Why it failed, with the last lines of its output; `None` on success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure:     Option<String>,
+}
+
+impl SandboxBootstrapFinishedRecord {
+    /// Whether the sandbox is prepared: the script succeeded or was
+    /// already run on this machine.
+    #[must_use]
+    pub fn succeeded(&self) -> bool {
+        self.failure.is_none()
+    }
+}
+
 /// A platform record as the store holds it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredPlatformRecord {
@@ -936,6 +1007,29 @@ mod tests {
                         },
                         effect:    "artifact".to_string(),
                     }),
+                })
+            }
+            PlatformRecordKind::SandboxBootstrapStarted => {
+                PlatformRecord::SandboxBootstrapStarted(SandboxBootstrapStartedRecord {
+                    workspace:  "invocation-0-scope-0".to_string(),
+                    path:       ".fabro/sandbox/bootstrap.sh".to_string(),
+                    script_sha: "a".repeat(64),
+                })
+            }
+            PlatformRecordKind::SandboxBootstrapOutput => {
+                PlatformRecord::SandboxBootstrapOutput(SandboxBootstrapOutputRecord {
+                    workspace: "invocation-0-scope-0".to_string(),
+                    chunk:     "installing\n".to_string(),
+                })
+            }
+            PlatformRecordKind::SandboxBootstrapFinished => {
+                PlatformRecord::SandboxBootstrapFinished(SandboxBootstrapFinishedRecord {
+                    workspace:   "invocation-0-scope-0".to_string(),
+                    exit_code:   Some(0),
+                    duration_ms: 1_200,
+                    skipped:     false,
+                    timed_out:   false,
+                    failure:     None,
                 })
             }
             PlatformRecordKind::RunDiff => PlatformRecord::RunDiff(RunDiffRecord {

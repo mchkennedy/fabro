@@ -11,8 +11,8 @@ use minijinja::{Environment, UndefinedBehavior, context};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 
-use crate::ScaffoldError;
 use crate::profile::{Ecosystem, EcosystemKind, Profile};
+use crate::{ScaffoldError, preset};
 
 #[derive(RustEmbed)]
 #[folder = "packs/"]
@@ -302,6 +302,7 @@ pub fn render(request: &ScaffoldRequest) -> Result<Vec<RenderedFile>, ScaffoldEr
         check_commands => check_commands(profile)?,
         exclude_globs => exclude_globs(profile),
         warnings => warnings(profile),
+        bootstrap_toolchains => bootstrap_toolchains(profile)?,
     };
 
     let mut environment = Environment::new();
@@ -399,6 +400,40 @@ fn joined(parts: &[String]) -> String {
 const GENERIC_SETUP: &str = "if [ -x .fabro/setup.sh ]; then ./.fabro/setup.sh 2>&1; fi";
 const GENERIC_VERIFY: &str = "if [ -x .fabro/checks.sh ]; then ./.fabro/checks.sh 2>&1; else echo 'No checks are configured. Create an executable .fabro/checks.sh that formats, builds, lints and tests the project.' >&2; exit 1; fi";
 const NO_TEST: &str = "{ echo 'No test command was detected. Add one to the verify script in .fabro/workflows/_shared/checks.fabro.' >&2; exit 1; }";
+
+/// The toolchain part of `.fabro/sandbox/bootstrap.sh`: each ecosystem's
+/// [`preset::bootstrap_toolchain`] lines under a comment naming it and its
+/// root, with a line two ecosystems share written once.
+fn bootstrap_toolchains(profile: &Profile) -> Result<String, ScaffoldError> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut blocks = Vec::new();
+    for ecosystem in &profile.ecosystems {
+        let lines: Vec<String> = preset::bootstrap_toolchain(ecosystem)
+            .into_iter()
+            .filter(|line| seen.insert(line.clone()))
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let kind: &'static str = ecosystem.kind.into();
+        let mut heading = format!("# {kind}");
+        if let Some(version) = ecosystem.toolchain.as_deref() {
+            heading.push(' ');
+            heading.push_str(&oneline(version));
+        }
+        if ecosystem.root != "." {
+            heading.push_str(", for ");
+            heading.push_str(&quote(&oneline(&ecosystem.root))?);
+        }
+        blocks.push(format!("{heading}\n{}", lines.join("\n")));
+    }
+    if blocks.is_empty() {
+        return Ok(
+            "# No toolchain was detected. Install what the project builds with here.".to_string(),
+        );
+    }
+    Ok(blocks.join("\n\n"))
+}
 
 fn setup_script(profile: &Profile) -> Result<String, ScaffoldError> {
     if profile.is_generic() {
@@ -671,11 +706,12 @@ mod tests {
         let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, vec![
             ".fabro/project.toml",
+            ".fabro/sandbox/bootstrap.sh",
             ".fabro/workflows/hello/workflow.fabro",
             ".fabro/workflows/hello/workflow.toml",
         ]);
-        assert_eq!(files[2].workflow_name(), Some("hello"));
-        assert_eq!(files[1].workflow_name(), None);
+        assert_eq!(files[3].workflow_name(), Some("hello"));
+        assert_eq!(files[2].workflow_name(), None);
     }
 
     #[test]
@@ -940,5 +976,157 @@ mod tests {
         );
         assert!(file(&files, ".fabro/workflows/deliver/workflow.toml").contains("enabled = false"));
         assert!(file(&files, "AGENTS.md").contains("./.fabro/checks.sh"));
+    }
+
+    mod bootstrap {
+        use super::*;
+        use crate::preset::{NodePackageManager, NodeScripts, PythonTool};
+        use crate::profile::Commands;
+
+        const PATH: &str = ".fabro/sandbox/bootstrap.sh";
+
+        fn ecosystem(
+            kind: EcosystemKind,
+            root: &str,
+            manager: &str,
+            toolchain: Option<&str>,
+            commands: Commands,
+        ) -> Ecosystem {
+            Ecosystem {
+                kind,
+                root: root.to_string(),
+                package_manager: Some(manager.to_string()),
+                toolchain: toolchain.map(str::to_string),
+                commands,
+            }
+        }
+
+        fn script(pack: Pack, ecosystems: Vec<Ecosystem>) -> String {
+            let request = ScaffoldRequest {
+                profile: Profile {
+                    ecosystems,
+                    ..Profile::default()
+                },
+                ..request(pack, Gates::default(), Stack::Generic)
+            };
+            file(&render(&request).unwrap(), PATH).to_string()
+        }
+
+        /// The toolchain part of the script, between its two headings.
+        fn toolchains(script: &str) -> &str {
+            let start = script.find("# Toolchains.\n").unwrap() + "# Toolchains.\n".len();
+            let end = script.find("\n\n# ACP agent adapters").unwrap();
+            &script[start..end]
+        }
+
+        fn rust(toolchain: Option<&str>, nextest: bool) -> Ecosystem {
+            let commands =
+                preset::rust_commands(nextest, toolchain, CommandSource::EcosystemDefault);
+            ecosystem(EcosystemKind::Rust, ".", "cargo", toolchain, commands)
+        }
+
+        fn python(tool: PythonTool) -> Ecosystem {
+            let commands =
+                preset::python_commands(tool, true, true, CommandSource::EcosystemDefault);
+            ecosystem(
+                EcosystemKind::Python,
+                ".",
+                &tool.to_string(),
+                None,
+                commands,
+            )
+        }
+
+        #[test]
+        fn both_packs_write_the_script_with_strict_bash() {
+            for pack in [Pack::Minimal, Pack::Sdlc] {
+                let script = script(pack, vec![rust(None, false)]);
+                assert!(script.starts_with("#!/usr/bin/env bash\n"), "{pack}");
+                assert!(script.contains("\nset -euo pipefail\n"), "{pack}");
+                assert!(script.contains("apt-get install -y -qq"), "{pack}");
+                assert!(script.contains("# npm install -g <adapter>"), "{pack}");
+            }
+        }
+
+        #[test]
+        fn a_pinned_rust_is_installed_even_where_a_rust_is() {
+            let script = script(Pack::Sdlc, vec![rust(Some("1.85.0"), true)]);
+            let part = toolchains(&script);
+            insta::assert_snapshot!(part, @r#"
+            # rust 1.85.0
+            command -v rustup >/dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none && $s ln -sf "$HOME"/.cargo/bin/* /usr/local/bin/; }
+            rustup toolchain list | grep -q '^1.85.0-' || rustup toolchain install 1.85.0 --profile minimal --component rustfmt,clippy
+            cargo nextest --version >/dev/null 2>&1 || cargo install cargo-nextest --locked
+            "#);
+            assert!(!part.contains("command -v cargo"));
+        }
+
+        #[test]
+        fn an_unpinned_rust_is_installed_only_where_there_is_none() {
+            let script = script(Pack::Sdlc, vec![rust(None, false)]);
+            insta::assert_snapshot!(toolchains(&script), @r#"
+            # rust
+            command -v cargo >/dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && $s ln -sf "$HOME"/.cargo/bin/* /usr/local/bin/; }
+            "#);
+        }
+
+        #[test]
+        fn node_gets_its_package_manager() {
+            let commands = preset::node_commands(
+                NodePackageManager::Pnpm,
+                true,
+                &NodeScripts::default(),
+                CommandSource::EcosystemDefault,
+            );
+            let node = ecosystem(EcosystemKind::Node, ".", "pnpm", None, commands);
+            insta::assert_snapshot!(toolchains(&script(Pack::Sdlc, vec![node])), @r"
+            # node
+            command -v node >/dev/null || { curl -fsSL https://deb.nodesource.com/setup_22.x | $s bash - && $s apt-get install -y nodejs; }
+            command -v pnpm >/dev/null || $s corepack enable
+            ");
+        }
+
+        #[test]
+        fn python_with_uv_gets_uv() {
+            let script = script(Pack::Sdlc, vec![python(PythonTool::Uv)]);
+            insta::assert_snapshot!(toolchains(&script), @r#"
+            # python
+            command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh && $s ln -sf "$HOME"/.local/bin/uv /usr/local/bin/uv; }
+            "#);
+        }
+
+        #[test]
+        fn python_with_pip_writes_nothing_into_the_workspace() {
+            let script = script(Pack::Sdlc, vec![python(PythonTool::Pip)]);
+            let part = toolchains(&script);
+            insta::assert_snapshot!(part, @r"
+            # python
+            command -v python3 >/dev/null || $s apt-get install -y python3 python3-venv python3-pip
+            ");
+            assert!(!script.contains(".venv"));
+        }
+
+        #[test]
+        fn a_generic_project_gets_a_place_for_its_toolchain() {
+            insta::assert_snapshot!(toolchains(&script(Pack::Sdlc, Vec::new())), @"# No toolchain was detected. Install what the project builds with here.");
+        }
+
+        #[test]
+        fn a_root_with_shell_metacharacters_is_quoted_and_stays_in_its_comment() {
+            let mut nested = rust(None, false);
+            nested.root = "crates/$(touch pwned)\nrm -rf /".to_string();
+            let script = script(Pack::Sdlc, vec![nested]);
+            let heading = toolchains(&script).lines().next().unwrap();
+            assert_eq!(heading, "# rust, for 'crates/$(touch pwned) rm -rf /'");
+            assert!(!script.lines().any(|line| line.starts_with("rm -rf")));
+        }
+
+        #[test]
+        fn a_line_two_ecosystems_share_is_written_once() {
+            let mut second = rust(None, false);
+            second.root = "tools".to_string();
+            let script = script(Pack::Sdlc, vec![rust(None, false), second]);
+            assert_eq!(script.matches("command -v cargo").count(), 1);
+        }
     }
 }

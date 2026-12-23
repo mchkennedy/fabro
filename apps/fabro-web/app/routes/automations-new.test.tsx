@@ -332,7 +332,7 @@ describe("AutomationsNew", () => {
     const { renderer } = await renderAutomationsNew("/automations/new");
 
     expect(textFromNode(renderer.toJSON())).toContain(
-      "No Docker or Daytona environments are available",
+      "No Docker, Daytona or Boat environments are available",
     );
     expect(
       renderer.root.findByProps({ type: "submit" }).props.disabled,

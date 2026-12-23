@@ -103,11 +103,13 @@ fn sandbox_details_keep_the_record_beside_the_status() {
             retained:          None,
         },
         status,
+        vnc_supported: true,
     };
 
     let value = serde_json::to_value(&details).unwrap();
 
     assert_eq!(value["sandbox"]["provider"], "daytona");
+    assert_eq!(value["vnc_supported"], true);
     assert_eq!(value["sandbox"]["runtime"]["id"], "daytona-sandbox-name");
     assert_eq!(
         value["sandbox"]["runtime"]["working_directory"],

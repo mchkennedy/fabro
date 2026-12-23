@@ -1666,6 +1666,19 @@ impl Client {
         convert_type(response.into_inner())
     }
 
+    pub async fn retrieve_run_usage(&self, run_id: &RunId) -> Result<types::RunUsage> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .retrieve_run_usage()
+                    .id(run_id.to_string())
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
     pub async fn get_run_logs(&self, run_id: &RunId) -> Result<Option<Vec<u8>>> {
         let response = self
             .current_state()

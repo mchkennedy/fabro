@@ -4,6 +4,7 @@ mod admin_settings;
 mod auth_sessions;
 mod automation_owners;
 mod automations;
+mod boat_admin;
 mod cli_auth_token;
 mod compression;
 mod docs;

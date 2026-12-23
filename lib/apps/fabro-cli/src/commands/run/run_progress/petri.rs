@@ -244,6 +244,27 @@ fn platform_progress_event(record: &Value) -> Option<ProgressEvent> {
                 .unwrap_or_default()
                 .to_string(),
         }),
+        "sandbox.bootstrap.started" => Some(ProgressEvent::SandboxBootstrapStarted {
+            path: record
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        }),
+        "sandbox.bootstrap.finished" => Some(ProgressEvent::SandboxBootstrapFinished {
+            duration_ms: record
+                .get("duration_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            skipped:     record
+                .get("skipped")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            failure:     record
+                .get("failure")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }),
         "pull_request.created" => Some(ProgressEvent::PullRequestCreated {
             pr_url: record
                 .get("html_url")
@@ -263,7 +284,44 @@ fn platform_progress_event(record: &Value) -> Option<ProgressEvent> {
 mod tests {
     use serde_json::json;
 
-    use super::usage_of;
+    use super::*;
+
+    #[test]
+    fn the_sandbox_bootstrap_records_become_progress_lines() {
+        let started = platform_progress_event(&json!({
+            "kind": "sandbox.bootstrap.started",
+            "workspace": "w",
+            "path": ".fabro/sandbox/bootstrap.sh",
+            "script_sha": "ab"
+        }));
+        assert!(
+            matches!(started, Some(ProgressEvent::SandboxBootstrapStarted { ref path }) if path == ".fabro/sandbox/bootstrap.sh"),
+            "{started:?}"
+        );
+        let finished = platform_progress_event(&json!({
+            "kind": "sandbox.bootstrap.finished",
+            "workspace": "w",
+            "duration_ms": 1200,
+            "skipped": false,
+            "failure": "the bootstrap script x exited with 3"
+        }));
+        assert!(
+            matches!(
+                finished,
+                Some(ProgressEvent::SandboxBootstrapFinished {
+                    duration_ms: 1200,
+                    skipped: false,
+                    failure: Some(ref failure),
+                }) if failure.contains("exited with 3")
+            ),
+            "{finished:?}"
+        );
+        assert!(
+            platform_progress_event(&json!({"kind": "sandbox.bootstrap.output", "chunk": "x"}))
+                .is_none(),
+            "output is not a progress line"
+        );
+    }
 
     /// An ACP agent stage's usage is its session's, under `acp.usage`.
     #[test]

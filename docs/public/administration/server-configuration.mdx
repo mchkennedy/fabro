@@ -184,9 +184,9 @@ The GitHub OAuth client ID still lives under `[server.integrations.github].clien
 ### `[server.sandbox.providers]` section
 
 Controls which sandbox providers the server may launch, keyed by provider kind. The bundled
-providers `local`, `docker`, and `daytona` run inside the server and default to `enabled = true`
-when their entry is missing. Disabling a provider rejects new runs whose effective provider is
-disabled; dry-run Docker/Daytona runs use the local provider and are governed by
+providers `local`, `docker`, `daytona`, and `boat` run inside the server and default to
+`enabled = true` when their entry is missing. Disabling a provider rejects new runs whose effective
+provider is disabled; dry-run Docker/Daytona/Boat runs use the local provider and are governed by
 `server.sandbox.providers.local.enabled`.
 
 ```toml title="settings.toml"
@@ -198,9 +198,12 @@ enabled = true
 
 [server.sandbox.providers.daytona]
 enabled = true
+
+[server.sandbox.providers.boat]
+enabled = true
 ```
 
-The built-in `local`, `docker`, and `daytona` providers run in process. `local` selects Petri's
+The built-in `local`, `docker`, `daytona`, and `boat` providers run in process. `local` selects Petri's
 Host provider. Built-in entries reject `path`, `sha256`, `dev`, `args`, `env`, and `inherit_env`;
 no plugin executable or checksum is needed. The legacy built-in
 `PETRI_SANDBOX_{HOST,DOCKER,DAYTONA}_{PLUGIN,SHA256}` variables are ignored.
@@ -419,7 +422,7 @@ Fabro splits server-runtime secrets into two scopes:
 - `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` when a manual config uses
   static S3 object-store credentials
 
-`server.env` is not used for Slack, Daytona, Brave Search, Venice Search, LLM provider keys, `GITHUB_TOKEN`, or GitHub App private key/client secret/webhook secret. Configure those optional integrations with `fabro secret set`, `fabro provider login`, or `fabro install`.
+`server.env` is not used for Slack, Daytona, Boat, Brave Search, Venice Search, LLM provider keys, `GITHUB_TOKEN`, or GitHub App private key/client secret/webhook secret. Configure those optional integrations with `fabro secret set`, `fabro provider login`, or `fabro install`.
 
 Startup does not import optional integration secrets from process env or `server.env`, or rewrite old `credential` / `environment` vault entries. Provision these secrets with the commands above before upgrading an installation that still uses those retired sources or formats.
 
@@ -460,6 +463,7 @@ These optional server integrations are vault-only:
 
 ```bash
 fabro secret set DAYTONA_API_KEY dtn_...
+fabro secret set BOAT_API_KEY boat_...
 fabro secret set BRAVE_SEARCH_API_KEY BSA...
 fabro secret set VENICE_API_KEY venice-...
 ```
@@ -469,6 +473,7 @@ The built-in [`web_search`](/agents/tools#web_search) tool selects its backend f
 | Variable | Description |
 |---|---|
 | `DAYTONA_API_KEY` | Daytona cloud sandbox API key |
+| `BOAT_API_KEY` | Boat cloud machine API key. `BOAT_API_URL` and `BOAT_ORG` are not secret and are read from the server's environment; see [Boat](/integrations/boat) |
 | `BRAVE_SEARCH_API_KEY` | Brave Search API key; the preferred `web_search` backend when present |
 | `VENICE_API_KEY` | Venice API key; used by the Venice LLM provider and by `web_search` when no Brave key exists |
 

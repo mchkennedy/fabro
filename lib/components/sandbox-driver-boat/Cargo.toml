@@ -1,0 +1,56 @@
+[package]
+name = "sandbox-driver-boat"
+edition.workspace = true
+version.workspace = true
+publish = false
+license.workspace = true
+description = "A sandbox-driver provider for Boat (boat.dev): lifecycle over Boat's HTTP API, commands, files and terminals over SSH"
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "sandbox-driver-boat"
+path = "src/main.rs"
+
+[features]
+default = []
+# The in-process fake Boat API and SSH server, for tests in this crate and in
+# crates that list this one as a dev-dependency with the feature on.
+test-support = ["dep:axum", "dep:tempfile"]
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+hkdf.workspace = true
+reqwest.workspace = true
+russh = { version = "0.66", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm"] }
+russh-sftp = "4"
+sandbox-driver.workspace = true
+sandbox-driver-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shlex = "1"
+strum.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+axum.workspace = true
+fabro-macros = { path = "../../foundation/fabro-macros" }
+fabro-test.workspace = true
+fabro-types = { path = "../../foundation/fabro-types" }
+sandbox-driver-boat = { path = ".", features = ["test-support"] }
+sandbox-driver-conformance = { git = "https://github.com/lithoscomputer/sandbox-driver", rev = "1da4959f6890a1c80adaef5240d333110d5b89f6" }
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }

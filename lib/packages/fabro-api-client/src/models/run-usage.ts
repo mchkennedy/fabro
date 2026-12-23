@@ -15,10 +15,16 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { Cost } from './cost';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { RunUsageStage } from './run-usage-stage';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { RunUsageTotals } from './run-usage-totals';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { SandboxUsage } from './sandbox-usage';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { UsageByModel } from './usage-by-model';
@@ -36,4 +42,12 @@ export interface RunUsage {
      * Usage grouped by model.
      */
     'by_model': Array<UsageByModel>;
+    /**
+     * What each of the run\'s sandboxes used, for providers that bill machine time.
+     */
+    'sandboxes': Array<SandboxUsage>;
+    /**
+     * The sum of the sandboxes\' costs, when every one has a cost; absent otherwise.
+     */
+    'sandbox_cost'?: Cost;
 }

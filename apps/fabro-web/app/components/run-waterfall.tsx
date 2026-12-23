@@ -11,7 +11,7 @@ import {
   stageStatusLabel,
   stageStatusTone,
 } from "../lib/stage-sidebar";
-import type { RunPhase } from "../lib/run-phases";
+import type { BootstrapOutcome, RunPhase } from "../lib/run-phases";
 import { useTickingNow } from "../lib/time";
 
 interface WaterfallProps {
@@ -84,9 +84,28 @@ function phasePopover(phase: RunPhase, durationMs: number | null, inFlight: bool
             {durationMs != null ? formatDurationMs(durationMs) : "--"}
           </span>
         </PopoverRow>
+        {phase.outcome && (
+          <PopoverRow label="Outcome">{BOOTSTRAP_OUTCOME_LABEL[phase.outcome]}</PopoverRow>
+        )}
       </PopoverRows>
+      {phase.output && (
+        <pre className="mt-2 max-h-48 max-w-md overflow-auto whitespace-pre-wrap rounded bg-overlay px-2 py-1 font-mono text-[11px] text-fg-2">
+          {phase.output}
+        </pre>
+      )}
     </>
   );
+}
+
+const BOOTSTRAP_OUTCOME_LABEL: Record<BootstrapOutcome, string> = {
+  succeeded: "Succeeded",
+  skipped: "Skipped: this machine already ran the script",
+  failed: "Failed",
+};
+
+function phaseBarClass(phase: RunPhase, inFlight: boolean): string {
+  if (phase.outcome === "failed") return "bg-coral";
+  return inFlight ? "bg-fg-3/40 animate-pulse" : "bg-fg-3/40";
 }
 
 function phaseRow(phase: RunPhase, nowMs: number): Row {
@@ -102,7 +121,7 @@ function phaseRow(phase: RunPhase, nowMs: number): Row {
     startMs: phase.startMs,
     endMs,
     durationMs,
-    barClass: inFlight ? "bg-fg-3/40 animate-pulse" : "bg-fg-3/40",
+    barClass: phaseBarClass(phase, inFlight),
     href: null,
     popover: phasePopover(phase, durationMs, inFlight),
   };

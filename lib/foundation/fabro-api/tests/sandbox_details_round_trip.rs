@@ -73,6 +73,7 @@ fn sandbox_details_json_matches_openapi_shape() {
             retained:          None,
         },
         status,
+        vnc_supported: false,
     };
 
     assert_eq!(
@@ -112,7 +113,8 @@ fn sandbox_details_json_matches_openapi_shape() {
                 "web_url": "https://app.daytona.io/dashboard/sandboxes?sandboxId=ad65029a-2d01-421e-8936-49451653fcd9",
                 "created_at": "2026-05-09T12:00:00Z",
                 "updated_at": null
-            }
+            },
+            "vnc_supported": false
         })
     );
 }
@@ -137,6 +139,10 @@ fn sandbox_details_deserializes_a_status_with_only_its_required_fields() {
 
     assert_eq!(details.sandbox.provider, SandboxProviderKind::LOCAL);
     assert_eq!(details.status.state, SandboxState::Running);
+    assert!(
+        !details.vnc_supported,
+        "a response without the field has no desktop"
+    );
     assert_eq!(
         details.status.workspace_ownership,
         Some(WorkspaceOwnership::Designated)

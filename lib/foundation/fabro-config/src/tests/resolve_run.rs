@@ -1,3 +1,4 @@
+use fabro_types::boat_size::choose_boat_size;
 use fabro_types::settings::InterpString;
 use fabro_types::settings::run::{
     ApprovalMode, EnvironmentNetworkMode, FabroMcpMode, HookType, RunGoal, RunMode,
@@ -2495,5 +2496,151 @@ mod acp_agent_catalog {
         assert_eq!(acp.command.as_deref(), Some("other"));
         assert_eq!(acp.model, None);
         assert!(acp.fabro_mcp.is_some(), "fabro_mcp still merges by field");
+    }
+}
+
+fn boat_settings(environment: &str) -> crate::Result<fabro_types::WorkflowSettings> {
+    workflow_settings_from_toml_with_catalog(
+        r#"
+_version = 1
+
+[run.environment]
+id = "boat"
+"#,
+        &format!("[environments.boat]\nprovider = \"boat\"\n{environment}"),
+    )
+}
+
+fn expect_refused(result: crate::Result<fabro_types::WorkflowSettings>, path: &str, text: &str) {
+    let message = result.expect_err("settings should be refused").to_string();
+    assert!(
+        message.contains(path) && message.contains(text),
+        "expected {path} ({text}), got: {message}"
+    );
+}
+
+#[test]
+fn boat_accepts_each_size_a_snapshot_and_a_bootstrap() {
+    for size in ["small", "default", "large", "xlarge"] {
+        let settings = boat_settings(&format!(
+            "[environments.boat.resources]\nsize = \"{size}\"\n"
+        ))
+        .expect("a Boat size should resolve");
+        assert_eq!(
+            settings.run.environment.resources.size.as_deref(),
+            Some(size)
+        );
+    }
+
+    let settings = boat_settings(
+        r#"
+[environments.boat.image]
+snapshot = "snap_0123"
+
+[environments.boat.image.bootstrap]
+path = "tools/prepare.sh"
+"#,
+    )
+    .expect("a snapshot and a bootstrap path resolve on Boat");
+    let environment = &settings.run.environment;
+    assert_eq!(environment.image.snapshot.as_deref(), Some("snap_0123"));
+    let bootstrap = environment.bootstrap().expect("bootstrap is on");
+    assert_eq!(bootstrap.path, "tools/prepare.sh");
+    assert_eq!(bootstrap.timeout.as_std().as_secs(), 20 * 60);
+}
+
+#[test]
+fn boat_bootstraps_by_default_and_can_turn_it_off() {
+    let settings = boat_settings("").expect("a bare Boat environment resolves");
+    let bootstrap = settings
+        .run
+        .environment
+        .bootstrap()
+        .expect("Boat bootstraps by default");
+    assert!(bootstrap.enabled);
+    assert_eq!(bootstrap.path, ".fabro/sandbox/bootstrap.sh");
+    assert_eq!(settings.run.environment.image.bootstrap, None);
+
+    let settings = boat_settings("[environments.boat.image.bootstrap]\nenabled = false\n")
+        .expect("turning the bootstrap off resolves");
+    assert_eq!(settings.run.environment.bootstrap(), None);
+}
+
+#[test]
+fn boat_fits_a_size_to_cpu_and_refuses_what_no_size_fits() {
+    let settings = boat_settings("[environments.boat.resources]\ncpu = 6\n")
+        .expect("cpu = 6 resolves on Boat");
+    let choice = choose_boat_size(&settings.run.environment.resources).expect("a size fits");
+    assert_eq!(choice.size.name, "large");
+    assert!(choice.fitted, "preflight notes a fitted size");
+
+    expect_refused(
+        boat_settings("[environments.boat.resources]\nsize = \"huge\"\n"),
+        "run.environment.resources.size",
+        "no size \"huge\"",
+    );
+    expect_refused(
+        boat_settings("[environments.boat.resources]\nsize = \"small\"\ndisk = \"100GB\"\n"),
+        "run.environment.resources.disk",
+        "51 GB of disk",
+    );
+    expect_refused(
+        boat_settings("[environments.boat.resources]\ncpu = 64\n"),
+        "run.environment.resources.cpu",
+        "no Boat size",
+    );
+}
+
+#[test]
+fn boat_refuses_docker_images_and_bootstrap_paths_outside_the_workspace() {
+    expect_refused(
+        boat_settings("[environments.boat.image]\ndocker = \"ubuntu:24.04\"\n"),
+        "run.environment.image",
+        "do not run Docker images",
+    );
+    expect_refused(
+        boat_settings("[environments.boat.image.bootstrap]\npath = \"../outside.sh\"\n"),
+        "run.environment.image.bootstrap.path",
+        "relative to the workspace",
+    );
+    expect_refused(
+        boat_settings("[environments.boat.image.bootstrap]\npath = \"/etc/profile\"\n"),
+        "run.environment.image.bootstrap.path",
+        "relative to the workspace",
+    );
+}
+
+#[test]
+fn other_providers_refuse_boat_settings() {
+    for provider in ["docker", "daytona"] {
+        for (table, field) in [
+            (
+                "[environments.locked.resources]\nsize = \"large\"\n",
+                "resources.size",
+            ),
+            (
+                "[environments.locked.image]\nsnapshot = \"snap\"\n",
+                "image.snapshot",
+            ),
+            (
+                "[environments.locked.image.bootstrap]\nenabled = true\n",
+                "image.bootstrap",
+            ),
+        ] {
+            let result = workflow_settings_from_toml_with_catalog(
+                r#"
+_version = 1
+
+[run.environment]
+id = "locked"
+"#,
+                &format!("[environments.locked]\nprovider = \"{provider}\"\n{table}"),
+            );
+            expect_refused(
+                result,
+                &format!("run.environment.{field}"),
+                "applies to boat environments only",
+            );
+        }
     }
 }

@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ArrowTopRightOnSquareIcon } from "@heroicons/react/20/solid";
 
+import { SandboxLoad } from "../components/sandbox-load";
 import TerminalView from "../components/terminal-view";
 import { TERMINAL_DOCK_CLEARANCE_CLASS } from "../components/terminal-view-helpers";
 import { EmptyState, ErrorState } from "../components/state";
@@ -13,7 +14,13 @@ import {
   formatCpuCores,
   formatDurationMs,
 } from "../lib/format";
-import { useRun, useRunSandboxDetails, useRunState } from "../lib/queries";
+import {
+  useRun,
+  useRunSandboxDetails,
+  useRunSandboxMetrics,
+  useRunState,
+  useSandboxProviderSizes,
+} from "../lib/queries";
 import { isTerminalRunStatus } from "../lib/run-actions";
 import {
   SANDBOX_LIFECYCLE_DISPLAY,
@@ -23,11 +30,13 @@ import {
   sandboxRuntime,
 } from "../lib/run-sandbox-lifecycle";
 import { SANDBOX_STATE_DISPLAY } from "../lib/sandbox-state";
+import { BOAT_PROVIDER, providerLabel } from "../lib/environment-providers";
 import type {
   RunSandbox,
   SandboxDetails,
   SandboxNetworkPolicy,
   SandboxResources,
+  SandboxSize,
   SandboxState,
 } from "@qltysh/fabro-api-client";
 import FilesystemPanel from "./run-sandbox/filesystem-panel";
@@ -45,11 +54,13 @@ export function normalizeSandboxMode(value: string | null): SandboxMode {
   return "terminal";
 }
 
-// VNC is Daytona-only. Hide the tab for other providers so the user never
-// clicks into a guaranteed unsupported state. We only know the provider
-// after sandbox details have loaded; until then, treat VNC as available.
-function vncTabAvailable(provider: string | null | undefined): boolean {
-  return provider === "daytona" || provider == null;
+// The desktop tab follows the driver's capability, from the sandbox
+// details, so the user never clicks into a guaranteed unsupported state.
+// Until the details load, the tab shows.
+export function vncTabAvailable(
+  details: { vnc_supported?: boolean } | null | undefined,
+): boolean {
+  return details == null || details.vnc_supported === true;
 }
 
 const EMPTY_VALUE = "—";
@@ -225,24 +236,52 @@ function OverviewPanel({ details }: { details: SandboxDetails }) {
         <LinkRow
           label="Provider"
           href={status.web_url}
-          text={
-            sandbox.provider === "daytona"
-              ? "Open in Daytona"
-              : `Open in ${sandbox.provider}`
-          }
+          text={`Open in ${providerLabel(sandbox.provider)}`}
         />
       )}
     </Panel>
   );
 }
 
-function ResourcesPanel({ resources }: { resources: SandboxResources | null | undefined }) {
+/**
+ * The provider's named size the sandbox's shape matches. Boat reports its
+ * machine's vCPUs and memory, not the size's name, and each size has its own
+ * shape.
+ */
+export function matchingSizeLabel(
+  resources: SandboxResources | null | undefined,
+  sizes: readonly SandboxSize[] | undefined,
+): string | null {
+  if (!resources || !sizes) return null;
+  const size = sizes.find(
+    (candidate) =>
+      candidate.cpu === resources.cpu_cores &&
+      candidate.memory_gb * 1024 === resources.memory_mb,
+  );
+  return size ? size.label : null;
+}
+
+function ResourcesPanel({
+  details,
+  runId,
+}: {
+  details: SandboxDetails;
+  runId:   string;
+}) {
+  const resources = details.status.resources;
+  const isBoat = details.sandbox.provider === BOAT_PROVIDER;
+  const running = details.status.state === "running";
+  const sizes = useSandboxProviderSizes(isBoat ? BOAT_PROVIDER : null);
+  const metrics = useRunSandboxMetrics(isBoat && running ? runId : undefined);
+  const size = matchingSizeLabel(resources, sizes.data?.data);
   return (
     <Panel title="Resources">
+      {size && <Row label="Size" value={size} />}
       <Row label="CPU" value={nullableCpu(resources?.cpu_cores)} />
       <Row label="Memory" value={nullableMegabytes(resources?.memory_mb)} />
       <Row label="Disk" value={nullableMegabytes(resources?.disk_mb)} />
       {resources?.gpus != null && <Row label="GPUs" value={nullableCount(resources.gpus)} />}
+      {metrics.data && <SandboxLoad metrics={metrics.data} />}
     </Panel>
   );
 }
@@ -283,7 +322,7 @@ function TimestampsPanel({ details }: { details: SandboxDetails }) {
   );
 }
 
-function DetailsColumn({ details }: { details: SandboxDetails | null }) {
+function DetailsColumn({ details, runId }: { details: SandboxDetails | null; runId: string }) {
   if (!details) {
     return (
       <EmptyState
@@ -296,7 +335,7 @@ function DetailsColumn({ details }: { details: SandboxDetails | null }) {
     <div className="space-y-4">
       <StatusStrip details={details} />
       <OverviewPanel details={details} />
-      <ResourcesPanel resources={details.status.resources} />
+      <ResourcesPanel details={details} runId={runId} />
       <NetworkPanel network={details.status.network} />
       <LabelsPanel labels={details.status.labels} />
       <TimestampsPanel details={details} />
@@ -459,7 +498,7 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
   // If the URL points at VNC but the loaded provider doesn't support it,
   // fall back to terminal rather than rendering a guaranteed-empty pane.
   const mode: SandboxMode =
-    requestedMode === "vnc" && !vncTabAvailable(provider) ? "terminal" : requestedMode;
+    requestedMode === "vnc" && !vncTabAvailable(details) ? "terminal" : requestedMode;
 
   const setMode = useCallback((next: SandboxMode) => {
     setSearchParams(
@@ -481,10 +520,10 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
       <ModeToggle
         mode={mode}
         onChange={setMode}
-        vncAvailable={vncTabAvailable(provider)}
+        vncAvailable={vncTabAvailable(details)}
       />
     ) : null,
-    [mode, provider, ready, setMode],
+    [mode, details, ready, setMode],
   );
 
   // The outer flex spans from the tab bar's bottom border down to the
@@ -508,7 +547,7 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
             }
           />
         ) : sandboxQuery.isLoading && !sandboxQuery.data ? null : (
-          <DetailsColumn details={details} />
+          <DetailsColumn details={details} runId={params.id} />
         )}
       </aside>
       <div className="flex min-w-0 min-h-0 flex-1 flex-col border-l border-line">
@@ -551,7 +590,12 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
               );
             }
             return (
-              <VncPanel runId={params.id} provider={provider} leading={modeToggle} />
+              <VncPanel
+                runId={params.id}
+                provider={provider}
+                supported={details ? details.vnc_supported : null}
+                leading={modeToggle}
+              />
             );
           })()}
         </div>

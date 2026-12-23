@@ -1711,7 +1711,9 @@ pub(crate) mod runs {
 
     pub(super) fn usage() -> RunUsage {
         RunUsage {
-            stages:   vec![
+            sandboxes:    Vec::new(),
+            sandbox_cost: None,
+            stages:       vec![
                 RunUsageStage {
                     stage:      UsageStageRef {
                         id:   "detect-drift".into(),
@@ -1769,11 +1771,11 @@ pub(crate) mod runs {
                     state:      Some(StageState::Running),
                 },
             ],
-            totals:   RunUsageTotals {
+            totals:       RunUsageTotals {
                 timing: fabro_types::RunTiming::wall_only(389_000),
                 usage:  priced(71540, 21080, 2_260_000),
             },
-            by_model: vec![
+            by_model:     vec![
                 UsageByModel {
                     usage:  priced(33780, 9690, 1_350_000),
                     model:  usage_model(
@@ -1858,11 +1860,14 @@ pub(crate) mod runs {
             image: EnvironmentImageSettings {
                 docker:     Some("api-server-dev".into()),
                 dockerfile: None,
+                snapshot:   None,
+                bootstrap:  None,
             },
             resources: EnvironmentResourcesSettings {
                 cpu:    Some(4),
                 memory: Some(fabro_types::settings::Size::from_gigabytes(8)),
                 disk:   Some(fabro_types::settings::Size::from_gigabytes(10)),
+                size:   None,
             },
             lifecycle: EnvironmentLifecycleSettings {
                 preserve:         false,

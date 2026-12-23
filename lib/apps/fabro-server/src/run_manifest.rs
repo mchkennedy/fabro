@@ -16,19 +16,21 @@ use fabro_dot::WorkflowGraph;
 use fabro_github::token_source::{InstallationTokenSource, ResolvedToken, TokenSnapshot};
 use fabro_graphviz::render::apply_direction;
 use fabro_petri::check::Launch;
+use fabro_petri::providers::BoatCredentials;
 use fabro_petri::run_graph;
 use fabro_petri::runtime::RuntimeSpec;
 use fabro_proc::ProcessError;
 use fabro_static::EnvVars;
+use fabro_types::boat_size::choose_boat_size;
 use fabro_types::diagnostic::{Diagnostic, Severity};
 use fabro_types::settings::cli::OutputVerbosity;
 use fabro_types::settings::interp::InterpString;
 use fabro_types::settings::run::{
-    AcpAgentCatalogEntry, McpServerSettings, RunGoal, RunMode, RunNamespace,
+    AcpAgentCatalogEntry, EnvironmentNetworkMode, McpServerSettings, RunGoal, RunMode, RunNamespace,
 };
 use fabro_types::{
-    BundledProvider, ManifestPath, RunGraph, RunId, SandboxProviderKind, ServerSettings,
-    WorkflowSettings,
+    AgentBackend, BundledProvider, ManifestPath, RunGraph, RunId, SandboxProviderKind,
+    ServerSettings, WorkflowSettings,
 };
 use fabro_util::check_report::{CheckDetail, CheckReport, CheckResult, CheckSection, CheckStatus};
 use fabro_workflow::Error as WorkflowError;
@@ -39,6 +41,7 @@ use sandbox_driver::{
     GitBackoff, GitCredentials, GitFailure, GitFailureKind, GitRetryPolicy, HealthStatus,
     ProviderHealth,
 };
+use sandbox_driver_boat::client::Limits as BoatLimits;
 use tokio::process::Command;
 use tokio::task;
 #[cfg(test)]
@@ -483,7 +486,12 @@ async fn build_preflight_report(
             false,
         ));
     }
-    run_environment_capability_check(&mut checks, &resolved_run);
+    run_environment_capability_check(
+        &mut checks,
+        &resolved_run,
+        prepared.git.is_some(),
+        server_settings.server.api.sandbox_url.is_some(),
+    );
     let needs_github_credentials = sandbox_provider.clones_workspace()
         || resolved_run.integrations.github.is_token_requested();
     let github_app = if needs_github_credentials {
@@ -511,6 +519,7 @@ async fn build_preflight_report(
         &access,
     )
     .await;
+    let boat_account_ok = run_boat_account_check(&mut checks, &resolved_run, &access).await;
     let repository_access_ok = run_repository_access_check(
         &mut checks,
         &sandbox_provider,
@@ -522,7 +531,7 @@ async fn build_preflight_report(
     let github_token_ok =
         run_github_token_check(&mut checks, prepared, &resolved_run, github_app).await;
 
-    let checks_ok = sandbox_ok && repository_access_ok && github_token_ok;
+    let checks_ok = sandbox_ok && boat_account_ok && repository_access_ok && github_token_ok;
 
     Ok((
         CheckReport {
@@ -623,8 +632,15 @@ fn clone_disabled_for_provider(
     provider.clones_workspace() && !resolved_run.clone.enabled
 }
 
-fn run_environment_capability_check(checks: &mut Vec<CheckResult>, resolved_run: &RunNamespace) {
-    let warnings = environment_capability_warnings(resolved_run);
+fn run_environment_capability_check(
+    checks: &mut Vec<CheckResult>,
+    resolved_run: &RunNamespace,
+    has_repository: bool,
+    has_sandbox_url: bool,
+) {
+    let mut warnings = environment_capability_warnings(resolved_run);
+    warnings.extend(bootstrap_checkout_warning(resolved_run, has_repository));
+    warnings.extend(acp_run_tools_warning(resolved_run, has_sandbox_url));
     if warnings.is_empty() {
         return;
     }
@@ -680,6 +696,15 @@ fn environment_capability_warnings(resolved_run: &RunNamespace) -> Vec<String> {
                 warnings.push("daytona provider ignores cwd".to_string());
             }
         }
+        Some(BundledProvider::Boat) => {
+            if environment.cwd.is_some() {
+                warnings.push("boat provider ignores cwd".to_string());
+            }
+            // Petri's linked backend sets only Fabro's own run labels.
+            if !environment.labels.is_empty() {
+                warnings.push("boat provider ignores labels".to_string());
+            }
+        }
         None => {
             if environment.cwd.is_some() {
                 warnings.push(format!("{} provider ignores cwd", environment.provider));
@@ -687,6 +712,151 @@ fn environment_capability_warnings(resolved_run: &RunNamespace) -> Vec<String> {
         }
     }
     warnings
+}
+
+/// A Boat environment runs the repository's bootstrap script from the
+/// checkout, so a run with no checkout prepares its machine with nothing.
+fn bootstrap_checkout_warning(resolved_run: &RunNamespace, has_repository: bool) -> Option<String> {
+    let bootstrap = resolved_run.environment.bootstrap()?;
+    if has_repository && resolved_run.clone.enabled {
+        return None;
+    }
+    Some(format!(
+        "{} provider runs {} from the run's checkout, and this run has none, so the machine is not bootstrapped",
+        resolved_run.environment.provider, bootstrap.path
+    ))
+}
+
+/// For a Boat run, what the account's `/limits` say about starting its
+/// machine: a size the account may not start fails the preflight; an
+/// account that cannot start machines now, or a start that costs money
+/// beyond the plan, is a warning. No check for other providers, and none
+/// without a key (the sandbox check already says so).
+async fn run_boat_account_check(
+    checks: &mut Vec<CheckResult>,
+    resolved_run: &RunNamespace,
+    access: &ProviderAccess,
+) -> bool {
+    if resolved_run.environment.provider != SandboxProviderKind::BOAT {
+        return true;
+    }
+    let Some(credentials) = access.boat.as_ref() else {
+        return true;
+    };
+    let size = match choose_boat_size(&resolved_run.environment.resources) {
+        Ok(choice) => choice.size.name,
+        // Config validation refuses a size no Boat machine has.
+        Err(_) => return true,
+    };
+    let limits = match boat_limits(credentials).await {
+        Ok(limits) => limits,
+        Err(err) => {
+            checks.push(CheckResult {
+                name:        "Boat Account".into(),
+                status:      CheckStatus::Warning,
+                summary:     "could not read the account's limits".into(),
+                details:     vec![CheckDetail::new(format!("{err:#}"))],
+                remediation: None,
+            });
+            return true;
+        }
+    };
+    let restricted_network =
+        resolved_run.environment.network.mode != EnvironmentNetworkMode::AllowAll;
+    let (result, ok) = boat_account_result(&limits, size, restricted_network);
+    checks.push(result);
+    ok
+}
+
+async fn boat_limits(credentials: &BoatCredentials) -> Result<BoatLimits> {
+    let client = credentials.client().context("failed to connect to Boat")?;
+    Ok(client.limits().await?)
+}
+
+/// The preflight line for a Boat run on `size`, and whether it may go on.
+fn boat_account_result(
+    limits: &BoatLimits,
+    size: &str,
+    restricted_network: bool,
+) -> (CheckResult, bool) {
+    let network_controls = limits.feature("networkControls");
+    if restricted_network && network_controls.is_some_and(|feature| !feature.available) {
+        return (
+            CheckResult {
+                name:        "Boat Account".into(),
+                status:      CheckStatus::Error,
+                summary:     "the account's plan does not include network controls".into(),
+                details:     Vec::new(),
+                remediation: Some(
+                    "Allow all network access in the environment, or upgrade the Boat plan".into(),
+                ),
+            },
+            false,
+        );
+    }
+    if let Some(machine) = limits
+        .machine_type(size)
+        .filter(|machine| !machine.available)
+    {
+        let reason = machine.reason.as_deref().unwrap_or("not available");
+        return (
+            CheckResult {
+                name:        "Boat Account".into(),
+                status:      CheckStatus::Error,
+                summary:     format!("the account cannot start a {size} machine: {reason}"),
+                details:     Vec::new(),
+                remediation: Some("Choose a smaller size, or upgrade the Boat plan".into()),
+            },
+            false,
+        );
+    }
+    let mut details = Vec::new();
+    if !limits.can_start {
+        details.push(CheckDetail {
+            text: format!(
+                "Boat cannot start a machine now: {}",
+                limits
+                    .start_blocked_reason
+                    .as_deref()
+                    .unwrap_or("no reason given")
+            ),
+            warn: true,
+        });
+    }
+    if let Some(dollars) = limits.next_start_dollars.filter(|dollars| *dollars > 0.0) {
+        details.push(CheckDetail {
+            text: format!("the next start is billed beyond the plan (${dollars:.2})"),
+            warn: true,
+        });
+    }
+    let status = if details.is_empty() {
+        CheckStatus::Pass
+    } else {
+        CheckStatus::Warning
+    };
+    (
+        CheckResult {
+            name: "Boat Account".into(),
+            status,
+            summary: format!("{size} machine"),
+            details,
+            remediation: None,
+        },
+        true,
+    )
+}
+
+/// A Boat machine has no route to the server's host, so an ACP agent there
+/// gets Fabro's run tools only through `server.api.sandbox_url`.
+fn acp_run_tools_warning(resolved_run: &RunNamespace, has_sandbox_url: bool) -> Option<String> {
+    let agent = &resolved_run.agent;
+    let boat = resolved_run.environment.provider == SandboxProviderKind::BOAT;
+    (boat && agent.backend == Some(AgentBackend::Acp) && agent.fabro_tools && !has_sandbox_url)
+        .then(|| {
+            "boat provider has no route to the server's host, so ACP agents get Fabro's run \
+             tools only when server.api.sandbox_url is a public address"
+                .to_string()
+        })
 }
 
 fn repository_access_details(request: &GitRemoteRefCheck) -> Vec<CheckDetail> {
@@ -1533,6 +1703,7 @@ fn report_to_api(report: &CheckReport) -> types::PreflightCheckReport {
 #[cfg(test)]
 mod tests {
     use lithos_llm::catalog::ProviderId;
+    use serde_json::json;
 
     use super::*;
 
@@ -1837,6 +2008,97 @@ enabled = {clone_enabled}
     }
 
     #[test]
+    fn a_boat_run_without_a_checkout_is_warned_its_bootstrap_will_not_run() {
+        let mut resolved = RunNamespace::default();
+        resolved.environment.provider = SandboxProviderKind::BOAT;
+
+        let warning = bootstrap_checkout_warning(&resolved, false).unwrap();
+        assert!(warning.contains(".fabro/sandbox/bootstrap.sh"), "{warning}");
+        resolved.clone.enabled = false;
+        assert!(bootstrap_checkout_warning(&resolved, true).is_some());
+        resolved.clone.enabled = true;
+        assert_eq!(bootstrap_checkout_warning(&resolved, true), None);
+    }
+
+    #[test]
+    fn an_acp_run_on_boat_without_a_sandbox_url_is_warned_its_run_tools_are_missing() {
+        let mut resolved = RunNamespace::default();
+        resolved.environment.provider = SandboxProviderKind::BOAT;
+        resolved.agent.backend = Some(AgentBackend::Acp);
+        resolved.agent.fabro_tools = true;
+
+        let warning = acp_run_tools_warning(&resolved, false).unwrap();
+        assert!(warning.contains("server.api.sandbox_url"), "{warning}");
+        assert_eq!(acp_run_tools_warning(&resolved, true), None);
+        resolved.agent.fabro_tools = false;
+        assert_eq!(acp_run_tools_warning(&resolved, false), None);
+        resolved.agent.fabro_tools = true;
+        resolved.environment.provider = SandboxProviderKind::DOCKER;
+        assert_eq!(acp_run_tools_warning(&resolved, false), None);
+    }
+
+    fn limits(value: serde_json::Value) -> BoatLimits {
+        serde_json::from_value(value).expect("limits parse")
+    }
+
+    #[test]
+    fn a_size_the_boat_account_cannot_start_fails_the_preflight() {
+        let limits = limits(json!({
+            "canStart": true,
+            "machineTypes": [{"type": "xlarge", "available": false, "reason": "plan_required"}]
+        }));
+        let (result, ok) = boat_account_result(&limits, "xlarge", false);
+        assert!(!ok);
+        assert_eq!(result.status, CheckStatus::Error);
+        assert!(
+            result.summary.contains("plan_required"),
+            "{}",
+            result.summary
+        );
+
+        let (result, ok) = boat_account_result(&limits, "small", false);
+        assert!(ok);
+        assert_eq!(result.status, CheckStatus::Pass);
+    }
+
+    #[test]
+    fn a_restricted_network_needs_the_plans_network_controls() {
+        let limits = limits(json!({
+            "canStart": true,
+            "features": [{"key": "networkControls", "available": false}]
+        }));
+        let (result, ok) = boat_account_result(&limits, "small", true);
+        assert!(!ok);
+        assert!(
+            result.summary.contains("network controls"),
+            "{}",
+            result.summary
+        );
+        assert!(boat_account_result(&limits, "small", false).1);
+    }
+
+    #[test]
+    fn a_boat_account_that_cannot_start_or_would_bill_is_a_warning() {
+        let limits = limits(json!({
+            "canStart": false,
+            "startBlockedReason": "wallet_empty",
+            "nextStartDollars": 0.5
+        }));
+        let (result, ok) = boat_account_result(&limits, "default", false);
+        assert!(ok);
+        assert_eq!(result.status, CheckStatus::Warning);
+        assert_eq!(result.details.len(), 2);
+        assert!(result.details[0].text.contains("wallet_empty"));
+    }
+
+    #[test]
+    fn only_a_boat_run_is_warned_about_its_bootstrap() {
+        let mut resolved = RunNamespace::default();
+        resolved.environment.provider = SandboxProviderKind::DOCKER;
+        assert_eq!(bootstrap_checkout_warning(&resolved, false), None);
+    }
+
+    #[test]
     fn daytona_environment_cwd_is_reported_as_ignored() {
         let mut resolved = RunNamespace::default();
         resolved.environment.provider = SandboxProviderKind::DAYTONA;
@@ -1844,6 +2106,20 @@ enabled = {clone_enabled}
 
         assert_eq!(environment_capability_warnings(&resolved), vec![
             "daytona provider ignores cwd".to_string()
+        ]);
+    }
+
+    #[test]
+    fn boat_environment_labels_are_reported_as_ignored() {
+        let mut resolved = RunNamespace::default();
+        resolved.environment.provider = SandboxProviderKind::BOAT;
+        resolved
+            .environment
+            .labels
+            .insert("team".to_string(), "platform".to_string());
+
+        assert_eq!(environment_capability_warnings(&resolved), vec![
+            "boat provider ignores labels".to_string()
         ]);
     }
 

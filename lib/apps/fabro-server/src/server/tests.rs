@@ -11339,6 +11339,331 @@ mod deletion;
 
 mod run_mcp;
 
+fn boat_test_state(fake: &sandbox_driver_boat::fake_boat::FakeBoat) -> Arc<AppState> {
+    let url = fake.api_url();
+    let settings = fabro_config::ServerSettingsBuilder::from_toml(
+        r#"
+_version = 1
+
+[server.auth]
+methods = ["dev-token"]
+
+[server.sandbox.providers.docker]
+enabled = false
+"#,
+    )
+    .expect("settings should parse");
+    test_app_state_with_env_lookup(settings, RunLayer::default(), 5, move |name| match name {
+        EnvVars::BOAT_API_URL => Some(url.clone()),
+        _ => None,
+    })
+}
+
+fn create_secret_request(name: &str, value: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(api("/secrets"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_string(&json!({"name": name, "value": value, "type": "token"})).unwrap(),
+        ))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn create_secret_rejects_a_boat_key_boat_refuses_and_leaves_the_vault_unchanged() {
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let state = boat_test_state(&fake);
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+
+    let response = app
+        .oneshot(create_secret_request(
+            EnvVars::BOAT_API_KEY,
+            "boat_not_the_fake_key",
+        ))
+        .await
+        .unwrap();
+    let body = response_json!(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.starts_with("boat credential validation failed: Boat refused the key"),
+        "{body}"
+    );
+    assert!(
+        state
+            .stores
+            .vault
+            .get(EnvVars::BOAT_API_KEY)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn boat_sizes_carry_the_accounts_prices_and_which_may_start() {
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let state = boat_test_state(&fake);
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let sizes = |kind: &str| {
+        Request::builder()
+            .method("GET")
+            .uri(api(&format!("/sandbox-providers/{kind}/sizes")))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let missing = app.clone().oneshot(sizes("boat")).await.unwrap();
+    let missing = response_json!(missing, StatusCode::CONFLICT).await;
+    assert!(missing.to_string().contains("BOAT_API_KEY"), "{missing}");
+
+    let stored = app
+        .clone()
+        .oneshot(create_secret_request(
+            EnvVars::BOAT_API_KEY,
+            sandbox_driver_boat::fake_boat::FAKE_API_KEY,
+        ))
+        .await
+        .unwrap();
+    assert!(stored.status().is_success(), "{}", stored.status());
+
+    let listed = app.clone().oneshot(sizes("boat")).await.unwrap();
+    let listed = response_json!(listed, StatusCode::OK).await;
+    let data = listed["data"].as_array().expect("a list");
+    let names: Vec<&str> = data
+        .iter()
+        .map(|size| size["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["small", "default", "large", "xlarge"]);
+    // $0.036 an hour on `default`; `xlarge` is 50/9 of it, exactly $0.200000.
+    assert_eq!(data[1]["hourly_usd_micros"], 36_000);
+    assert_eq!(data[3]["hourly_usd_micros"], 200_000);
+    assert_eq!(data[3]["available"], false);
+    assert_eq!(data[3]["reason"], "plan_required");
+    assert_eq!(data[0]["cpu"], 2);
+
+    let docker = app.oneshot(sizes("docker")).await.unwrap();
+    let docker = response_json!(docker, StatusCode::OK).await;
+    assert_eq!(docker["data"], json!([]));
+}
+
+#[tokio::test]
+async fn the_boat_account_shows_its_limits_and_the_runs_spend() {
+    use sandbox_driver::SandboxProvider as _;
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let state = boat_test_state(&fake);
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let account = |kind: &str| {
+        Request::builder()
+            .method("GET")
+            .uri(api(&format!("/sandbox-providers/{kind}/account")))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let missing = app.clone().oneshot(account("boat")).await.unwrap();
+    let missing = response_json!(missing, StatusCode::CONFLICT).await;
+    assert!(missing.to_string().contains("BOAT_API_KEY"), "{missing}");
+
+    let stored = app
+        .clone()
+        .oneshot(create_secret_request(
+            EnvVars::BOAT_API_KEY,
+            sandbox_driver_boat::fake_boat::FAKE_API_KEY,
+        ))
+        .await
+        .unwrap();
+    assert!(stored.status().is_success(), "{}", stored.status());
+
+    // Two sandboxes of a run, one of them deleted, and one sandbox that is
+    // not Fabro's: the spend counts the run's two.
+    let spec = |run: Option<&str>| {
+        let spec = sandbox_driver::SandboxSpec::new(sandbox_driver::SandboxSource::Snapshot {
+            id: sandbox_driver::SnapshotId::try_new(sandbox_driver_boat::BASE_SNAPSHOT.to_owned())
+                .unwrap(),
+        });
+        match run {
+            Some(run) => spec.label("petri.run", run),
+            None => spec,
+        }
+    };
+    let provider = fake.provider();
+    let first = provider.create(&spec(Some("run-a")), None).await.unwrap();
+    let second = provider.create(&spec(Some("run-a")), None).await.unwrap();
+    let foreign = provider.create(&spec(None), None).await.unwrap();
+    fake.set_billed_seconds(first.id().as_str(), 3600);
+    fake.set_billed_seconds(second.id().as_str(), 1800);
+    fake.set_billed_seconds(foreign.id().as_str(), 7200);
+    first.delete().await.unwrap();
+
+    let shown = app.clone().oneshot(account("boat")).await.unwrap();
+    let shown = response_json!(shown, StatusCode::OK).await;
+    assert_eq!(shown["can_start"], true);
+    assert_eq!(shown["plan"], "pro");
+    assert_eq!(shown["max_active"], 20);
+    assert_eq!(shown["wallet_usd_micros"], 50_000_000);
+    assert_eq!(shown["spend_31d"]["billed_seconds"], 5400);
+    assert_eq!(
+        shown["spend_31d"]["cost"],
+        json!({"usd_micros": 54_000, "source": "provider"})
+    );
+    let usage = fake.requests_to("GET", "/api/v1/usage").remove(0);
+    assert!(
+        usage.query.starts_with("groupBy=label%3Apetri.run&since="),
+        "{}",
+        usage.query
+    );
+
+    let docker = app.oneshot(account("docker")).await.unwrap();
+    response_json!(docker, StatusCode::NOT_FOUND).await;
+    second.delete().await.unwrap();
+    foreign.delete().await.unwrap();
+}
+
+#[tokio::test]
+async fn run_usage_serves_the_stored_sandbox_rows_and_their_cost() {
+    let state = test_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = create_run(&app, MINIMAL_DOT).await;
+    let run: RunId = run_id.parse().unwrap();
+    let store = crate::server::sandbox_usage::SandboxUsageStore::new(state.db_pool.clone());
+    let usage = |id: &str, billed: u64, cost: Option<u64>| fabro_types::SandboxUsage {
+        provider:          SandboxProviderKind::BOAT,
+        sandbox_id:        id.to_owned(),
+        size:              Some("default".to_owned()),
+        billed_seconds:    billed,
+        machine_seconds:   Some(billed),
+        cost:              cost.map(|usd_micros| lithos_llm::types::Cost {
+            usd_micros,
+            source: lithos_llm::types::CostSource::Provider,
+        }),
+        peak_cpu:          Some(50.0),
+        peak_memory_bytes: Some(1024),
+        oom_kills:         Some(1),
+        running:           false,
+        captured_at:       Utc::now(),
+    };
+    let get_usage = || {
+        Request::builder()
+            .method("GET")
+            .uri(api(&format!("/runs/{run_id}/usage")))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let empty = app.clone().oneshot(get_usage()).await.unwrap();
+    let empty = response_json!(empty, StatusCode::OK).await;
+    assert_eq!(empty["sandboxes"], json!([]));
+    assert!(empty.get("sandbox_cost").is_none(), "{empty}");
+
+    // A row the provider has since forgotten is still served from the copy.
+    store
+        .upsert(run, &usage("bx_1", 3600, Some(36_000)), true)
+        .await
+        .unwrap();
+    store
+        .upsert(run, &usage("bx_2", 600, Some(6_000)), true)
+        .await
+        .unwrap();
+    let shown = app.clone().oneshot(get_usage()).await.unwrap();
+    let shown = response_json!(shown, StatusCode::OK).await;
+    let sandboxes = shown["sandboxes"].as_array().unwrap();
+    assert_eq!(sandboxes.len(), 2);
+    assert_eq!(sandboxes[0]["sandbox_id"], "bx_1");
+    assert_eq!(sandboxes[0]["oom_kills"], 1);
+    assert_eq!(
+        shown["sandbox_cost"],
+        json!({"usd_micros": 42_000, "source": "provider"})
+    );
+
+    let deleted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(api(&format!("/runs/{run_id}?force=true")))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(deleted.status().is_success(), "{}", deleted.status());
+    assert!(store.for_run(run).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_boat_key_added_in_settings_lists_boat_sandboxes_without_a_restart() {
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let created = sandbox_driver::SandboxProvider::create(
+        &fake.provider(),
+        &sandbox_driver::SandboxSpec::new(sandbox_driver::SandboxSource::Snapshot {
+            id: sandbox_driver::SnapshotId::try_new(sandbox_driver_boat::BASE_SNAPSHOT.to_owned())
+                .unwrap(),
+        })
+        .label("petri.run", "run-1"),
+        None,
+    )
+    .await
+    .expect("the fake creates a sandbox");
+    let state = boat_test_state(&fake);
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let list = || {
+        Request::builder()
+            .method("GET")
+            .uri(api("/sandboxes"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let before = app.clone().oneshot(list()).await.unwrap();
+    let before = response_json!(before, StatusCode::OK).await;
+    assert_eq!(before["data"], json!([]), "{before}");
+
+    let stored = app
+        .clone()
+        .oneshot(create_secret_request(
+            EnvVars::BOAT_API_KEY,
+            sandbox_driver_boat::fake_boat::FAKE_API_KEY,
+        ))
+        .await
+        .unwrap();
+    assert!(stored.status().is_success(), "{}", stored.status());
+
+    let after = app.oneshot(list()).await.unwrap();
+    let after = response_json!(after, StatusCode::OK).await;
+    let listed = after["data"].as_array().expect("a list");
+    assert_eq!(listed.len(), 1, "{after}");
+    assert_eq!(listed[0]["provider"], "boat");
+    assert_eq!(listed[0]["status"]["id"], created.id().as_str());
+    created.delete().await.unwrap();
+}
+
+#[tokio::test]
+async fn diagnostics_passes_the_cloud_sandbox_check_with_only_a_boat_key() {
+    let fake = sandbox_driver_boat::fake_boat::FakeBoat::start().await;
+    let state = boat_test_state(&fake);
+    state
+        .stores
+        .vault
+        .set(
+            EnvVars::BOAT_API_KEY,
+            sandbox_driver_boat::fake_boat::FAKE_API_KEY,
+            SecretType::Token,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let report = crate::diagnostics::run_all(&state).await;
+    let cloud_sandbox = report
+        .sections
+        .iter()
+        .flat_map(|section| &section.checks)
+        .find(|check| check.name == "Cloud Sandbox")
+        .expect("cloud sandbox check should be present");
+    assert_eq!(cloud_sandbox.status, CheckStatus::Pass);
+    assert_eq!(cloud_sandbox.summary, "Boat configured");
+}
+
 /// The model and provider Petri lowered onto the admitted node named `name`.
 async fn admitted_node_model(
     state: &AppState,

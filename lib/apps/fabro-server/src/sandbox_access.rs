@@ -19,11 +19,11 @@
 //! without a record.
 //!
 //! Credentials arrive explicitly. Nothing here reads the process
-//! environment for a secret: the Daytona key comes from the vault through
-//! [`DaytonaCredentials`]. The Docker client resolves its endpoint from the
-//! same variables Fabro forwards to its worker (`DOCKER_HOST` and
-//! its TLS companions), so the server and the run's containers meet on one
-//! daemon.
+//! environment for a secret: the Daytona and Boat keys come from the vault
+//! through [`DaytonaCredentials`] and [`BoatCredentials`]. The Docker client
+//! resolves its endpoint from the same variables Fabro forwards to its worker
+//! (`DOCKER_HOST` and its TLS companions), so the server and the run's
+//! containers meet on one daemon.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ use anyhow::Context as _;
 use axum::http::StatusCode;
 use fabro_config::Storage;
 use fabro_petri::providers;
-pub(crate) use fabro_petri::providers::DaytonaCredentials;
+pub(crate) use fabro_petri::providers::{BoatCredentials, DaytonaCredentials};
 use fabro_types::settings::run::RunEnvironmentSettings;
 use fabro_types::settings::server::{
     SandboxPluginSettings, ServerSandboxProviderSettings, ServerSandboxProvidersSettings,
@@ -44,15 +44,16 @@ use fabro_types::{
     SandboxProviderKind, SandboxProviderLookupError,
 };
 use fabro_vault::SecretStoreError;
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
 use sandbox_driver::{
     Error as DriverError, HealthStatus, OwnedProvider, Ownership, ProviderHealth, ProviderKind,
     Sandbox, SandboxFilter, SandboxId, SandboxProvider, SandboxSource, SandboxSpec, SandboxState,
     WaitOptions,
 };
+use sandbox_driver_boat::sizes::{self, SizeOffer};
 use sandbox_driver_host::HostProvider;
 use sandbox_driver_protocol::{PluginConfig, PluginSupervisor};
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell};
 use tokio::time;
 
 use crate::error::ApiError;
@@ -72,12 +73,13 @@ pub(crate) const DAYTONA_CREDENTIAL_PROBE_TIMEOUT: Duration = Duration::from_sec
 
 /// What the server needs to reach every provider a run record can name:
 /// its provider settings (which kinds are enabled, which run as plugins),
-/// the Daytona credentials from the vault, and the storage root under
+/// the Daytona and Boat credentials from the vault, and the storage root under
 /// which each run's worker kept its host registry.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProviderAccess {
     pub(crate) providers:    ServerSandboxProvidersSettings,
     pub(crate) daytona:      Option<DaytonaCredentials>,
+    pub(crate) boat:         Option<BoatCredentials>,
     /// The server's storage root. `None` where no run's host sandbox is
     /// reached (the doctor's probes, the startup inventory): a host
     /// record is then designated by path without its registry record.
@@ -126,6 +128,10 @@ pub(crate) enum ConnectError {
         "Daytona sandboxes require DAYTONA_API_KEY in the vault; run `fabro secret set DAYTONA_API_KEY`"
     )]
     MissingDaytonaCredentials,
+    #[error(
+        "Boat sandboxes require BOAT_API_KEY in the vault; add it in Settings or run `fabro secret set BOAT_API_KEY`"
+    )]
+    MissingBoatCredentials,
     #[error("sandbox provider `{kind}` is not a valid sandbox-driver kind")]
     InvalidKind {
         kind:   SandboxProviderKind,
@@ -151,7 +157,8 @@ pub(crate) enum ConnectError {
 /// `docker` connects to the daemon the process environment names, the
 /// same variables Fabro forwards to its worker, without requiring the
 /// daemon to answer: `health` reports an unreachable daemon so preflight
-/// and the doctor see the cause. `daytona` needs the vault key. Any other
+/// and the doctor see the cause. `daytona` and `boat` need their vault keys.
+/// Any other
 /// kind launches the plugin executable its settings name and supervises
 /// it. Disabled entries are refused here so no caller has to remember the
 /// policy check.
@@ -180,6 +187,13 @@ pub(crate) async fn connect_provider(
             providers::connect_daytona(credentials)
                 .await
                 .map_err(driver)?
+        }
+        Some(BundledProvider::Boat) => {
+            let credentials = access
+                .boat
+                .as_ref()
+                .ok_or(ConnectError::MissingBoatCredentials)?;
+            providers::connect_boat(credentials).map_err(driver)?
         }
         None => {
             let plugin = settings
@@ -593,6 +607,7 @@ pub(crate) async fn check_daytona_api_key(
     let access = ProviderAccess {
         providers:    ServerSandboxProvidersSettings::default(),
         daytona:      Some(credentials.clone()),
+        boat:         None,
         storage_root: None,
     };
     let probe = async {
@@ -630,6 +645,57 @@ pub(crate) async fn check_daytona_api_key(
     }
 }
 
+/// Whether `credentials` reach Boat and are accepted, within
+/// `probe_timeout`. `Ok` carries the account the key acts for (`user:<login>`
+/// or `team:<id>`), when Boat names it.
+/// Boat's sizes as the account sees them, from `GET /limits`.
+pub(crate) async fn boat_size_offers(
+    credentials: &BoatCredentials,
+) -> anyhow::Result<Vec<SizeOffer>> {
+    let client = credentials.client().context("failed to connect to Boat")?;
+    let limits = client
+        .limits()
+        .await
+        .context("failed to read the Boat account's limits")?;
+    Ok(sizes::size_offers(&limits))
+}
+
+pub(crate) async fn check_boat_api_key(
+    credentials: &BoatCredentials,
+    probe_timeout: Duration,
+) -> anyhow::Result<Option<String>> {
+    let access = ProviderAccess {
+        boat: Some(credentials.clone()),
+        ..ProviderAccess::default()
+    };
+    let probe = async {
+        let health = provider_health(&SandboxProviderKind::BOAT, &access).await?;
+        match health.status {
+            HealthStatus::Ok | HealthStatus::Unknown => Ok(health.identity),
+            HealthStatus::Unauthorized => Err(anyhow::anyhow!(
+                "Boat refused the key: {}",
+                health
+                    .message
+                    .unwrap_or_else(|| "the credential was rejected".to_string())
+            )),
+            _ => Err(anyhow::anyhow!(
+                "failed to reach Boat: {}",
+                health
+                    .message
+                    .unwrap_or_else(|| "the API did not answer".to_string())
+            )),
+        }
+    };
+    time::timeout(probe_timeout, probe)
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "Boat did not answer within {}s",
+                probe_timeout.as_secs()
+            ))
+        })
+}
+
 /// The sandboxes Petri created for Fabro's runs, by provider, for the
 /// `/sandboxes` endpoints.
 ///
@@ -658,11 +724,27 @@ enum Connection {
     Connected(Arc<dyn SandboxProvider>),
     /// Connected through [`connect_provider`] on first use.
     Lazy(Box<LazyConnection>),
+    /// Connected through [`connect_provider`] with access read when asked:
+    /// a provider whose key is added from Settings after startup. Nothing is
+    /// listed while there is no key; a changed key connects again.
+    OnDemand(Box<OnDemandConnection>),
 }
 
 struct LazyConnection {
     access:   ProviderAccess,
     provider: OnceCell<Arc<dyn SandboxProvider>>,
+}
+
+/// Reads a provider's access now: `None` when it is not configured (no key
+/// in the vault), else the access and a value that changes with the
+/// credential, so a new key gets a new connection.
+pub(crate) type AccessLoader = Arc<
+    dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<(String, ProviderAccess)>>> + Send + Sync,
+>;
+
+struct OnDemandConnection {
+    load:      AccessLoader,
+    connected: Mutex<Option<(String, Arc<dyn SandboxProvider>)>>,
 }
 
 impl SandboxInventory {
@@ -689,7 +771,7 @@ impl SandboxInventory {
             .filter(|entry| entry.kind == *kind)
             .find_map(|entry| match &entry.connection {
                 Connection::Connected(provider) => Some(Arc::clone(provider)),
-                Connection::HostDirectories | Connection::Lazy(_) => None,
+                Connection::HostDirectories | Connection::Lazy(_) | Connection::OnDemand(_) => None,
             })
     }
 
@@ -713,6 +795,18 @@ impl SandboxInventory {
             Connection::Lazy(Box::new(LazyConnection {
                 access,
                 provider: OnceCell::new(),
+            })),
+        )
+    }
+
+    /// A provider connected with access `load` reads on every use.
+    #[must_use]
+    pub(crate) fn with_on_demand(self, kind: SandboxProviderKind, load: AccessLoader) -> Self {
+        self.with_entry(
+            kind,
+            Connection::OnDemand(Box::new(OnDemandConnection {
+                load,
+                connected: Mutex::new(None),
             })),
         )
     }
@@ -795,11 +889,11 @@ impl SandboxInventory {
 impl InventoryEntry {
     /// The provider, connected on first use; `None` when the kind has
     /// nothing to list.
-    async fn provider(&self) -> anyhow::Result<Option<&Arc<dyn SandboxProvider>>> {
+    async fn provider(&self) -> anyhow::Result<Option<Arc<dyn SandboxProvider>>> {
         match &self.connection {
             Connection::HostDirectories => Ok(None),
             #[cfg(test)]
-            Connection::Connected(provider) => Ok(Some(provider)),
+            Connection::Connected(provider) => Ok(Some(Arc::clone(provider))),
             Connection::Lazy(lazy) => lazy
                 .provider
                 .get_or_try_init(|| async {
@@ -808,7 +902,24 @@ impl InventoryEntry {
                         .with_context(|| format!("Failed to connect to the {} provider", self.kind))
                 })
                 .await
-                .map(Some),
+                .map(|provider| Some(Arc::clone(provider))),
+            Connection::OnDemand(on_demand) => {
+                let Some((credential, access)) = (on_demand.load)().await? else {
+                    *on_demand.connected.lock().await = None;
+                    return Ok(None);
+                };
+                let mut connected = on_demand.connected.lock().await;
+                if let Some((current, provider)) = connected.as_ref() {
+                    if *current == credential {
+                        return Ok(Some(Arc::clone(provider)));
+                    }
+                }
+                let provider = connect_provider(&self.kind, &access)
+                    .await
+                    .with_context(|| format!("Failed to connect to the {} provider", self.kind))?;
+                *connected = Some((credential, Arc::clone(&provider)));
+                Ok(Some(provider))
+            }
         }
     }
 
@@ -937,6 +1048,7 @@ mod tests {
     use fabro_types::RunSandboxRuntime;
     use fabro_types::settings::server::SandboxPluginSettings;
     use sandbox_driver::SandboxProvider as _;
+    use sandbox_driver_boat::fake_boat::{FAKE_API_KEY, FakeBoat};
     use sandbox_driver_testing::ScriptedSandbox;
 
     use super::test_support::{petri_scripted_sandbox, scripted_provider};
@@ -984,6 +1096,7 @@ mod tests {
         ProviderAccess {
             providers,
             daytona: None,
+            boat: None,
             storage_root: None,
         }
     }
@@ -1145,6 +1258,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn boat_requires_explicit_credentials() {
+        let error = connect_provider(&SandboxProviderKind::BOAT, &ProviderAccess::default())
+            .await
+            .err()
+            .expect("boat must not fall back to the environment");
+        assert!(matches!(error, ConnectError::MissingBoatCredentials));
+        assert!(error.to_string().contains("BOAT_API_KEY"), "{error}");
+    }
+
+    fn fake_boat_credentials(fake: &FakeBoat, api_key: &str) -> BoatCredentials {
+        let url = fake.api_url();
+        BoatCredentials::from_api_key(api_key.to_string(), |name| {
+            (name == "BOAT_API_URL").then(|| url.clone())
+        })
+        .with_http_client(Some(fabro_test::test_http_client()))
+    }
+
+    #[tokio::test]
+    async fn boat_connects_with_the_vaults_credentials() {
+        let fake = FakeBoat::start().await;
+        let access = ProviderAccess {
+            boat: Some(fake_boat_credentials(&fake, FAKE_API_KEY)),
+            ..ProviderAccess::default()
+        };
+        let provider = connect_provider(&SandboxProviderKind::BOAT, &access)
+            .await
+            .expect("the fake accepts its key");
+        assert!(
+            provider
+                .list(&SandboxFilter::default())
+                .await
+                .expect("lists")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_boat_key_is_checked_against_boat() {
+        let fake = FakeBoat::start().await;
+        let identity = check_boat_api_key(
+            &fake_boat_credentials(&fake, FAKE_API_KEY),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("the fake accepts its key");
+        assert!(identity.is_some_and(|identity| identity.contains("fake-user")));
+
+        let error = check_boat_api_key(
+            &fake_boat_credentials(&fake, "boat_not_the_fake_key"),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect_err("a refused key fails the check");
+        assert!(
+            error.to_string().contains("Boat refused the key"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_inventory_lists_boat_once_a_key_is_added() {
+        let fake = FakeBoat::start().await;
+        let created = fake
+            .provider()
+            .create(
+                &sandbox_driver::SandboxSpec::new(sandbox_driver::SandboxSource::Snapshot {
+                    id: sandbox_driver::SnapshotId::try_new(
+                        sandbox_driver_boat::BASE_SNAPSHOT.to_owned(),
+                    )
+                    .unwrap(),
+                })
+                .label(PETRI_RUN_LABEL, "run-1"),
+                None,
+            )
+            .await
+            .expect("the fake creates a sandbox");
+        let vault: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+        let credentials = {
+            let vault = Arc::clone(&vault);
+            let url = fake.api_url();
+            move || {
+                vault.lock().unwrap().clone().map(|key| {
+                    let url = url.clone();
+                    let access = ProviderAccess {
+                        boat: Some(
+                            BoatCredentials::from_api_key(key.clone(), |name| {
+                                (name == "BOAT_API_URL").then(|| url.clone())
+                            })
+                            .with_http_client(Some(fabro_test::test_http_client())),
+                        ),
+                        ..ProviderAccess::default()
+                    };
+                    (key, access)
+                })
+            }
+        };
+        let load: AccessLoader = Arc::new(move || {
+            let loaded = credentials();
+            Box::pin(async move { Ok(loaded) })
+        });
+        let inventory = SandboxInventory::empty().with_on_demand(SandboxProviderKind::BOAT, load);
+
+        let before = inventory.list_managed().await;
+        assert!(before.data.is_empty());
+        assert!(
+            before.meta.provider_errors.is_empty(),
+            "no key is not an error"
+        );
+
+        *vault.lock().unwrap() = Some(FAKE_API_KEY.to_string());
+        let after = inventory.list_managed().await;
+        let ids: Vec<_> = after.data.iter().map(|s| s.status.id.as_str()).collect();
+        assert_eq!(ids, [created.id().as_str()]);
+        assert_eq!(after.data[0].provider, SandboxProviderKind::BOAT);
+        created.delete().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn disabled_and_unconfigured_kinds_are_refused_before_any_connection() {
         let mut providers = ServerSandboxProvidersSettings::default();
         providers
@@ -1156,6 +1387,7 @@ mod tests {
         let access = ProviderAccess {
             providers,
             daytona: None,
+            boat: None,
             storage_root: None,
         };
         let error = connect_provider(&SandboxProviderKind::DOCKER, &access)

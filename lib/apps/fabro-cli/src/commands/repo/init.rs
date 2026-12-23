@@ -344,8 +344,10 @@ pub(crate) async fn run_init(
     }
 }
 
-/// The original `repo init`: a project file and one hello workflow, refused
-/// when the project is already initialized.
+/// The original `repo init`: a project file, one hello workflow and the
+/// sandbox bootstrap script. In a project that is already initialized it
+/// writes only the files that are missing, such as a bootstrap script added
+/// since, and fails when none are.
 async fn init_minimal(
     args: &RepoInitArgs,
     repo_root: &Path,
@@ -353,19 +355,15 @@ async fn init_minimal(
 ) -> Result<InitOutcome> {
     let printer = base_ctx.printer();
     let project_toml = repo_root.join(".fabro/project.toml");
-    if project_toml.exists() && !args.force {
-        bail!(
-            "already initialized — .fabro/project.toml exists at {}",
-            project_toml.display()
-        );
-    }
+    let initialized = project_toml.exists();
+    // Detection runs only for the bootstrap script's toolchains.
     let files = render(&ScaffoldRequest {
         pack:          Pack::Minimal,
         project_name:  String::new(),
         gates:         Gates::default(),
         pull_requests: fabro_scaffold::PullRequests::default(),
         changelog:     None,
-        profile:       Profile::default(),
+        profile:       profile_of(repo_root, args.stack),
     })?;
     if args.dry_run {
         return Ok(dry_run(
@@ -378,6 +376,12 @@ async fn init_minimal(
     }
     prepare_root(repo_root)?;
     let report = fabro_scaffold::write_files(repo_root, &files, args.force)?;
+    if initialized && report.created.is_empty() && report.overwritten.is_empty() {
+        bail!(
+            "already initialized — .fabro/project.toml exists at {}",
+            project_toml.display()
+        );
+    }
     print_written(&report, base_ctx);
 
     if !base_ctx.json_output() {
@@ -392,9 +396,22 @@ async fn init_minimal(
                 .bold()
                 .apply_to("fabro run hello")
         );
+        print_boat_next_step(base_ctx);
         check_github_app_installation(&args.target, base_ctx).await;
     }
     Ok(outcome(Pack::Minimal, report))
+}
+
+/// How to run on Boat, whose machines `.fabro/sandbox/bootstrap.sh` prepares.
+fn print_boat_next_step(base_ctx: &CommandContext) {
+    fabro_util::printerr!(
+        base_ctx.printer(),
+        "\nTo run on Boat, create a Boat environment in Settings → Environments and run with\n  {}\n.fabro/sandbox/bootstrap.sh prepares each new Boat machine.",
+        console::Style::new()
+            .cyan()
+            .bold()
+            .apply_to("--environment <id>")
+    );
 }
 
 async fn init_sdlc(
@@ -483,6 +500,7 @@ async fn init_sdlc(
             bold.apply_to("Project initialized!"),
             cyan.apply_to("fabro run deliver -I slug=<name> -I request=\"<what you want>\"")
         );
+        print_boat_next_step(base_ctx);
         if github_remote {
             check_github_app_installation(&args.target, base_ctx).await;
         }

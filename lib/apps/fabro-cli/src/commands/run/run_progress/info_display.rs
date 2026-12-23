@@ -52,6 +52,38 @@ impl InfoDisplay {
         Self::insert_info_line(renderer, &format!("{label} {message}{code_suffix}"));
     }
 
+    pub(super) fn on_sandbox_bootstrap_started(renderer: &ProgressRenderer, path: &str) {
+        Self::insert_info_line(
+            renderer,
+            &format!(
+                "{} preparing the sandbox with {path}",
+                renderer.styles().bold.apply_to("Bootstrap:")
+            ),
+        );
+    }
+
+    pub(super) fn on_sandbox_bootstrap_finished(
+        renderer: &ProgressRenderer,
+        duration_ms: u64,
+        skipped: bool,
+        failure: Option<&str>,
+    ) {
+        let styles = renderer.styles();
+        let line = match failure {
+            Some(failure) => format!("{} {failure}", styles.red.apply_to("Bootstrap failed:")),
+            None if skipped => format!(
+                "{} already prepared with this script",
+                styles.bold.apply_to("Bootstrap:")
+            ),
+            None => format!(
+                "{} done in {}",
+                styles.bold.apply_to("Bootstrap:"),
+                styles.dim.apply_to(format_duration_ms(duration_ms))
+            ),
+        };
+        Self::insert_info_line(renderer, &line);
+    }
+
     pub(super) fn on_pull_request_created(renderer: &ProgressRenderer, pr_url: &str, draft: bool) {
         let label = if draft { "Draft PR:" } else { "PR:" };
         Self::insert_info_line(

@@ -59,7 +59,16 @@ impl RunView {
             | PlatformRecord::RunNotice(_)
             | PlatformRecord::InterviewAnswered(_)
             | PlatformRecord::NotificationSent(_)
-            | PlatformRecord::RunPaired(_) => {}
+            | PlatformRecord::RunPaired(_)
+            | PlatformRecord::SandboxBootstrapStarted(_)
+            | PlatformRecord::SandboxBootstrapOutput(_) => {}
+            PlatformRecord::SandboxBootstrapFinished(record) => {
+                if let Some(failure) = &record.failure {
+                    self.state
+                        .bootstrap_failure
+                        .get_or_insert_with(|| failure.clone());
+                }
+            }
             PlatformRecord::RunBranch(record) => {
                 self.state.run_branch.clone_from(&record.run_branch);
                 self.state.base_sha.clone_from(&record.base_sha);

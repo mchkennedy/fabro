@@ -6,8 +6,20 @@ import type { Environment, ServerSandboxProviderSettings } from "@qltysh/fabro-a
 export const LOCAL_PROVIDER = "local";
 export const DOCKER_PROVIDER = "docker";
 export const DAYTONA_PROVIDER = "daytona";
+export const BOAT_PROVIDER = "boat";
 
-export const BUNDLED_PROVIDERS = [LOCAL_PROVIDER, DOCKER_PROVIDER, DAYTONA_PROVIDER] as const;
+export const BUNDLED_PROVIDERS = [
+  LOCAL_PROVIDER,
+  DOCKER_PROVIDER,
+  DAYTONA_PROVIDER,
+  BOAT_PROVIDER,
+] as const;
+
+// Boat machines start from Boat's own base image or a snapshot, never from a
+// Docker image or Dockerfile.
+export function runsDockerImages(provider: string): boolean {
+  return provider !== BOAT_PROVIDER;
+}
 
 export type ProviderSettingsMap = { [kind: string]: ServerSandboxProviderSettings };
 

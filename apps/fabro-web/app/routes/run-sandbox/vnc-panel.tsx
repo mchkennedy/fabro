@@ -14,16 +14,20 @@ import {
 import { SECONDARY_BUTTON_CLASS, Tooltip } from "../../components/ui";
 
 interface VncPanelProps {
-  runId:    string;
-  provider: string | null;
-  leading?: React.ReactNode;
+  runId:     string;
+  provider:  string | null;
+  /** The sandbox details' `vnc_supported`, or `null` before they load. */
+  supported: boolean | null;
+  leading?:  React.ReactNode;
 }
 
-// Pre-flight gate so unsupported providers never POST. The server returns 501
-// for non-Daytona providers, but checking first keeps the empty state stable
-// even before details have loaded.
-export function vncSupported(provider: string | null): boolean {
-  return provider === "daytona";
+// Pre-flight gate so a sandbox whose driver offers no desktop never POSTs.
+// The server answers 501 for one, but checking first keeps the empty state
+// stable. Until the details load, nothing is asked.
+export function vncSupported(
+  details: { vnc_supported?: boolean } | null | undefined,
+): boolean {
+  return details?.vnc_supported === true;
 }
 
 interface VncErrorState {
@@ -79,8 +83,8 @@ export function describeVncError(error: unknown): VncErrorState {
   };
 }
 
-export default function VncPanel({ runId, provider, leading }: VncPanelProps) {
-  const supported = vncSupported(provider);
+export default function VncPanel({ runId, provider, supported: supportedFlag, leading }: VncPanelProps) {
+  const supported = supportedFlag === true;
   const vncQuery = useSandboxVncPreview(runId, supported);
   const errorState = useMemo<VncErrorState | null>(
     () => (vncQuery.error ? describeVncError(vncQuery.error) : null),
@@ -99,6 +103,7 @@ export default function VncPanel({ runId, provider, leading }: VncPanelProps) {
         {leading}
         <StatusPill
           provider={provider}
+          supported={supported}
           loading={supported && vncQuery.isLoading}
           error={errorState}
         />
@@ -138,6 +143,7 @@ export default function VncPanel({ runId, provider, leading }: VncPanelProps) {
       <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-line bg-neutral-950">
         <VncBody
           provider={provider}
+          supported={supportedFlag}
           loading={supported && vncQuery.isLoading}
           url={vncQuery.data?.url ?? null}
           error={errorState}
@@ -150,14 +156,16 @@ export default function VncPanel({ runId, provider, leading }: VncPanelProps) {
 
 function StatusPill({
   provider,
+  supported,
   loading,
   error,
 }: {
-  provider: string | null;
-  loading: boolean;
-  error:   VncErrorState | null;
+  provider:  string | null;
+  supported: boolean;
+  loading:   boolean;
+  error:     VncErrorState | null;
 }) {
-  const { dot, label } = pillState({ provider, loading, error });
+  const { dot, label } = pillState({ supported, loading, error });
   return (
     <output
       aria-live="polite"
@@ -176,15 +184,15 @@ function StatusPill({
 }
 
 function pillState({
-  provider,
+  supported,
   loading,
   error,
 }: {
-  provider: string | null;
-  loading: boolean;
-  error:   VncErrorState | null;
+  supported: boolean;
+  loading:   boolean;
+  error:     VncErrorState | null;
 }): { dot: string; label: string } {
-  if (!vncSupported(provider)) {
+  if (!supported) {
     return { dot: "bg-fg-muted", label: "Unsupported" };
   }
   if (error) {
@@ -198,26 +206,29 @@ function pillState({
 
 function VncBody({
   provider,
+  supported,
   loading,
   url,
   error,
   onRetry,
 }: {
-  provider: string | null;
-  loading: boolean;
+  provider:  string | null;
+  /** `null` while the sandbox details load. */
+  supported: boolean | null;
+  loading:   boolean;
   url:     string | null;
   error:   VncErrorState | null;
   onRetry: () => void;
 }) {
-  if (!vncSupported(provider)) {
+  if (supported !== true) {
     return (
       <div className="flex h-full items-center justify-center bg-bg p-6">
         <EmptyState
           title="VNC desktop unavailable"
           description={
-            provider
-              ? `The ${provider} sandbox provider does not expose a VNC desktop. Use Daytona for remote desktop access.`
-              : "Waiting for sandbox details. The VNC desktop is only available for Daytona-hosted sandboxes."
+            supported === false
+              ? `The ${provider ?? "sandbox"} provider does not expose a VNC desktop. Daytona and Boat sandboxes have one.`
+              : "Waiting for sandbox details."
           }
         />
       </div>

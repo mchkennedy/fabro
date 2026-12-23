@@ -116,6 +116,7 @@ use tracing::{debug, info, warn};
 
 use crate::artifacts::{ArtifactWriteError, ArtifactWriter};
 use crate::blobs::Blobs;
+use crate::bootstrap::{self, BootstrapSpec};
 use crate::checkpoint::{
     CHECKPOINT_FAILED_CLASS, CheckpointError, CheckpointKey, EXCLUDE_DIRS, RunGitSettings,
     RunWorkspaces, Site, Snapshot, WorkspaceDiff,
@@ -250,6 +251,9 @@ pub struct HooksSpec {
     /// What a successful run's work does when it ends; `None` publishes
     /// nothing.
     pub publisher:       Option<Arc<dyn RunPublisher>>,
+    /// The repository's bootstrap script, run on every sandbox a scope
+    /// acquires after the checkout; `None` on providers with images.
+    pub bootstrap:       Option<BootstrapSpec>,
 }
 
 /// What a successful run hands its publisher when it ends: the run branch,
@@ -293,7 +297,15 @@ impl HooksSpec {
             artifact_writer,
             source: None,
             publisher: None,
+            bootstrap: settings.environment.bootstrap().map(BootstrapSpec::from),
         }
+    }
+
+    /// Run `bootstrap` on every sandbox a scope acquires, or nothing.
+    #[must_use]
+    pub fn with_bootstrap(mut self, bootstrap: Option<BootstrapSpec>) -> Self {
+        self.bootstrap = bootstrap;
+        self
     }
 
     /// Publish a successful run's work through `publisher` when it ends.
@@ -465,6 +477,7 @@ pub struct FabroHooks {
     /// The checkpoint failure that ended the run, when one did.
     failure:            Mutex<Option<String>>,
     publisher:          Option<Arc<dyn RunPublisher>>,
+    bootstrap:          Option<BootstrapSpec>,
     /// Whether the run continues from its records: a sandbox workspace is
     /// then brought to its snapshot when its scope is first acquired.
     resumed:            bool,
@@ -533,6 +546,7 @@ impl FabroHooks {
             scopes: ScopeEnvs::default(),
             failure: Mutex::default(),
             publisher: spec.publisher,
+            bootstrap: spec.bootstrap,
             resumed,
             restore: OnceCell::new(),
             store,
@@ -1861,7 +1875,22 @@ impl ExecutionHooks for FabroHooks {
                 .await
                 .map_err(|error| ScopeAcquiredError::new(error.render()))?;
         }
-        self.check_out_source(&workspace, &site).await
+        self.check_out_source(&workspace, &site).await?;
+        match (&self.bootstrap, &site) {
+            (Some(bootstrap), Site::Sandbox(env)) => {
+                let serialized = self.scopes.lock_for(&workspace);
+                let _held = serialized.lock().await;
+                bootstrap::prepare(
+                    env,
+                    bootstrap,
+                    &workspace,
+                    self.records.as_ref(),
+                    &self.run_id,
+                )
+                .await
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -1976,6 +2005,7 @@ mod tests {
                 artifact_writer,
                 source: None,
                 publisher: None,
+                bootstrap: None,
             },
             Arc::new(NoHooks),
             run_id,

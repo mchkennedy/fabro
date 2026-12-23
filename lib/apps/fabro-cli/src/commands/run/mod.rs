@@ -150,7 +150,7 @@ pub(crate) async fn dispatch(
             let styles = Styles::detect_stdout();
             Box::pin(events::run(&args, &styles, base_ctx)).await
         }
-        RunCommands::Logs(args) => logs::run(&args, base_ctx).await,
+        RunCommands::Logs(args) => Box::pin(logs::run(&args, base_ctx)).await,
         RunCommands::Resume(args) => {
             let styles: &'static Styles = Box::leak(Box::new(Styles::detect_stderr()));
             #[cfg(feature = "sleep_inhibitor")]

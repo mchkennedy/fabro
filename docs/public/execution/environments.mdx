@@ -210,20 +210,23 @@ Install seeds a `default` environment into SQLite. It is a normal persisted envi
 
 ## Provider mappings
 
-| Environment field | Local | Docker | Daytona |
-|---|---|---|---|
-| `image.docker` | Ignored | Docker image | Snapshot base image; Fabro computes the snapshot name |
-| `image.dockerfile` | Ignored | Warning; ignored | Snapshot Dockerfile; Fabro computes the snapshot name |
-| `resources.cpu` | Warning; ignored | `cpu_quota = cpu * 100000` | Snapshot CPU |
-| `resources.memory` | Warning; ignored | Container memory limit | Snapshot memory |
-| `resources.disk` | Warning; ignored | Warning; ignored | Snapshot disk |
-| `network.mode = "allow_all"` | Host network | Docker default bridge | Daytona allow-all |
-| `network.mode = "block"` | Error | Docker `none` network | Daytona block |
-| `network.mode = "cidr_allow_list"` | Error | Error | Daytona CIDR allow-list |
-| `labels` | Warning; ignored | Warning; ignored | Daytona labels |
-| `lifecycle.auto_stop` | Warning; ignored | Warning; ignored | Daytona auto-stop |
-| `env` | Process environment overlay | Container environment | Sandbox environment |
-| `cwd` | Does not override the managed run workspace | Warning; ignored | Warning; ignored |
+| Environment field | Local | Docker | Daytona | Boat |
+|---|---|---|---|---|
+| `image.docker` | Ignored | Docker image | Snapshot base image; Fabro computes the snapshot name | Error |
+| `image.dockerfile` | Ignored | Warning; ignored | Snapshot Dockerfile; Fabro computes the snapshot name | Error |
+| `image.snapshot` | Error | Error | Error | Saved Boat snapshot to start from |
+| `image.bootstrap` | Error | Error | Error | The repository's bootstrap script; on by default |
+| `resources.size` | Error | Error | Error | Boat size: `small`, `default`, `large`, `xlarge` |
+| `resources.cpu` | Warning; ignored | `cpu_quota = cpu * 100000` | Snapshot CPU | Smallest size that covers it, when `size` is unset |
+| `resources.memory` | Warning; ignored | Container memory limit | Snapshot memory | Smallest size that covers it, when `size` is unset |
+| `resources.disk` | Warning; ignored | Warning; ignored | Snapshot disk | Error when larger than the size's disk |
+| `network.mode = "allow_all"` | Host network | Docker default bridge | Daytona allow-all | Boat open network |
+| `network.mode = "block"` | Error | Docker `none` network | Daytona block | Boat deny; needs network controls on the plan |
+| `network.mode = "cidr_allow_list"` | Error | Error | Daytona CIDR allow-list | Boat allow list; needs network controls on the plan |
+| `labels` | Warning; ignored | Warning; ignored | Daytona labels | Warning; ignored |
+| `lifecycle.auto_stop` | Warning; ignored | Warning; ignored | Daytona auto-stop | Boat auto-stop deadline, pushed back while the run holds the machine |
+| `env` | Process environment overlay | Container environment | Sandbox environment | Sandbox environment |
+| `cwd` | Does not override the managed run workspace | Warning; ignored | Warning; ignored | Warning; ignored |
 
 ## Local
 
@@ -296,3 +299,28 @@ auto_stop = "30m"
 mode = "cidr_allow_list"
 allow = ["208.80.154.232/32", "10.0.0.0/8"]
 ```
+
+## Boat
+
+Boat runs tools on a cloud VM, reached over SSH. A machine runs Boat's Ubuntu image or a snapshot saved in Boat, never a Docker image, in one of four named sizes. The repository's `.fabro/sandbox/bootstrap.sh` prepares each new machine. The workspace is `/home/user/workspace`.
+
+```toml title="settings.toml"
+[environments.boat]
+provider = "boat"
+
+[environments.boat.image]
+snapshot = "my-team-base"   # optional
+
+[environments.boat.image.bootstrap]
+path = ".fabro/sandbox/bootstrap.sh"
+timeout = "20m"
+
+[environments.boat.resources]
+size = "large"
+
+[environments.boat.lifecycle]
+auto_stop = "30m"
+```
+
+See [Boat](/integrations/boat) for sizes, the bootstrap script, costs and the account.
+

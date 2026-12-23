@@ -6,8 +6,9 @@ use fabro_environment::{Environment, EnvironmentDraft, EnvironmentId, Environmen
 use fabro_types::SandboxProviderKind;
 use fabro_types::settings::InterpString;
 use fabro_types::settings::run::{
-    DockerfileSource, EnvironmentImageSettings, EnvironmentLifecycleSettings,
-    EnvironmentNetworkSettings, EnvironmentResourcesSettings, EnvironmentSettings,
+    DockerfileSource, EnvironmentBootstrapSettings, EnvironmentImageSettings,
+    EnvironmentLifecycleSettings, EnvironmentNetworkSettings, EnvironmentResourcesSettings,
+    EnvironmentSettings,
 };
 use fabro_util::error::{collect_chain, render_with_causes};
 use serde::de::IgnoredAny;
@@ -63,6 +64,10 @@ struct ReplaceEnvironmentRequest {
 struct ApiEnvironmentImageSettings {
     docker:     Option<String>,
     dockerfile: Option<ApiDockerfileSource>,
+    #[serde(default)]
+    snapshot:   Option<String>,
+    #[serde(default)]
+    bootstrap:  Option<EnvironmentBootstrapSettings>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +125,8 @@ impl ApiEnvironmentImageSettings {
                 .dockerfile
                 .map(ApiDockerfileSource::into_settings)
                 .transpose()?,
+            snapshot:   self.snapshot,
+            bootstrap:  self.bootstrap,
         })
     }
 }

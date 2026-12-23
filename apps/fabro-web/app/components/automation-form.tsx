@@ -373,7 +373,7 @@ export function AutomationFormFields({
       <Panel title="Runtime">
         <Row
           title={<Label required>Environment</Label>}
-          help="Server-managed Docker or Daytona environment used whenever this automation runs."
+          help="Server-managed Docker, Daytona or Boat environment used whenever this automation runs."
         >
           <div className="space-y-2">
             <select
@@ -404,7 +404,7 @@ export function AutomationFormFields({
               </p>
             ) : !environmentsLoading && compatibleEnvironments.length === 0 ? (
               <p className="text-xs leading-relaxed text-fg-muted">
-                No Docker or Daytona environments are available.{" "}
+                No Docker, Daytona or Boat environments are available.{" "}
                 <Link to="/settings/environments" className="text-mint hover:text-fg">
                   Create an environment
                 </Link>{" "}

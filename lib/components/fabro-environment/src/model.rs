@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use fabro_config::{
-    EnvironmentDockerfileLayer, EnvironmentImageLayer, EnvironmentLayer, EnvironmentLifecycleLayer,
-    EnvironmentNetworkLayer, EnvironmentResourcesLayer, StickyMap,
+    EnvironmentBootstrapLayer, EnvironmentDockerfileLayer, EnvironmentImageLayer, EnvironmentLayer,
+    EnvironmentLifecycleLayer, EnvironmentNetworkLayer, EnvironmentResourcesLayer, StickyMap,
 };
 use fabro_types::settings::InterpString;
 use fabro_types::settings::run::{
@@ -188,12 +188,25 @@ fn environment_settings_to_layer(settings: &EnvironmentSettings) -> EnvironmentL
 }
 
 fn image_settings_to_layer(settings: &EnvironmentImageSettings) -> Option<EnvironmentImageLayer> {
-    if settings.docker.is_none() && settings.dockerfile.is_none() {
+    if settings.docker.is_none()
+        && settings.dockerfile.is_none()
+        && settings.snapshot.is_none()
+        && settings.bootstrap.is_none()
+    {
         return None;
     }
     Some(EnvironmentImageLayer {
         docker:     settings.docker.clone(),
         dockerfile: settings.dockerfile.as_ref().map(dockerfile_source_to_layer),
+        snapshot:   settings.snapshot.clone(),
+        bootstrap:  settings
+            .bootstrap
+            .as_ref()
+            .map(|bootstrap| EnvironmentBootstrapLayer {
+                enabled: Some(bootstrap.enabled),
+                path:    Some(bootstrap.path.clone()),
+                timeout: Some(bootstrap.timeout),
+            }),
     })
 }
 
@@ -207,13 +220,18 @@ fn dockerfile_source_to_layer(source: &DockerfileSource) -> EnvironmentDockerfil
 fn resources_settings_to_layer(
     settings: &EnvironmentResourcesSettings,
 ) -> Option<EnvironmentResourcesLayer> {
-    if settings.cpu.is_none() && settings.memory.is_none() && settings.disk.is_none() {
+    if settings.cpu.is_none()
+        && settings.memory.is_none()
+        && settings.disk.is_none()
+        && settings.size.is_none()
+    {
         return None;
     }
     Some(EnvironmentResourcesLayer {
         cpu:    settings.cpu,
         memory: settings.memory,
         disk:   settings.disk,
+        size:   settings.size.clone(),
     })
 }
 
@@ -258,6 +276,21 @@ fn append_image(root: &mut Table, image: &EnvironmentImageLayer) {
             }
         }
     }
+    if let Some(snapshot) = image.snapshot.as_deref() {
+        table["snapshot"] = value(snapshot);
+    }
+    if let Some(bootstrap) = image.bootstrap.as_ref() {
+        let bootstrap_table = ensure_table(table, &["bootstrap"]);
+        if let Some(enabled) = bootstrap.enabled {
+            bootstrap_table["enabled"] = value(enabled);
+        }
+        if let Some(path) = bootstrap.path.as_deref() {
+            bootstrap_table["path"] = value(path);
+        }
+        if let Some(timeout) = bootstrap.timeout {
+            bootstrap_table["timeout"] = value(timeout.to_string());
+        }
+    }
 }
 
 fn append_resources(root: &mut Table, resources: &EnvironmentResourcesLayer) {
@@ -270,6 +303,9 @@ fn append_resources(root: &mut Table, resources: &EnvironmentResourcesLayer) {
     }
     if let Some(disk) = resources.disk {
         table["disk"] = value(disk.to_string());
+    }
+    if let Some(size) = resources.size.as_deref() {
+        table["size"] = value(size);
     }
 }
 

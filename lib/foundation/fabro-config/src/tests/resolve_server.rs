@@ -265,7 +265,7 @@ E2B_API_URL = "https://api.e2b.example"
     );
     assert!(!plugin.dev);
     let enabled: Vec<_> = providers.enabled_kinds().map(ToString::to_string).collect();
-    assert_eq!(enabled, vec!["daytona", "docker", "e2b", "local"]);
+    assert_eq!(enabled, vec!["boat", "daytona", "docker", "e2b", "local"]);
     assert_eq!(providers.enabled_plugins().count(), 1);
 }
 

@@ -8,6 +8,7 @@ mod artifact_source;
 pub mod auth;
 pub mod blob_hash;
 pub mod blob_ref;
+pub mod boat_size;
 pub mod catalog_api;
 pub mod checkpoint;
 pub mod command_output;
@@ -47,6 +48,7 @@ pub mod sandbox_details;
 pub mod sandbox_inventory;
 pub mod sandbox_provider;
 pub mod sandbox_services;
+pub mod sandbox_usage;
 pub mod secret;
 pub mod session;
 pub mod session_event;
@@ -189,6 +191,7 @@ pub use sandbox_provider::{
     BundledProvider, InvalidSandboxProviderKind, SandboxProviderKind, WorkspacePolicy,
 };
 pub use sandbox_services::{SandboxService, SandboxServiceListResponse};
+pub use sandbox_usage::SandboxUsage;
 pub use secret::{OAuthConfig, OAuthCredential, OAuthTokens, SecretMetadata, SecretType};
 pub use session::{
     RunSessionMetadata, SessionDetail, SessionId, SessionStatus, SessionSummary, SessionTurn,

@@ -291,6 +291,10 @@ where
     substitute_string(&mut environment.id, lookup)?;
     substitute_option_string(&mut environment.image.docker, lookup)?;
     substitute_dockerfile_source(&mut environment.image.dockerfile, lookup)?;
+    substitute_option_string(&mut environment.image.snapshot, lookup)?;
+    if let Some(bootstrap) = environment.image.bootstrap.as_mut() {
+        substitute_string(&mut bootstrap.path, lookup)?;
+    }
     substitute_string_vec(&mut environment.network.allow, lookup)?;
     substitute_string_map(&mut environment.labels, lookup)?;
     Ok(())
@@ -487,10 +491,11 @@ mod run_namespace_variable_substitution_tests {
             },
             environment: RunEnvironmentSettings {
                 image: EnvironmentImageSettings {
-                    docker:     Some("registry.example/{{ vars.ENV }}:latest".to_string()),
+                    docker: Some("registry.example/{{ vars.ENV }}:latest".to_string()),
                     dockerfile: Some(DockerfileSource::Inline(
                         "FROM registry.example/base:{{ vars.ENV }}".to_string(),
                     )),
+                    ..EnvironmentImageSettings::default()
                 },
                 network: EnvironmentNetworkSettings {
                     mode:  EnvironmentNetworkMode::CidrAllowList,
@@ -972,6 +977,58 @@ pub enum EnvironmentNetworkMode {
 pub struct EnvironmentImageSettings {
     pub docker:     Option<String>,
     pub dockerfile: Option<DockerfileSource>,
+    /// A provider's saved machine image, by id (Boat). An environment on
+    /// Boat has a snapshot or nothing: the plain machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot:   Option<String>,
+    /// The repository's script that prepares the machine (Boat). Absent on
+    /// a Boat environment means the defaults; see
+    /// [`EnvironmentSettings::bootstrap`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap:  Option<EnvironmentBootstrapSettings>,
+}
+
+/// How Fabro prepares a machine that has no image of the project's tools:
+/// it runs the script at `path` in the workspace, once per machine and
+/// script version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentBootstrapSettings {
+    pub enabled: bool,
+    /// Relative to the workspace.
+    pub path:    String,
+    pub timeout: Duration,
+}
+
+impl EnvironmentImageSettings {
+    /// The bootstrap Fabro runs with this image on `provider`: on Boat the
+    /// configured one or the defaults, and on every other provider none.
+    /// `None` also when it is turned off.
+    #[must_use]
+    pub fn bootstrap_on(
+        &self,
+        provider: &SandboxProviderKind,
+    ) -> Option<EnvironmentBootstrapSettings> {
+        if *provider != SandboxProviderKind::BOAT {
+            return None;
+        }
+        let bootstrap = self.bootstrap.clone().unwrap_or_default();
+        bootstrap.enabled.then_some(bootstrap)
+    }
+}
+
+impl EnvironmentBootstrapSettings {
+    pub const DEFAULT_PATH: &'static str = ".fabro/sandbox/bootstrap.sh";
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+}
+
+impl Default for EnvironmentBootstrapSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            path:    Self::DEFAULT_PATH.to_string(),
+            timeout: Self::DEFAULT_TIMEOUT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -979,6 +1036,10 @@ pub struct EnvironmentResourcesSettings {
     pub cpu:    Option<i32>,
     pub memory: Option<Size>,
     pub disk:   Option<Size>,
+    /// A provider's machine size by name (Boat: `small`, `default`, `large`
+    /// or `xlarge`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size:   Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1031,6 +1092,16 @@ pub struct EnvironmentSettings {
     pub env:       HashMap<String, InterpString>,
 }
 
+impl EnvironmentSettings {
+    /// The bootstrap Fabro runs on this environment's machines: on Boat the
+    /// configured one or the defaults, and on every other provider none
+    /// (they have images for this). `None` also when it is turned off.
+    #[must_use]
+    pub fn bootstrap(&self) -> Option<EnvironmentBootstrapSettings> {
+        self.image.bootstrap_on(&self.provider)
+    }
+}
+
 impl Default for EnvironmentSettings {
     fn default() -> Self {
         Self {
@@ -1074,6 +1145,12 @@ pub struct RunEnvironmentSettings {
 }
 
 impl RunEnvironmentSettings {
+    /// See [`EnvironmentSettings::bootstrap`].
+    #[must_use]
+    pub fn bootstrap(&self) -> Option<EnvironmentBootstrapSettings> {
+        self.image.bootstrap_on(&self.provider)
+    }
+
     #[must_use]
     pub fn from_environment(id: String, environment: EnvironmentSettings) -> Self {
         Self {

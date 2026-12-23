@@ -1,9 +1,9 @@
 //! Built-in sandbox providers shared by Petri execution and server access.
 //!
-//! Configuration is captured by the caller, with Daytona credentials from
-//! the vault. Factories connect lazily per run; a Host-only run needs neither
-//! Docker nor Daytona. Host registry ownership stays with Petri: server
-//! attach uses an observer instead of these factories.
+//! Configuration is captured by the caller, with Daytona and Boat credentials
+//! from the vault. Factories connect lazily per run; a Host-only run needs
+//! neither Docker nor a cloud provider. Host registry ownership stays with
+//! Petri: server attach uses an observer instead of these factories.
 //!
 //! Every Petri runtime Fabro builds starts from [`standard_runtime`] or
 //! [`bare_runtime`], so none falls back to launching a provider plugin,
@@ -18,6 +18,7 @@ use petri_runtime::{
     InProcessProviders, ProviderContext, ProviderFactory, ProviderNetwork, Runtime, fingerprint,
 };
 use sandbox_driver::{AuthError, Error, ProviderKind, SandboxProvider};
+use sandbox_driver_boat::{BoatClient, BoatConfig, BoatProvider};
 use sandbox_driver_daytona::{DaytonaConfig, DaytonaProvider};
 use sandbox_driver_docker::DockerProvider;
 use sandbox_driver_host::HostProvider;
@@ -91,6 +92,106 @@ impl std::fmt::Debug for DaytonaCredentials {
     }
 }
 
+/// Explicit Boat credentials: the vault's API key, and the API URL and
+/// organization from server configuration. `Debug` never prints the key;
+/// the process environment is never consulted.
+#[derive(Clone)]
+pub struct BoatCredentials {
+    config:      BoatConfig,
+    /// A shared HTTP client; tests pass a no-proxy client here.
+    http_client: Option<fabro_http::HttpClient>,
+}
+
+impl BoatCredentials {
+    /// Credentials for `api_key` against Boat's public API.
+    #[must_use]
+    pub fn new(api_key: String) -> Self {
+        Self {
+            config:      BoatConfig::new(api_key),
+            http_client: None,
+        }
+    }
+
+    /// Credentials for a vault API key, with the API URL and organization
+    /// taken from `lookup` (server configuration).
+    pub fn from_api_key(api_key: String, lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let set = |name| lookup(name).filter(|value: &String| !value.trim().is_empty());
+        let mut credentials = Self::new(api_key);
+        if let Some(url) = set(EnvVars::BOAT_API_URL) {
+            credentials.config = credentials.config.api_url(url);
+        }
+        credentials.config = credentials.config.org(set(EnvVars::BOAT_ORG));
+        credentials
+    }
+
+    #[must_use]
+    pub fn with_http_client(mut self, http_client: Option<fabro_http::HttpClient>) -> Self {
+        self.http_client = http_client;
+        self
+    }
+
+    /// The configured API URL, `None` when it is Boat's default: what the
+    /// fingerprint records, so a lease keeps its namespace whichever way
+    /// the default is spelled.
+    fn configured_api_url(&self) -> Option<&str> {
+        let url = self.config.api_url.as_str();
+        (url != sandbox_driver_boat::DEFAULT_API_URL).then_some(url)
+    }
+
+    fn org(&self) -> Option<&str> {
+        self.config.org.as_deref()
+    }
+
+    /// The driver's HTTP client over these credentials, for the account's
+    /// limits and sizes.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve sandbox-driver's typed error, as the provider constructor does"
+    )]
+    pub fn client(&self) -> sandbox_driver::Result<BoatClient> {
+        Ok(self.provider()?.client().clone())
+    }
+
+    /// The driver's Boat provider over these credentials.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve sandbox-driver's typed error, as required by Petri's ProviderFactory contract"
+    )]
+    fn provider(&self) -> sandbox_driver::Result<BoatProvider> {
+        match &self.http_client {
+            Some(http) => Ok(BoatProvider::with_client(BoatClient::with_http(
+                http.clone(),
+                self.config.clone(),
+            ))),
+            None => BoatProvider::new(self.config.clone()),
+        }
+    }
+}
+
+impl std::fmt::Debug for BoatCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoatCredentials")
+            .field("api_url", &self.config.api_url)
+            .field("org", &self.config.org)
+            .finish_non_exhaustive()
+    }
+}
+
+fn boat_kind() -> ProviderKind {
+    ProviderKind::try_new("boat").expect("the built-in provider kind is valid")
+}
+
+/// Connect to Boat with the vault's key; no ambient secret fallback.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve sandbox-driver's typed error, as required by Petri's ProviderFactory contract"
+)]
+pub fn connect_boat(
+    credentials: &BoatCredentials,
+) -> sandbox_driver::Result<Arc<dyn SandboxProvider>> {
+    Ok(Arc::new(credentials.provider()?))
+}
+
 /// The provider configuration supplied to a run or prune. Defaults are
 /// local Docker selection and no Daytona credentials; constructing this
 /// configuration never connects to a backend or requires a credential.
@@ -99,6 +200,7 @@ pub struct SandboxProviderConfig {
     docker_host:         Option<String>,
     docker_host_address: Option<String>,
     daytona:             Option<DaytonaCredentials>,
+    boat:                Option<BoatCredentials>,
 }
 
 impl SandboxProviderConfig {
@@ -123,7 +225,15 @@ impl SandboxProviderConfig {
             docker_host_address: lookup(EnvVars::PETRI_SANDBOX_DOCKER_HOST_ADDRESS)
                 .filter(|value| !value.trim().is_empty()),
             daytona,
+            boat: None,
         }
+    }
+
+    /// Boat's credentials, from the vault's `BOAT_API_KEY`.
+    #[must_use]
+    pub fn with_boat(mut self, boat: Option<BoatCredentials>) -> Self {
+        self.boat = boat;
+        self
     }
 }
 
@@ -180,6 +290,7 @@ fn built_in_providers(config: &SandboxProviderConfig) -> InProcessProviders {
             host_address: config.docker_host_address.clone(),
         }))
         .with(Arc::new(DaytonaFactory(config.daytona.clone())))
+        .with(Arc::new(BoatFactory(config.boat.clone())))
 }
 
 struct HostFactory;
@@ -283,6 +394,63 @@ impl ProviderFactory for DaytonaFactory {
             "Daytona requires DAYTONA_API_KEY in the vault; run `fabro secret set DAYTONA_API_KEY`",
         )))?;
         connect_daytona(credentials).await
+    }
+}
+
+/// Boat machines, from the vault's key. Missing credentials fail only when a
+/// Boat scope is acquired.
+struct BoatFactory(Option<BoatCredentials>);
+
+impl BoatFactory {
+    /// `boat:<api url>:<organization>`, each as configured and empty when
+    /// unset. The account the key acts for is appended from the health
+    /// report ([`ProviderFactory::requires_verified_identity`]).
+    fn seed(&self) -> String {
+        let credentials = self.0.as_ref();
+        format!(
+            "boat:{}:{}",
+            credentials
+                .and_then(BoatCredentials::configured_api_url)
+                .unwrap_or_default(),
+            credentials
+                .and_then(BoatCredentials::org)
+                .unwrap_or_default()
+        )
+    }
+}
+
+#[async_trait]
+impl ProviderFactory for BoatFactory {
+    fn kind(&self) -> &'static str {
+        "boat"
+    }
+
+    fn fingerprint_seed(&self, _context: &ProviderContext) -> String {
+        self.seed()
+    }
+
+    /// One key can bill a user or any team it belongs to (`BOAT_ORG`); the
+    /// health report must say which before a lease is made or recovered.
+    fn requires_verified_identity(&self) -> bool {
+        true
+    }
+
+    fn network(&self) -> ProviderNetwork {
+        ProviderNetwork::none()
+    }
+
+    async fn connect(
+        &self,
+        _context: &ProviderContext,
+    ) -> sandbox_driver::Result<Arc<dyn SandboxProvider>> {
+        let credentials = self.0.as_ref().ok_or_else(|| {
+            Error::Auth(AuthError::new(
+                boat_kind(),
+                "Boat requires BOAT_API_KEY in the vault; add it in Settings or run `fabro \
+                 secret set BOAT_API_KEY`",
+            ))
+        })?;
+        connect_boat(credentials)
     }
 }
 

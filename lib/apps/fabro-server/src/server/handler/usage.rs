@@ -13,6 +13,8 @@ use super::super::{
     Response, Router, RunId, RunStage, RunUsage, RunUsageStage, RunUsageTotals, State, StatusCode,
     UsageByModel, UsageStageRef, get, parse_run_id_path,
 };
+use crate::error::ApiError;
+use crate::server::sandbox_usage::{self, SandboxUsageStore};
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -175,7 +177,19 @@ async fn get_run_usage(
         })
         .collect::<Vec<_>>();
 
+    let sandboxes = match SandboxUsageStore::new(state.db_pool.clone())
+        .for_run(id)
+        .await
+    {
+        Ok(rows) => rows.into_iter().map(|row| row.usage).collect::<Vec<_>>(),
+        Err(err) => {
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"))
+                .into_response();
+        }
+    };
     let response = RunUsage {
+        sandbox_cost: sandbox_usage::total_cost(&sandboxes),
+        sandboxes,
         by_model,
         stages,
         totals: RunUsageTotals {

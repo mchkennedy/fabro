@@ -38,6 +38,7 @@ const OPTIONAL_VAULT_SECRETS: &[&str] = &[
     EnvVars::POOLSIDE_API_KEY,
     EnvVars::ZAI_API_KEY,
     EnvVars::DAYTONA_API_KEY,
+    EnvVars::BOAT_API_KEY,
 ];
 
 fn secret_scope(name: &str) -> Option<SecretScope> {
@@ -91,6 +92,7 @@ mod tests {
             EnvVars::FABRO_SLACK_APP_TOKEN,
             EnvVars::FABRO_SLACK_BOT_TOKEN,
             EnvVars::DAYTONA_API_KEY,
+            EnvVars::BOAT_API_KEY,
             EnvVars::BRAVE_SEARCH_API_KEY,
             EnvVars::VENICE_API_KEY,
             EnvVars::ANTHROPIC_API_KEY,
@@ -127,6 +129,8 @@ mod tests {
             EnvVars::DAYTONA_API_URL,
             EnvVars::DAYTONA_ORGANIZATION_ID,
             EnvVars::DAYTONA_SERVER_URL,
+            EnvVars::BOAT_API_URL,
+            EnvVars::BOAT_ORG,
             EnvVars::OPENAI_BASE_URL,
             "CUSTOM_WORKFLOW_TOKEN",
         ] {

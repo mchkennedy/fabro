@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use fabro_config::{
-    EnvironmentDockerfileLayer, EnvironmentImageLayer, EnvironmentLayer, EnvironmentLifecycleLayer,
-    EnvironmentNetworkLayer, EnvironmentResourcesLayer, MergeMap, StickyMap,
+    EnvironmentBootstrapLayer, EnvironmentDockerfileLayer, EnvironmentImageLayer, EnvironmentLayer,
+    EnvironmentLifecycleLayer, EnvironmentNetworkLayer, EnvironmentResourcesLayer, MergeMap,
+    StickyMap,
 };
 use fabro_db::DbPool;
 use fabro_types::settings::run::{DockerfileSource, EnvironmentSettings};
@@ -314,9 +315,14 @@ async fn load_environments(
             cwd,
             image_docker,
             image_dockerfile_inline,
+            image_snapshot,
+            image_bootstrap_enabled,
+            image_bootstrap_path,
+            image_bootstrap_timeout,
             resources_cpu,
             resources_memory,
             resources_disk,
+            resources_size,
             network_mode,
             network_allow_json,
             lifecycle_preserve,
@@ -359,7 +365,7 @@ fn environment_from_row(row: &SqliteRow) -> Result<Environment, EnvironmentStore
     let layer = EnvironmentLayer {
         provider:  Some(row.get("provider")),
         cwd:       row.get("cwd"),
-        image:     image_layer_from_row(row),
+        image:     image_layer_from_row(row)?,
         resources: resources_layer_from_row(row)?,
         network:   Some(EnvironmentNetworkLayer {
             mode:  Some(row.get("network_mode")),
@@ -383,16 +389,40 @@ fn environment_from_row(row: &SqliteRow) -> Result<Environment, EnvironmentStore
     Environment::from_row(id, revision, &layer)
 }
 
-fn image_layer_from_row(row: &SqliteRow) -> Option<EnvironmentImageLayer> {
+fn image_layer_from_row(
+    row: &SqliteRow,
+) -> Result<Option<EnvironmentImageLayer>, EnvironmentStoreError> {
     let docker: Option<String> = row.get("image_docker");
     let dockerfile_inline: Option<String> = row.get("image_dockerfile_inline");
-    if docker.is_none() && dockerfile_inline.is_none() {
-        return None;
+    let snapshot: Option<String> = row.get("image_snapshot");
+    let bootstrap = bootstrap_layer_from_row(row)?;
+    if docker.is_none() && dockerfile_inline.is_none() && snapshot.is_none() && bootstrap.is_none()
+    {
+        return Ok(None);
     }
-    Some(EnvironmentImageLayer {
+    Ok(Some(EnvironmentImageLayer {
         docker,
         dockerfile: dockerfile_inline.map(EnvironmentDockerfileLayer::Inline),
-    })
+        snapshot,
+        bootstrap,
+    }))
+}
+
+/// A stored bootstrap has all three columns or none: `enabled` says which.
+fn bootstrap_layer_from_row(
+    row: &SqliteRow,
+) -> Result<Option<EnvironmentBootstrapLayer>, EnvironmentStoreError> {
+    let Some(enabled) = row.get::<Option<bool>, _>("image_bootstrap_enabled") else {
+        return Ok(None);
+    };
+    Ok(Some(EnvironmentBootstrapLayer {
+        enabled: Some(enabled),
+        path:    row.get("image_bootstrap_path"),
+        timeout: parse_duration(
+            "image_bootstrap_timeout",
+            row.get("image_bootstrap_timeout"),
+        )?,
+    }))
 }
 
 fn resources_layer_from_row(
@@ -401,10 +431,16 @@ fn resources_layer_from_row(
     let cpu: Option<i32> = row.get("resources_cpu");
     let memory = parse_size("resources_memory", row.get("resources_memory"))?;
     let disk = parse_size("resources_disk", row.get("resources_disk"))?;
-    if cpu.is_none() && memory.is_none() && disk.is_none() {
+    let size: Option<String> = row.get("resources_size");
+    if cpu.is_none() && memory.is_none() && disk.is_none() && size.is_none() {
         return Ok(None);
     }
-    Ok(Some(EnvironmentResourcesLayer { cpu, memory, disk }))
+    Ok(Some(EnvironmentResourcesLayer {
+        cpu,
+        memory,
+        disk,
+        size,
+    }))
 }
 
 fn parse_optional_field<T>(
@@ -502,9 +538,14 @@ async fn execute_environment_insert_sql(
         .bind(row.cwd)
         .bind(row.image_docker)
         .bind(row.image_dockerfile_inline)
+        .bind(row.image_snapshot)
+        .bind(row.image_bootstrap_enabled)
+        .bind(row.image_bootstrap_path)
+        .bind(row.image_bootstrap_timeout)
         .bind(row.resources_cpu)
         .bind(row.resources_memory)
         .bind(row.resources_disk)
+        .bind(row.resources_size)
         .bind(row.network_mode)
         .bind(row.network_allow_json)
         .bind(row.lifecycle_preserve)
@@ -529,9 +570,14 @@ async fn update_environment(
         .bind(row.cwd)
         .bind(row.image_docker)
         .bind(row.image_dockerfile_inline)
+        .bind(row.image_snapshot)
+        .bind(row.image_bootstrap_enabled)
+        .bind(row.image_bootstrap_path)
+        .bind(row.image_bootstrap_timeout)
         .bind(row.resources_cpu)
         .bind(row.resources_memory)
         .bind(row.resources_disk)
+        .bind(row.resources_size)
         .bind(row.network_mode)
         .bind(row.network_allow_json)
         .bind(row.lifecycle_preserve)
@@ -557,9 +603,14 @@ INSERT INTO environments (
     cwd,
     image_docker,
     image_dockerfile_inline,
+    image_snapshot,
+    image_bootstrap_enabled,
+    image_bootstrap_path,
+    image_bootstrap_timeout,
     resources_cpu,
     resources_memory,
     resources_disk,
+    resources_size,
     network_mode,
     network_allow_json,
     lifecycle_preserve,
@@ -568,7 +619,7 @@ INSERT INTO environments (
     labels_json,
     env_json
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO NOTHING
 ";
 
@@ -579,9 +630,14 @@ UPDATE environments SET
     cwd = ?,
     image_docker = ?,
     image_dockerfile_inline = ?,
+    image_snapshot = ?,
+    image_bootstrap_enabled = ?,
+    image_bootstrap_path = ?,
+    image_bootstrap_timeout = ?,
     resources_cpu = ?,
     resources_memory = ?,
     resources_disk = ?,
+    resources_size = ?,
     network_mode = ?,
     network_allow_json = ?,
     lifecycle_preserve = ?,
@@ -600,9 +656,14 @@ INSERT INTO environments (
     cwd,
     image_docker,
     image_dockerfile_inline,
+    image_snapshot,
+    image_bootstrap_enabled,
+    image_bootstrap_path,
+    image_bootstrap_timeout,
     resources_cpu,
     resources_memory,
     resources_disk,
+    resources_size,
     network_mode,
     network_allow_json,
     lifecycle_preserve,
@@ -611,16 +672,21 @@ INSERT INTO environments (
     labels_json,
     env_json
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     revision = excluded.revision,
     provider = excluded.provider,
     cwd = excluded.cwd,
     image_docker = excluded.image_docker,
     image_dockerfile_inline = excluded.image_dockerfile_inline,
+    image_snapshot = excluded.image_snapshot,
+    image_bootstrap_enabled = excluded.image_bootstrap_enabled,
+    image_bootstrap_path = excluded.image_bootstrap_path,
+    image_bootstrap_timeout = excluded.image_bootstrap_timeout,
     resources_cpu = excluded.resources_cpu,
     resources_memory = excluded.resources_memory,
     resources_disk = excluded.resources_disk,
+    resources_size = excluded.resources_size,
     network_mode = excluded.network_mode,
     network_allow_json = excluded.network_allow_json,
     lifecycle_preserve = excluded.lifecycle_preserve,
@@ -637,9 +703,14 @@ struct EnvironmentSqlRow {
     cwd: Option<String>,
     image_docker: Option<String>,
     image_dockerfile_inline: Option<String>,
+    image_snapshot: Option<String>,
+    image_bootstrap_enabled: Option<bool>,
+    image_bootstrap_path: Option<String>,
+    image_bootstrap_timeout: Option<String>,
     resources_cpu: Option<i32>,
     resources_memory: Option<String>,
     resources_disk: Option<String>,
+    resources_size: Option<String>,
     network_mode: String,
     network_allow_json: String,
     lifecycle_preserve: bool,
@@ -659,6 +730,7 @@ impl EnvironmentSqlRow {
             }
             None => None,
         };
+        let bootstrap = settings.image.bootstrap.as_ref();
         Ok(Self {
             id: environment.id.to_string(),
             revision: environment.revision.to_string(),
@@ -666,9 +738,14 @@ impl EnvironmentSqlRow {
             cwd: settings.cwd.clone(),
             image_docker: settings.image.docker.clone(),
             image_dockerfile_inline,
+            image_snapshot: settings.image.snapshot.clone(),
+            image_bootstrap_enabled: bootstrap.map(|bootstrap| bootstrap.enabled),
+            image_bootstrap_path: bootstrap.map(|bootstrap| bootstrap.path.clone()),
+            image_bootstrap_timeout: bootstrap.map(|bootstrap| bootstrap.timeout.to_string()),
             resources_cpu: settings.resources.cpu,
             resources_memory: settings.resources.memory.map(|size| size.to_string()),
             resources_disk: settings.resources.disk.map(|size| size.to_string()),
+            resources_size: settings.resources.size.clone(),
             network_mode: settings.network.mode.to_string(),
             network_allow_json: encode_json("network_allow_json", &settings.network.allow)?,
             lifecycle_preserve: settings.lifecycle.preserve,
@@ -695,7 +772,8 @@ pub async fn seed_default_environment(
         Some(BundledProvider::Docker) => DEFAULT_ENVIRONMENT_TOML,
         Some(BundledProvider::Daytona) => DAYTONA_DEFAULT_ENVIRONMENT_TOML,
         Some(BundledProvider::Local) => LOCAL_ENVIRONMENT_TOML,
-        None => {
+        // Boat environments are created from Settings, never seeded.
+        Some(BundledProvider::Boat) | None => {
             return Err(EnvironmentValidationError::InvalidSettings {
                 errors: vec![format!(
                     "no built-in default environment exists for sandbox provider `{provider}`"

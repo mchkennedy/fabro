@@ -24,6 +24,10 @@ function fileSelectionKey(selection: RunFileSelection): readonly unknown[] {
 }
 
 export const queryKeys = {
+  sandboxProviders: {
+    sizes: (kind: string) => ["sandbox-providers", kind, "sizes"] as const,
+    account: (kind: string) => ["sandbox-providers", kind, "account"] as const,
+  },
   repos: {
     hosts: () => ["repos", "hosts"] as const,
     list: (host: string, query: string) => ["repos", "list", host, query] as const,
@@ -82,6 +86,7 @@ export const queryKeys = {
     stageLog: (id: string, stageId: string, offset = 0, limit = 65_536) =>
       ["runs", "stage-log", id, stageId, offset, limit] as const,
     sandbox: (id: string) => ["runs", "sandbox", id] as const,
+    sandboxMetrics: (id: string) => ["runs", "sandbox-metrics", id] as const,
     sandboxFiles: (id: string, path: string, depth?: number) =>
       ["runs", "sandbox-files", id, path, depth ?? null] as const,
     sandboxFile: (id: string, path: string) =>

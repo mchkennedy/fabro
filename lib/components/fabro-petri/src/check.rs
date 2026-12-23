@@ -259,6 +259,14 @@ fn compile_inputs(
         Value::String(path.to_string_lossy().into_owned())
     });
     compile.vars.insert(REPOSITORY_VAR.into(), repository);
+    // The sandbox providers Fabro links in beyond the three Petri knows, so
+    // an environment on one lowers to Petri's linked backend.
+    compile.vars.insert(
+        petri_frontend_fabro::SANDBOX_PROVIDER_KINDS_VAR.into(),
+        Value::Array(vec![Value::String(
+            fabro_types::SandboxProviderKind::BOAT.to_string(),
+        )]),
+    );
     compile
 }
 

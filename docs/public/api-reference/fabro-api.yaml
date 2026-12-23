@@ -4184,6 +4184,91 @@ paths:
               schema:
                 $ref: "#/components/schemas/SandboxListResponse"
 
+  /api/v1/sandbox-providers/{kind}/sizes:
+    get:
+      operationId: listSandboxProviderSizes
+      tags: [Sandboxes]
+      summary: List Sandbox Provider Sizes
+      description: The named machine sizes a sandbox provider offers, with their shape, hourly price and whether the account may start them. Boat answers from its account limits; providers without named sizes answer an empty list.
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The provider's sizes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxSizeListResponse"
+        "409":
+          description: The provider has sizes, and no credential to read them with
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The provider could not be reached or refused the credential
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/sandbox-providers/{kind}/account:
+    get:
+      operationId: retrieveSandboxProviderAccount
+      tags: [Sandboxes]
+      summary: Retrieve Sandbox Provider Account
+      description: The state of the account the server's credential for a sandbox provider belongs to, and what it spent on Fabro's runs in the last 31 days. Only Boat has an account; other providers answer 404.
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The account's state and spend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxProviderAccount"
+        "404":
+          description: The provider has no account
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The server has no credential for the provider
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The provider could not be reached or refused the credential
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/sandboxes/{id}:
     get:
       operationId: retrieveSandbox
@@ -4381,6 +4466,57 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "501":
           description: Sandbox provider does not support VNC previews
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/runs/{id}/sandbox/metrics:
+    get:
+      operationId: retrieveRunSandboxMetrics
+      tags: [Sandboxes]
+      summary: Retrieve Run Sandbox Metrics
+      description: The run sandbox's CPU, memory and disk load over time, oldest point first, as its provider samples it. Only Boat samples its sandboxes.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - in: query
+          name: range
+          required: false
+          schema:
+            type: string
+            enum: ["1h", "24h", "1w"]
+            default: "1h"
+          description: How far back the series reaches.
+      responses:
+        "200":
+          description: The sandbox's load
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxMetrics"
+        "404":
+          description: Run not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The run has no sandbox, or its provider keeps no series (code `metrics_unavailable`)
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The provider could not be reached
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -14360,6 +14496,14 @@ components:
           oneOf:
             - $ref: "#/components/schemas/EnvironmentApiDockerfileSourceInline"
             - type: "null"
+        snapshot:
+          description: Boat only. The snapshot the machine starts from; Boat's base image when absent.
+          type: ["string", "null"]
+        bootstrap:
+          description: Boat only. The repository script Fabro runs once on each new machine; on by default.
+          oneOf:
+            - $ref: "#/components/schemas/EnvironmentBootstrapSettings"
+            - type: "null"
 
     EnvironmentApiDockerfileSourceInline:
       type: object
@@ -21946,6 +22090,7 @@ components:
         - stages
         - totals
         - by_model
+        - sandboxes
       properties:
         stages:
           type: array
@@ -21959,6 +22104,14 @@ components:
           description: Usage grouped by model.
           items:
             $ref: "#/components/schemas/UsageByModel"
+        sandboxes:
+          type: array
+          description: What each of the run's sandboxes used, for providers that bill machine time.
+          items:
+            $ref: "#/components/schemas/SandboxUsage"
+        sandbox_cost:
+          $ref: "#/components/schemas/Cost"
+          description: The sum of the sandboxes' costs, when every one has a cost; absent otherwise.
 
     AggregateUsage:
       description: Aggregate token counts and costs across all runs since server start.
@@ -22196,11 +22349,15 @@ components:
       required:
         - sandbox
         - status
+        - vnc_supported
       properties:
         sandbox:
           $ref: "#/components/schemas/RunSandboxInstance"
         status:
           $ref: "#/components/schemas/SandboxStatus"
+        vnc_supported:
+          type: boolean
+          description: Whether the sandbox's driver offers a desktop over VNC.
 
     SandboxInfo:
       description: One sandbox of fabro's provider-backed inventory, as the provider fabro connected it through and the sandbox driver's status.
@@ -22236,6 +22393,216 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SandboxProviderLookupError"
+
+    SandboxSize:
+      description: One named machine size of a sandbox provider, as an account sees it.
+      type: object
+      required:
+        - name
+        - label
+        - cpu
+        - memory_gb
+        - disk_gb
+        - available
+      properties:
+        name:
+          type: string
+          description: The name a `resources.size` setting uses.
+        label:
+          type: string
+        cpu:
+          type: integer
+          format: uint32
+          minimum: 0
+        memory_gb:
+          type: integer
+          format: uint64
+          minimum: 0
+        disk_gb:
+          type: integer
+          format: uint64
+          minimum: 0
+        hourly_usd_micros:
+          type: integer
+          format: uint64
+          minimum: 0
+          nullable: true
+          description: The price of an hour on this size beyond the plan, in micro-dollars; absent when the provider gives none.
+        available:
+          type: boolean
+          description: Whether the account may start this size.
+        reason:
+          type: string
+          nullable: true
+          description: Why the account may not start this size.
+
+    SandboxUsage:
+      description: What one of a run's sandboxes used, as its provider bills it. Fabro keeps its own copy, read while the sandbox lives and once after it stops.
+      type: object
+      required:
+        - provider
+        - sandbox_id
+        - billed_seconds
+        - running
+        - captured_at
+      properties:
+        provider:
+          $ref: "#/components/schemas/SandboxProviderKind"
+        sandbox_id:
+          type: string
+        size:
+          type: string
+          description: The provider's size name, when it has sizes.
+        billed_seconds:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Billable seconds as the provider bills them; on Boat, machine time with the size's multiplier applied.
+        machine_seconds:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Wall-clock machine time, when the provider's multiplier is known.
+        cost:
+          $ref: "#/components/schemas/Cost"
+        peak_cpu:
+          type: number
+          format: float
+          description: Peak CPU use in percent.
+        peak_memory_bytes:
+          type: integer
+          format: uint64
+          minimum: 0
+        oom_kills:
+          type: integer
+          format: uint32
+          minimum: 0
+        running:
+          type: boolean
+          description: The sandbox was up when the usage was read.
+        captured_at:
+          type: string
+          format: date-time
+
+    SandboxMetrics:
+      description: A sandbox's load over time, oldest point first.
+      type: object
+      required:
+        - range
+        - series
+      properties:
+        range:
+          type: string
+          enum: ["1h", "24h", "1w"]
+        series:
+          type: array
+          items:
+            $ref: "#/components/schemas/SandboxMetricPoint"
+
+    SandboxMetricPoint:
+      type: object
+      required:
+        - ts
+      properties:
+        ts:
+          type: string
+          format: date-time
+        cpu_pct:
+          type: number
+          format: double
+        mem_pct:
+          type: number
+          format: double
+        disk_pct:
+          type: number
+          format: double
+        mem_used_mb:
+          type: number
+          format: double
+        mem_total_mb:
+          type: number
+          format: double
+
+    SandboxProviderAccount:
+      description: The state of a sandbox provider's account and its spend on Fabro's runs.
+      type: object
+      required:
+        - can_start
+        - spend_31d
+      properties:
+        can_start:
+          type: boolean
+          description: Whether the account may start a sandbox now.
+        start_blocked_reason:
+          type: string
+        plan:
+          type: string
+        active:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Sandboxes up now.
+        max_active:
+          type: integer
+          format: uint64
+          minimum: 0
+        plan_hours_remaining:
+          type: number
+          format: double
+          description: Machine hours the plan still includes this period.
+        wallet_usd_micros:
+          type: integer
+          format: uint64
+          minimum: 0
+        start_limits:
+          $ref: "#/components/schemas/SandboxStartLimits"
+        next_start_usd_micros:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: What starting one more sandbox would charge now, when it would charge.
+        spend_31d:
+          $ref: "#/components/schemas/SandboxSpend"
+
+    SandboxStartLimits:
+      type: object
+      properties:
+        per_minute:
+          type: integer
+          format: uint64
+          minimum: 0
+        per_hour:
+          type: integer
+          format: uint64
+          minimum: 0
+        per_day:
+          type: integer
+          format: uint64
+          minimum: 0
+
+    SandboxSpend:
+      description: The provider's own total for sandboxes labelled with a Fabro run, deleted ones included.
+      type: object
+      required:
+        - billed_seconds
+        - cost
+      properties:
+        billed_seconds:
+          type: integer
+          format: uint64
+          minimum: 0
+        cost:
+          $ref: "#/components/schemas/Cost"
+
+    SandboxSizeListResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SandboxSize"
 
     SandboxListResponse:
       description: Non-paginated provider-backed sandbox inventory response.
@@ -23149,6 +23516,32 @@ components:
           oneOf:
             - $ref: "#/components/schemas/DockerfileSource"
             - type: "null"
+        snapshot:
+          type: string
+          description: A saved Boat snapshot to start machines from. Boat only; omitted for the plain machine.
+          example: snap_0123
+        bootstrap:
+          $ref: "#/components/schemas/EnvironmentBootstrapSettings"
+
+    EnvironmentBootstrapSettings:
+      type: object
+      description: >-
+        How Fabro prepares a Boat machine: it runs the repository's script at
+        `path` in the workspace once per machine and script version. Boat only;
+        omitted on a Boat environment means enabled, `.fabro/sandbox/bootstrap.sh`
+        and 20 minutes.
+      required: [enabled, path, timeout]
+      properties:
+        enabled:
+          type: boolean
+        path:
+          type: string
+          description: Relative to the workspace.
+          example: .fabro/sandbox/bootstrap.sh
+        timeout:
+          type: string
+          description: A duration such as `20m`.
+          example: 20m
 
     EnvironmentResourcesSettings:
       type: object
@@ -23161,6 +23554,10 @@ components:
           type: ["string", "null"]
         disk:
           type: ["string", "null"]
+        size:
+          type: string
+          description: A Boat machine size by name (`small`, `default`, `large` or `xlarge`). Boat only.
+          example: large
 
     EnvironmentNetworkSettings:
       type: object

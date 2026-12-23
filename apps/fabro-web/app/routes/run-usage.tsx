@@ -1,5 +1,6 @@
 import { Fragment, useMemo } from "react";
 
+import { SandboxUsageSection, type ModelCost } from "../components/sandbox-usage";
 import { EmptyState } from "../components/state";
 import { Tooltip } from "../components/ui";
 import {
@@ -291,7 +292,14 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
   const total = totalCost(visibleRows, totalUsage);
   const totalNote = total.acpUnpriced > 0 ? excludedAcpNote(total.acpUnpriced) : null;
 
-  if (!visibleRows.length) {
+  const hasSandboxUsage = (runUsage?.sandboxes.length ?? 0) > 0;
+  const modelCost: ModelCost = {
+    usdMicros:
+      total.cost === "unknown" ? null : total.cost == null ? 0 : total.cost.usd_micros,
+    acpUnpriced: total.acpUnpriced,
+  };
+
+  if (!visibleRows.length && !(runUsage && hasSandboxUsage)) {
     return (
       <div className="py-12">
         <EmptyState
@@ -302,6 +310,14 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
               : "Stages will appear as soon as the run starts executing."
           }
         />
+      </div>
+    );
+  }
+
+  if (!visibleRows.length && runUsage) {
+    return (
+      <div className="mx-auto max-w-5xl space-y-6">
+        <SandboxUsageSection usage={runUsage} models={modelCost} acpNote={totalNote} />
       </div>
     );
   }
@@ -410,6 +426,8 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
           </div>
         </div>
       ) : null}
+
+      {runUsage ? <SandboxUsageSection usage={runUsage} models={modelCost} acpNote={totalNote} /> : null}
     </div>
   );
 }

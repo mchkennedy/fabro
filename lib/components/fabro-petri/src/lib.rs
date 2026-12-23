@@ -65,6 +65,7 @@ pub mod acp_admission;
 pub mod admission;
 pub mod artifacts;
 pub mod blobs;
+pub mod bootstrap;
 pub mod check;
 pub mod checkpoint;
 pub mod controls;

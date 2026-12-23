@@ -1,7 +1,9 @@
 ---
-title: "Your own account for ACP agents"
+title: "Your own account for ACP agents, and Boat cloud machines"
 date: "2026-12-22"
 ---
+
+## Your own account for ACP agents
 
 An [ACP agent](/agents/acp) now signs in with the account of the person a run
 works for, not one credential the whole server shares. Each user stores their
@@ -40,3 +42,37 @@ own, and a run they start, resume, own or trigger uses it.
   `/api/v1/user/slack-link`, `/api/v1/automations/{id}/owner`,
   `/api/v1/projects/{id}/run-as` and `/api/v1/settings/acp-shared-credentials`
   endpoints.
+
+## Boat cloud machines
+
+Run workflows on [Boat](/integrations/boat) cloud machines, and see what each
+run's machines cost.
+
+- **Boat provider.** Save `BOAT_API_KEY` in **Settings → Sandboxes** and create
+  an environment with `provider = "boat"`. Machines are created with none of
+  the Boat account's own secrets, keep their auto-stop pushed back while a run
+  holds them, and are deleted with the run.
+- **Sizes.** Pick `small`, `default`, `large` or `xlarge` in the environment
+  form, each with its hourly price; sizes your plan cannot start are greyed
+  out. Preflight checks the size, the account's start limits and network
+  controls before a run.
+- **Bootstrap script.** `fabro repo init` writes `.fabro/sandbox/bootstrap.sh`
+  from the toolchains it detects. Fabro runs it once per machine and version
+  of the script, shows it as a **Bootstrap** phase with its output, and fails
+  the run with `sandbox_init_failed` when it fails. Start from a saved Boat
+  snapshot with `image.snapshot` for fast starts.
+- **Usage and cost.** The run's **Usage** tab has a **Sandbox** section with
+  each machine's billed time, peaks, out-of-memory kills and cost, and a run
+  total with model cost. The **Sandbox** tab charts CPU and memory while the
+  machine runs, and **Settings → Sandboxes** shows the Boat account and its
+  31-day spend on Fabro's runs.
+- **Sandbox tab.** The desktop tab, preview URLs and `fabro sandbox ssh` now
+  follow what the sandbox's driver offers rather than its provider's name.
+  On Boat, `fabro sandbox ssh` points at the terminal without waking the
+  machine.
+- **ACP agents.** Agent stages, Ask Fabro and model detection run on Boat
+  machines.
+- **API.** `GET /api/v1/sandbox-providers/{kind}/sizes`,
+  `GET /api/v1/sandbox-providers/{kind}/account`,
+  `GET /api/v1/runs/{id}/sandbox/metrics`, and `sandboxes` and `sandbox_cost`
+  on `GET /api/v1/runs/{id}/usage`. `SandboxDetails` gains `vnc_supported`.

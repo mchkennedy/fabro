@@ -68,6 +68,9 @@ const WORKER_ENV_ALLOWLIST: &[&str] = &[
     // the vault and supplies it explicitly to the in-process provider.
     EnvVars::DAYTONA_API_URL,
     EnvVars::DAYTONA_ORGANIZATION_ID,
+    // Boat's non-secret selection, likewise: the key comes from the vault.
+    EnvVars::BOAT_API_URL,
+    EnvVars::BOAT_ORG,
     // A test's checkpoint gates: the worker's hooks hold at a named point
     // until the test releases them, so a crash can be placed there.
     EnvVars::FABRO_TEST_CHECKPOINT_GATES,

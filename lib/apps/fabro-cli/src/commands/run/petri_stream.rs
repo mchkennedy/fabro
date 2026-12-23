@@ -798,6 +798,47 @@ fn format_platform_record(ts: &str, record: &Value, styles: &Styles) -> Option<S
             };
             Some(format!("{ts} {label} {message}{code_suffix}"))
         }
+        "sandbox.bootstrap.started" => {
+            let path = record.get("path").and_then(Value::as_str).unwrap_or("?");
+            Some(format!(
+                "{ts} {} preparing the sandbox with {path}",
+                styles.bold.apply_to("Bootstrap:")
+            ))
+        }
+        "sandbox.bootstrap.output" => {
+            let chunk = record.get("chunk").and_then(Value::as_str)?;
+            let chunk = chunk.trim_end();
+            if chunk.is_empty() {
+                return None;
+            }
+            Some(indented(styles, chunk, "            "))
+        }
+        "sandbox.bootstrap.finished" => {
+            let failure = record.get("failure").and_then(Value::as_str);
+            let skipped = record
+                .get("skipped")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let duration_ms = record
+                .get("duration_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            Some(match failure {
+                Some(failure) => format!(
+                    "{ts} {} {failure}",
+                    styles.bold_red.apply_to("Bootstrap failed:")
+                ),
+                None if skipped => format!(
+                    "{ts} {} already prepared with this script",
+                    styles.bold.apply_to("Bootstrap:")
+                ),
+                None => format!(
+                    "{ts} {} done in {}",
+                    styles.bold.apply_to("Bootstrap:"),
+                    styles.dim.apply_to(format_duration_ms(duration_ms))
+                ),
+            })
+        }
         "checkpoint" => {
             let sha = record
                 .get("git_commit_sha")
@@ -1131,6 +1172,42 @@ mod tests {
         let line = format_pretty(&completed, &styles, &mut state).expect("a branch line");
         assert!(line.contains("branch a"), "{line}");
         assert!(line.contains("  2s"), "{line}");
+    }
+
+    #[test]
+    fn the_sandbox_bootstrap_records_render_by_kind() {
+        let styles = Styles::new(false);
+        let mut state = PrettyState::default();
+        let started = platform(
+            2,
+            &json!({"kind": "sandbox.bootstrap.started", "workspace": "w", "path": ".fabro/sandbox/bootstrap.sh", "script_sha": "ab"}),
+        );
+        let line = format_pretty(&started, &styles, &mut state).expect("a start line");
+        assert!(
+            line.contains("Bootstrap: preparing the sandbox with .fabro/sandbox/bootstrap.sh"),
+            "{line}"
+        );
+        let output = platform(
+            3,
+            &json!({"kind": "sandbox.bootstrap.output", "workspace": "w", "chunk": "Reading package lists...\n"}),
+        );
+        let line = format_pretty(&output, &styles, &mut state).expect("an output line");
+        assert!(line.contains("Reading package lists..."), "{line}");
+        let failed = platform(
+            4,
+            &json!({"kind": "sandbox.bootstrap.finished", "workspace": "w", "exit_code": 3, "duration_ms": 900, "skipped": false, "timed_out": false, "failure": "the bootstrap script x exited with 3"}),
+        );
+        let line = format_pretty(&failed, &styles, &mut state).expect("a finish line");
+        assert!(
+            line.contains("Bootstrap failed: the bootstrap script x exited with 3"),
+            "{line}"
+        );
+        let skipped = platform(
+            5,
+            &json!({"kind": "sandbox.bootstrap.finished", "workspace": "w", "duration_ms": 0, "skipped": true}),
+        );
+        let line = format_pretty(&skipped, &styles, &mut state).expect("a finish line");
+        assert!(line.contains("already prepared"), "{line}");
     }
 
     #[test]

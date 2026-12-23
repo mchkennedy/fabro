@@ -8,14 +8,21 @@ import type {
   CreateEnvironmentRequest,
   Environment,
   EnvironmentApiImageSettings,
+  EnvironmentBootstrapSettings,
   EnvironmentLifecycleSettings,
   EnvironmentNetworkSettings,
   EnvironmentResourcesSettings,
   ReplaceEnvironmentRequest,
 } from "@qltysh/fabro-api-client";
 
-import { DOCKER_PROVIDER, isCloneBasedProvider } from "../lib/environment-providers";
+import {
+  DOCKER_PROVIDER,
+  isCloneBasedProvider,
+  BOAT_PROVIDER,
+  runsDockerImages,
+} from "../lib/environment-providers";
 import { Label, Panel, Row } from "./settings-panel";
+import { ProviderSizePicker } from "./size-picker";
 import { INPUT_CLASS, Switch } from "./ui";
 import {
   KeyValueEditor,
@@ -57,6 +64,13 @@ export interface EnvironmentFormValues {
   imageSource: ImageSource;
   dockerRef: string;
   dockerfile: string;
+  // Boat only: the snapshot a machine starts from, empty for Boat's base
+  // image, and the machine size (`null` is Boat's default). The bootstrap
+  // settings are not editable here; the form carries the loaded values so
+  // saving keeps them.
+  snapshot: string;
+  bootstrap: EnvironmentBootstrapSettings | null;
+  size: string | null;
   cpu: number | null;
   memory: string | null;
   disk: string | null;
@@ -77,6 +91,9 @@ export const EMPTY_ENVIRONMENT_FORM: EnvironmentFormValues = {
   imageSource:    "image",
   dockerRef:      "",
   dockerfile:     "",
+  snapshot:       "",
+  bootstrap:      null,
+  size:           null,
   cpu:            CPU.default,
   memory:         `${MEMORY.default}GB`,
   disk:           `${DISK.default}GB`,
@@ -95,6 +112,9 @@ export function environmentToFormValues(environment: Environment): EnvironmentFo
     imageSource:    environment.image.dockerfile ? "dockerfile" : "image",
     dockerRef:      environment.image.docker ?? "",
     dockerfile:     environment.image.dockerfile?.value ?? "",
+    snapshot:       environment.image.snapshot ?? "",
+    bootstrap:      environment.image.bootstrap ?? null,
+    size:           environment.resources.size ?? null,
     cpu:            environment.resources.cpu,
     memory:         environment.resources.memory,
     disk:           environment.resources.disk,
@@ -109,6 +129,7 @@ export function environmentToFormValues(environment: Environment): EnvironmentFo
 
 export function isEnvironmentFormValid(values: EnvironmentFormValues): boolean {
   if (!ENVIRONMENT_ID_PATTERN.test(values.id.trim())) return false;
+  if (!runsDockerImages(values.provider)) return true;
   return imageSourceValue(values).trim() !== "";
 }
 
@@ -151,6 +172,14 @@ function settingsFromForm(values: EnvironmentFormValues): ReplaceEnvironmentRequ
 }
 
 function imageFromForm(values: EnvironmentFormValues): EnvironmentApiImageSettings {
+  if (!runsDockerImages(values.provider)) {
+    return {
+      docker:     null,
+      dockerfile: null,
+      snapshot:   values.snapshot.trim() || null,
+      bootstrap:  values.bootstrap,
+    };
+  }
   if (values.imageSource === "dockerfile") {
     return {
       docker: null,
@@ -167,11 +196,22 @@ function imageFromForm(values: EnvironmentFormValues): EnvironmentApiImageSettin
 }
 
 function resourcesFromForm(values: EnvironmentFormValues): EnvironmentResourcesSettings {
-  return {
+  const resources: EnvironmentResourcesSettings = {
     cpu:    values.cpu,
     memory: values.memory,
     disk:   values.disk,
   };
+  if (values.size !== null) {
+    resources.size = values.size;
+    // A named Boat size is the whole shape; CPU and memory would only be
+    // fitted to a size when none is named.
+    if (values.provider === BOAT_PROVIDER) {
+      resources.cpu = null;
+      resources.memory = null;
+      resources.disk = null;
+    }
+  }
+  return resources;
 }
 
 interface ResourceRange {
@@ -266,59 +306,93 @@ export function EnvironmentFormFields({
             />
           )}
         </Row>
-        <Row
-          title={<Label required>Source</Label>}
-          help="Whether this environment runs a prebuilt image reference or builds from an inline Dockerfile."
-        >
-          <select
-            name="image_source"
-            aria-label="Image source"
-            value={values.imageSource}
-            onChange={(e) => patch({ imageSource: parseImageSource(e.target.value) })}
-            className={INPUT_CLASS}
-          >
-            <option value="image">Image reference</option>
-            <option value="dockerfile">Dockerfile</option>
-          </select>
-        </Row>
-        {values.imageSource === "image" ? (
+        {runsDockerImages(values.provider) ? (
+          <>
+            <Row
+              title={<Label required>Source</Label>}
+              help="Whether this environment runs a prebuilt image reference or builds from an inline Dockerfile."
+            >
+              <select
+                name="image_source"
+                aria-label="Image source"
+                value={values.imageSource}
+                onChange={(e) => patch({ imageSource: parseImageSource(e.target.value) })}
+                className={INPUT_CLASS}
+              >
+                <option value="image">Image reference</option>
+                <option value="dockerfile">Dockerfile</option>
+              </select>
+            </Row>
+            {values.imageSource === "image" ? (
+              <Row
+                title={<Label required>Image reference</Label>}
+                help="Docker image or Daytona snapshot name (e.g. fabro-v11)."
+              >
+                <input
+                  type="text"
+                  name="docker_ref"
+                  aria-label="Image reference"
+                  value={values.dockerRef}
+                  onChange={(e) => patch({ dockerRef: e.target.value })}
+                  placeholder="ubuntu:24.04"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={`${INPUT_CLASS} font-mono`}
+                />
+              </Row>
+            ) : (
+              <Row
+                title={<Label required>Dockerfile</Label>}
+                help="Inline Dockerfile contents. The REST API accepts inline Dockerfiles only — local paths are rejected."
+              >
+                <textarea
+                  name="dockerfile"
+                  aria-label="Dockerfile"
+                  value={values.dockerfile}
+                  onChange={(e) => patch({ dockerfile: e.target.value })}
+                  rows={5}
+                  placeholder={"FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y git"}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={`${INPUT_CLASS} resize-y font-mono`}
+                />
+              </Row>
+            )}
+          </>
+        ) : (
           <Row
-            title={<Label required>Image reference</Label>}
-            help="Docker image or Daytona snapshot name (e.g. fabro-v11)."
+            title={<Label>Snapshot</Label>}
+            help="A saved Boat snapshot to start each machine from. Leave empty for Boat's base image."
           >
             <input
               type="text"
-              name="docker_ref"
-              aria-label="Image reference"
-              value={values.dockerRef}
-              onChange={(e) => patch({ dockerRef: e.target.value })}
-              placeholder="ubuntu:24.04"
+              name="snapshot"
+              aria-label="Snapshot"
+              value={values.snapshot}
+              onChange={(e) => patch({ snapshot: e.target.value })}
+              placeholder="boat-base"
               autoComplete="off"
               spellCheck={false}
               className={`${INPUT_CLASS} font-mono`}
-            />
-          </Row>
-        ) : (
-          <Row
-            title={<Label required>Dockerfile</Label>}
-            help="Inline Dockerfile contents. The REST API accepts inline Dockerfiles only — local paths are rejected."
-          >
-            <textarea
-              name="dockerfile"
-              aria-label="Dockerfile"
-              value={values.dockerfile}
-              onChange={(e) => patch({ dockerfile: e.target.value })}
-              rows={5}
-              placeholder={"FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y git"}
-              autoComplete="off"
-              spellCheck={false}
-              className={`${INPUT_CLASS} resize-y font-mono`}
             />
           </Row>
         )}
       </Panel>
 
       <Panel title="Resources">
+        {values.provider === BOAT_PROVIDER ? (
+          <Row
+            title="Size"
+            help="Boat has four machine sizes, priced per hour beyond the plan. Larger sizes need a paid plan."
+          >
+            <ProviderSizePicker
+              provider={values.provider}
+              value={values.size}
+              onChange={(size) => patch({ size })}
+            />
+          </Row>
+        ) : (
+          <>
         <Row title="CPU" help="Number of vCPUs allocated to each run.">
           <ResourceSlider
             ariaLabel="CPU"
@@ -346,6 +420,8 @@ export function EnvironmentFormFields({
             displayValue={values.disk?.replace(/GB$/, " GB") ?? "Provider default"}
           />
         </Row>
+          </>
+        )}
       </Panel>
 
       <Panel title="Environment variables">

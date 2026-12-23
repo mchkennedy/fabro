@@ -43,6 +43,7 @@ describe("terminal view helpers", () => {
     expect(terminalAccessCommandLabel("daytona")).toBe("SSH");
     expect(terminalAccessCommandLabel("docker")).toBe("Exec");
     expect(terminalAccessCommandLabel("local")).toBeNull();
+    expect(terminalAccessCommandLabel("boat")).toBeNull();
     expect(terminalAccessCommandLabel(null)).toBeNull();
   });
 

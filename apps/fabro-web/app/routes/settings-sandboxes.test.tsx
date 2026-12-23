@@ -1,0 +1,80 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import type { SandboxProviderAccount } from "@qltysh/fabro-api-client";
+import TestRenderer, { act } from "react-test-renderer";
+import { MemoryRouter } from "react-router";
+
+import { setupReactTestEnv, textContent } from "../lib/test-utils";
+
+let providers: Record<string, { enabled: boolean }> = {};
+let renderer: TestRenderer.ReactTestRenderer;
+let teardown: () => void;
+
+const account: SandboxProviderAccount = {
+  can_start: true,
+  plan:      "pro",
+  spend_31d: { billed_seconds: 5400, cost: { usd_micros: 54_000, source: "provider" } },
+};
+
+mock.module("../lib/queries", () => ({
+  useServerSettings:         () => ({ data: { server: { sandbox: { providers } } } }),
+  useSandboxProviderAccount: () => ({ data: account }),
+}));
+
+const { default: SettingsSandboxes } = await import("./settings-sandboxes");
+const { AdminProvider } = await import("../lib/flags");
+mock.restore();
+
+function render({ admin }: { admin: boolean }) {
+  act(() => {
+    renderer = TestRenderer.create(
+      <AdminProvider value={admin}>
+        <MemoryRouter initialEntries={["/settings/sandboxes"]}>
+          <SettingsSandboxes />
+        </MemoryRouter>
+      </AdminProvider>,
+    );
+  });
+  const show = renderer.root.findAll(
+    (node) => node.type === "button" && textContent(node).includes("disabled provider"),
+  );
+  if (show.length > 0) act(() => show[0].props.onClick());
+  return textContent(renderer.root);
+}
+
+function addSecretLinks(): string[] {
+  return renderer.root
+    .findAll((node) => node.type === "a" && textContent(node).includes("Add secret"))
+    .map((node) => node.props.href as string);
+}
+
+describe("SettingsSandboxes", () => {
+  beforeEach(() => {
+    teardown = setupReactTestEnv();
+  });
+
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    teardown();
+  });
+
+  test("an admin is offered to add the Boat key", () => {
+    providers = { docker: { enabled: true }, boat: { enabled: false } };
+    render({ admin: true });
+    expect(addSecretLinks()).toEqual(["/settings/secrets/new?name=BOAT_API_KEY"]);
+  });
+
+  test("a non-admin is not offered to add a provider's key", () => {
+    providers = { docker: { enabled: true }, daytona: { enabled: false }, boat: { enabled: false } };
+    const text = render({ admin: false });
+    expect(addSecretLinks()).toEqual([]);
+    expect(text).toContain("Boat");
+    expect(text).toContain("Disabled");
+  });
+
+  test("a non-admin still reads the Boat account and its spend", () => {
+    providers = { docker: { enabled: true }, boat: { enabled: true } };
+    const text = render({ admin: false });
+    expect(text).toContain("Boat account");
+    expect(text).toContain("Spend on Fabro runs");
+  });
+});

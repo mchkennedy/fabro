@@ -12,6 +12,12 @@ let startRunSandbox = mock((_id: string): Promise<any> => Promise.resolve({ data
 const mutateDetails = mock((_details?: unknown, _options?: unknown) => Promise.resolve(null));
 let currentLoading = false;
 let currentError: Error | null = null;
+let currentMetrics: any = undefined;
+let metricsRequestedFor: string | undefined;
+const BOAT_SIZES = [
+  { name: "small", label: "Small", cpu: 2, memory_gb: 4, disk_gb: 50, available: true },
+  { name: "default", label: "Default", cpu: 4, memory_gb: 8, disk_gb: 50, available: true },
+];
 
 mock.module("../lib/queries", () => ({
   useRun: () => ({
@@ -27,6 +33,14 @@ mock.module("../lib/queries", () => ({
     isLoading:    false,
     isValidating: false,
     mutate:       mock(() => Promise.resolve(currentRunState)),
+  }),
+  useRunSandboxMetrics: (id: string | undefined) => {
+    metricsRequestedFor = id;
+    return { data: id ? currentMetrics : undefined, error: undefined };
+  },
+  useSandboxProviderSizes: (kind: string | null) => ({
+    data:  kind === "boat" ? { data: BOAT_SIZES } : undefined,
+    error: undefined,
   }),
   useRunSandboxDetails: () => ({
     data:         currentDetails,
@@ -113,6 +127,7 @@ function sandboxDetails(
       runtime?: Partial<NonNullable<SandboxDetails["sandbox"]["runtime"]>>;
     };
     status?: Partial<SandboxDetails["status"]>;
+    vnc_supported?: boolean;
   } = {},
 ): SandboxDetails {
   const sandbox = overrides.sandbox ?? {};
@@ -150,6 +165,10 @@ function sandboxDetails(
       updated_at:          null,
       ...status,
     },
+    // As the drivers declare it: Daytona and Boat offer a desktop.
+    vnc_supported:
+      overrides.vnc_supported
+      ?? (sandbox.provider === "daytona" || sandbox.provider === "boat"),
   };
 }
 
@@ -187,6 +206,8 @@ afterEach(() => {
   mutateDetails.mockClear();
   currentLoading = false;
   currentError = null;
+  currentMetrics = undefined;
+  metricsRequestedFor = undefined;
 });
 
 describe("formatBytesAsMemory", () => {
@@ -425,6 +446,66 @@ describe("RunSandbox route", () => {
     expect(labels).toEqual(["Terminal", "Services", "Filesystem"]);
     const selected = tabs.find((tab) => tab.props["aria-selected"] === true);
     expect(selected?.children.find((c) => typeof c === "string")).toBe("Terminal");
+  });
+
+  test("a Boat sandbox exposes a VNC tab because its driver offers a desktop", () => {
+    currentDetails = sandboxDetails({ sandbox: { provider: "boat" } });
+    const renderer = renderRoute();
+    const tabs = renderer.root.findAll(
+      (node) => node.type === "button" && node.props.role === "tab",
+    );
+    const labels = tabs.map((tab) => tab.children.find((c) => typeof c === "string"));
+    expect(labels).toEqual(["Terminal", "Services", "Filesystem", "VNC"]);
+  });
+
+  test("the VNC tab follows the details, not the provider's name", () => {
+    currentDetails = sandboxDetails({ sandbox: { provider: "daytona" }, vnc_supported: false });
+    const renderer = renderRoute();
+    const tabs = renderer.root.findAll(
+      (node) => node.type === "button" && node.props.role === "tab",
+    );
+    expect(tabs).toHaveLength(3);
+  });
+
+  test("the provider link names Boat", () => {
+    currentDetails = sandboxDetails({
+      sandbox: { provider: "boat" },
+      status:  { web_url: "https://boat.test/sandboxes/bx_fake" },
+    });
+    const renderer = renderRoute();
+    expect(textContent(renderer)).toContain("Open in Boat");
+  });
+
+  test("a running Boat sandbox shows its size and its load", () => {
+    currentDetails = sandboxDetails({
+      sandbox: { provider: "boat", runtime: { id: "bx_1" } },
+      status:  { resources: { cpu_cores: 4, memory_mb: 8192, disk_mb: null, gpus: null } },
+    });
+    currentMetrics = {
+      range:  "1h",
+      series: [
+        { ts: "2026-12-22T10:00:00Z", cpu_pct: 10, mem_pct: 30 },
+        { ts: "2026-12-22T10:00:30Z", cpu_pct: 42.4, mem_pct: 31.2 },
+      ],
+    };
+    const renderer = renderRoute();
+    const text = textContent(renderer);
+    expect(text).toContain("Size");
+    expect(text).toContain("Default");
+    expect(text).toContain("42%");
+    expect(text).toContain("31%");
+    expect(metricsRequestedFor).toBe("run_1");
+    const titles = renderer.root.findAll((node) => node.type === "title");
+    expect(titles).toHaveLength(4);
+  });
+
+  test("a stopped Boat sandbox does not ask for its load", () => {
+    currentDetails = sandboxDetails({
+      sandbox: { provider: "boat", runtime: { id: "bx_1" } },
+      status:  { state: "stopped" },
+    });
+    renderRoute();
+    expect(metricsRequestedFor).toBeUndefined();
   });
 
   test("Daytona provider exposes a VNC tab", () => {

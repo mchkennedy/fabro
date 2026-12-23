@@ -17,8 +17,9 @@ pub use cli::{
 };
 pub(crate) use combine::Combine;
 pub use environment::{
-    EnvironmentDockerfileLayer, EnvironmentImageLayer, EnvironmentLayer, EnvironmentLifecycleLayer,
-    EnvironmentNetworkLayer, EnvironmentResourcesLayer, RunEnvironmentLayer,
+    EnvironmentBootstrapLayer, EnvironmentDockerfileLayer, EnvironmentImageLayer, EnvironmentLayer,
+    EnvironmentLifecycleLayer, EnvironmentNetworkLayer, EnvironmentResourcesLayer,
+    RunEnvironmentLayer,
 };
 pub use llm::LlmLayer;
 pub use log_filter::LogFilter;

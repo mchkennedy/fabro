@@ -150,6 +150,17 @@ pub(super) enum ProgressEvent {
         pr_url: String,
         draft:  bool,
     },
+    /// Fabro began preparing a sandbox with the repository's script.
+    SandboxBootstrapStarted {
+        path: String,
+    },
+    /// The bootstrap ended: `failure` says why it failed, `skipped` that
+    /// the machine already had the script's stamp.
+    SandboxBootstrapFinished {
+        duration_ms: u64,
+        skipped:     bool,
+        failure:     Option<String>,
+    },
 }
 
 /// The progress line for one coding agent event, given whether it came

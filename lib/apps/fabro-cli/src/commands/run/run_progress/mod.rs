@@ -339,6 +339,21 @@ impl ProgressUI {
             ProgressEvent::PullRequestCreated { pr_url, draft } => {
                 InfoDisplay::on_pull_request_created(renderer, &pr_url, draft);
             }
+            ProgressEvent::SandboxBootstrapStarted { path } => {
+                InfoDisplay::on_sandbox_bootstrap_started(renderer, &path);
+            }
+            ProgressEvent::SandboxBootstrapFinished {
+                duration_ms,
+                skipped,
+                failure,
+            } => {
+                InfoDisplay::on_sandbox_bootstrap_finished(
+                    renderer,
+                    duration_ms,
+                    skipped,
+                    failure.as_deref(),
+                );
+            }
         }
     }
 }
