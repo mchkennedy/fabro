@@ -1362,3 +1362,13 @@ owner must push that branch and pin it before merging.
   list` only marks it), so only the docs changed there: `models.mdx`, the
   admin lists in `server-configuration.mdx` and `security.mdx`, and the
   changelog. Demo mode still shows the controls; its router has no `PUT`.
+- Petri is pinned to `e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4`, the head
+  of the fork's `fabro/acp-credentials-and-boat` (this branch's admission
+  check plus the Boat branch's linked sandbox backend); `Cargo.lock` changed
+  only in the Petri source lines. Nothing in Fabro needed changing to
+  compile: Fabro never matches `SandboxBackend` exhaustively, and it sets
+  sandbox options field by field on Petri's defaults, so `linked` stays
+  `None`. `fabro_petri::engine::backend` maps only `local`, `docker` and
+  `daytona`; any other kind, a linked provider included, is refused with
+  `UnsupportedProvider`. A unit test and a doc comment say so, for the Boat
+  branch to replace.
