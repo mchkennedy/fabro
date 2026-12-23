@@ -38,6 +38,9 @@ mod slack;
 mod steer;
 pub(in crate::server) mod system;
 pub(in crate::server) mod usage;
+mod user_acp_credentials;
+mod user_slack_link;
+mod users;
 mod variables;
 mod worker_control;
 mod workflow_versions;
@@ -346,6 +349,8 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(planned_items::routes())
         .merge(mcp_servers::routes())
         .merge(acp_agents::routes())
+        .merge(user_acp_credentials::routes())
+        .merge(user_slack_link::routes())
         .merge(models::settings_routes())
         .merge(environments::routes())
         .merge(sandbox::routes())
@@ -359,6 +364,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(graph::run_routes())
         .merge(models::routes())
         .merge(secrets::routes())
+        .merge(users::routes())
         .merge(variables::routes())
         .merge(worker_control::routes())
         .merge(workflow_versions::routes())

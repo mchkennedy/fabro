@@ -103,6 +103,20 @@ pub struct ServerWebSettings {
 pub struct ServerAuthSettings {
     pub methods: Vec<ServerAuthMethod>,
     pub github:  ServerAuthGithubSettings,
+    /// Logins that are admins of this server whatever the `users` table
+    /// says (`[server.auth] admins`). The host's operator decides it, as
+    /// they decide `allowed_usernames`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admins:  Vec<String>,
+}
+
+impl ServerAuthSettings {
+    /// The server's only sign-in method is the dev token: one person holds
+    /// it and the host's operating-system account.
+    #[must_use]
+    pub fn dev_token_only(&self) -> bool {
+        self.methods == [ServerAuthMethod::DevToken]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

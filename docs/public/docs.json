@@ -313,6 +313,7 @@
             "group": "December 2026",
             "icon": "clock-rotate-left",
             "pages": [
+              "changelog/2026-12-22",
               "changelog/2026-12-15"
             ]
           },

@@ -350,6 +350,7 @@ fn main() {
         ),
         ("AuthMethod", "fabro_types::AuthMethod", &[]),
         ("IdpIdentity", "fabro_types::IdpIdentity", &[]),
+        ("ActingUser", "fabro_types::ActingUser", &[]),
         (
             "RunClientProvenance",
             "fabro_types::RunClientProvenance",
@@ -380,6 +381,11 @@ fn main() {
             &[],
         ),
         ("StageProjection", "fabro_types::StageProjection", &[]),
+        (
+            "StageBackendFallback",
+            "fabro_types::StageBackendFallback",
+            &[],
+        ),
         ("ModelUsage", "fabro_types::ModelUsage", &[]),
         (
             "StageInferenceProjection",
@@ -1012,6 +1018,12 @@ fn main() {
         // domain types. `RunAgentBackend` is the product's `AgentBackend`.
         ("AcpAgent", "fabro_types::AcpAgentView", &[]),
         ("AcpAgentOptions", "fabro_types::AcpAgentOptions", &[]),
+        ("AcpCredentialMode", "fabro_types::AcpCredentialMode", &[]),
+        (
+            "AcpCredentialStatus",
+            "fabro_types::AcpCredentialStatus",
+            &[],
+        ),
         (
             "AcpAgentOptionValue",
             "fabro_types::AcpAgentOptionValue",

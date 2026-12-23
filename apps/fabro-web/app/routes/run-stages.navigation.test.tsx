@@ -54,6 +54,7 @@ let loading = false;
 let available = stages;
 const logRequests: string[] = [];
 mock.module("../lib/queries", () => ({
+  useAuthMe: () => ({ data: undefined }),
   useRunGraph: () => ({ data: undefined }),
   useRunGraphSource: () => ({ data: undefined }),
   useRun: () => ({ data: undefined }),

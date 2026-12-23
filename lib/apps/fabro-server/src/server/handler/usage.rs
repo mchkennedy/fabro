@@ -47,6 +47,8 @@ fn run_stage_from_projection(
         visit: std::num::NonZeroU32::new(stage_id.visit())
             .expect("StageId stores a non-zero visit"),
         provider_used: stage.provider_used.clone(),
+        credential_login: stage.credential_login.clone(),
+        backend_fallback: stage.backend_fallback.clone(),
         started_at: stage.started_at,
         graph_visit: stage.graph_visit.and_then(std::num::NonZeroU32::new),
         resumed_from_stage_id: stage.resumed_from_stage_id.clone(),

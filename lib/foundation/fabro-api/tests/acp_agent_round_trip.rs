@@ -1,12 +1,14 @@
 use fabro_api::types::{
     AcpAgent as ApiAcpAgent, AcpAgentListResponse, AcpAgentOptionValue as ApiAcpAgentOptionValue,
-    AcpAgentOptions as ApiAcpAgentOptions, CreateAcpAgentRequest as ApiCreateAcpAgentRequest,
-    DetectAcpAgentOptionsRequest, ReplaceAcpAgentRequest as ApiReplaceAcpAgentRequest,
-    RunAgentBackend as ApiRunAgentBackend, RunAgentDefault, UpdateRunAgentDefaultRequest,
+    AcpAgentOptions as ApiAcpAgentOptions, AcpCredentialMode as ApiAcpCredentialMode,
+    AcpCredentialStatus as ApiAcpCredentialStatus,
+    CreateAcpAgentRequest as ApiCreateAcpAgentRequest, DetectAcpAgentOptionsRequest,
+    ReplaceAcpAgentRequest as ApiReplaceAcpAgentRequest, RunAgentBackend as ApiRunAgentBackend,
+    RunAgentDefault, UpdateRunAgentDefaultRequest,
 };
 use fabro_types::{
     AcpAgentDraft, AcpAgentOptionValue, AcpAgentOptions, AcpAgentReplace, AcpAgentView,
-    AgentBackend,
+    AcpCredentialMode, AcpCredentialStatus, AgentBackend,
 };
 use serde_json::json;
 
@@ -23,6 +25,8 @@ const _: fn(ApiAcpAgentOptionValue) -> AcpAgentOptionValue = |value| value;
 const _: fn(ApiCreateAcpAgentRequest) -> AcpAgentDraft = |value| value;
 const _: fn(ApiReplaceAcpAgentRequest) -> AcpAgentReplace = |value| value;
 const _: fn(ApiRunAgentBackend) -> AgentBackend = |value| value;
+const _: fn(ApiAcpCredentialMode) -> AcpCredentialMode = |value| value;
+const _: fn(ApiAcpCredentialStatus) -> AcpCredentialStatus = |value| value;
 
 const REVISION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -40,7 +44,9 @@ fn acp_agent_response_round_trips_with_detected_options() {
         "model": "opus",
         "reasoning_effort": "high",
         "read_only_mode": "plan",
-        "env_keys": ["ANTHROPIC_API_KEY"],
+        "env_keys": ["ANTHROPIC_BASE_URL"],
+        "credential_env": ["ANTHROPIC_API_KEY"],
+        "credentials": "per_user",
         "detected": {
             "detected_at": "2026-12-18T10:00:00Z",
             "environment_id": "default",
@@ -72,6 +78,8 @@ fn acp_agent_response_round_trips_nulls() {
         "reasoning_effort": null,
         "read_only_mode": null,
         "env_keys": [],
+        "credential_env": [],
+        "credentials": "none",
         "detected": null
     });
 
@@ -88,13 +96,13 @@ fn acp_agent_response_refuses_environment_values_and_bad_ids() {
     let with_env = json!({
         "id": "claude", "revision": REVISION, "display_name": "Claude", "description": null,
         "command": ["agent"], "model": null, "reasoning_effort": null, "read_only_mode": null,
-        "env_keys": [], "detected": null, "env": { "KEY": "secret" }
+        "env_keys": [], "credential_env": [], "credentials": "per_user", "detected": null, "env": { "KEY": "secret" }
     });
     assert!(serde_json::from_value::<ApiAcpAgent>(with_env).is_err());
     let bad_id = json!({
         "id": "Not_An_Id", "revision": REVISION, "display_name": "Claude", "description": null,
         "command": ["agent"], "model": null, "reasoning_effort": null, "read_only_mode": null,
-        "env_keys": [], "detected": null
+        "env_keys": [], "credential_env": [], "credentials": "per_user", "detected": null
     });
     assert!(serde_json::from_value::<ApiAcpAgent>(bad_id).is_err());
 }
@@ -111,7 +119,9 @@ fn create_acp_agent_request_round_trips_json_shape() {
         "model": "opus",
         "reasoning_effort": "high",
         "read_only_mode": "plan",
-        "env": { "ANTHROPIC_API_KEY": "sk-test" }
+        "env": { "ANTHROPIC_BASE_URL": "https://proxy.example" },
+        "credential_env": ["ANTHROPIC_API_KEY"],
+        "credentials": "none"
     });
     let api: ApiCreateAcpAgentRequest = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(api).unwrap(), value);
@@ -181,4 +191,41 @@ fn run_agent_default_and_its_update_use_the_agent_backend() {
 
     let detect: DetectAcpAgentOptionsRequest = serde_json::from_value(json!({})).unwrap();
     assert_eq!(detect.environment_id, None);
+}
+
+// The credential mode's wire values are the spec enum's, `per_user` the
+// default a request may leave out.
+#[test]
+fn acp_credential_mode_matches_the_spec_enum() {
+    for (mode, wire) in [
+        (AcpCredentialMode::PerUser, "per_user"),
+        (AcpCredentialMode::None, "none"),
+    ] {
+        assert_eq!(serde_json::to_value(mode).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<AcpCredentialMode>(json!(wire)).unwrap(),
+            mode
+        );
+    }
+    assert!(serde_json::from_value::<AcpCredentialMode>(json!("shared")).is_err());
+    assert_eq!(AcpCredentialMode::default(), AcpCredentialMode::PerUser);
+}
+
+#[test]
+fn acp_credential_status_matches_the_spec_enum() {
+    let spec: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../docs/public/api-reference/fabro-api.yaml"
+    ))
+    .unwrap();
+    let values: Vec<String> = spec["components"]["schemas"]["AcpCredentialStatus"]["enum"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_string())
+        .collect();
+    for wire in &values {
+        let status: AcpCredentialStatus = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(serde_json::to_value(status).unwrap(), json!(wire));
+    }
+    assert_eq!(values.len(), 5);
 }

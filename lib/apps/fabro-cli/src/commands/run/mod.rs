@@ -8,6 +8,7 @@ use crate::shared::print_json_pretty;
 #[cfg(feature = "sleep_inhibitor")]
 use crate::sleep_inhibitor;
 
+mod acp_snapshot;
 pub(crate) mod ask;
 pub(crate) mod attach;
 pub(crate) mod checkpoints;
@@ -116,6 +117,7 @@ pub(crate) async fn dispatch(
             run_id,
             mode,
             fabro_home,
+            dev_token_only,
         }) => {
             let mcp_token = worker_credentials
                 .mcp_token
@@ -135,6 +137,7 @@ pub(crate) async fn dispatch(
                     run_dir,
                     mode,
                     fabro_home,
+                    dev_token_only,
                     &worker_token,
                     mcp_token.as_deref(),
                 )
@@ -142,7 +145,7 @@ pub(crate) async fn dispatch(
             )
             .await
         }
-        RunCommands::Diff(args) => diff::run(args, base_ctx).await,
+        RunCommands::Diff(args) => Box::pin(diff::run(args, base_ctx)).await,
         RunCommands::Events(args) => {
             let styles = Styles::detect_stdout();
             Box::pin(events::run(&args, &styles, base_ctx)).await
@@ -172,7 +175,7 @@ pub(crate) async fn dispatch(
         }
         RunCommands::Wait(args) => {
             let styles = Styles::detect_stderr();
-            wait::run(&args, &styles, base_ctx).await
+            Box::pin(wait::run(&args, &styles, base_ctx)).await
         }
         RunCommands::Steer(args) => steer::run(args, base_ctx).await,
         RunCommands::Ask(args) => ask::run(args, base_ctx).await,

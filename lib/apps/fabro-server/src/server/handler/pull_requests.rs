@@ -3,13 +3,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{HeaderValue, header};
-use fabro_acp::AcpCommand;
+use fabro_acp::Launch;
 use fabro_store::platform_records::{
     PlatformRecord, PullRequestLinkedRecord, PullRequestRequestedRecord,
 };
-use fabro_types::AgentBackend;
 use fabro_types::settings::run::RunAgentSettings;
+use fabro_types::{ActingUser, AgentBackend};
 
+use super::super::acp_launch::{self, AcpLaunchError};
 use super::super::{
     ApiError, AppState, CloseRunPullRequestResponse, CreateRunPullRequestRequest, IntoResponse,
     Json, LinkRunPullRequestRequest, MarkRunPullRequestReadyResponse, MergeRunPullRequestRequest,
@@ -326,14 +327,31 @@ fn available_pull_request_response(
 
 /// Whether the run's ACP agent writes a requested pull request: a request
 /// that names a model is written on the API; otherwise a run whose settings
-/// name an ACP agent has the agent write it.
-fn acp_writes_pull_request(model: Option<&str>, agent: &RunAgentSettings) -> Result<bool, String> {
+/// name an ACP agent has the agent write it, when the agent starts for the
+/// run's acting user, and the API writes it when it does not.
+async fn acp_writes_pull_request(
+    state: &AppState,
+    model: Option<&str>,
+    agent: &RunAgentSettings,
+    acting_user: Option<&ActingUser>,
+) -> Result<bool, String> {
     if model.is_some() {
         return Ok(false);
     }
-    AcpCommand::for_run(agent)
-        .map(|command| command.is_some())
-        .map_err(|err| format!("The run's `[run.agent.acp]` cannot start an agent: {err}"))
+    let Some(settings) = fabro_acp::run_agent_settings(agent) else {
+        return Ok(false);
+    };
+    match acp_launch::for_user(state, settings, acting_user).await {
+        Ok(Launch::Acp(_)) => Ok(true),
+        Ok(Launch::Api { reason }) => {
+            tracing::info!(reason = %reason, "The run's ACP agent is unavailable to its acting user; the pull request is written on the API");
+            Ok(false)
+        }
+        Err(AcpLaunchError::Agent(err)) => Err(format!(
+            "The run's `[run.agent.acp]` cannot start an agent: {err}"
+        )),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 async fn create_run_pull_request(
@@ -361,11 +379,17 @@ async fn create_run_pull_request(
     if let Err(err) = load_server_github_credentials(state.as_ref()).await {
         return err.into_response();
     }
-    let acp_writer =
-        match acp_writes_pull_request(body.model.as_deref(), &run_state.spec.settings.run.agent) {
-            Ok(acp) => acp,
-            Err(err) => return ApiError::bad_request(err).into_response(),
-        };
+    let acp_writer = match acp_writes_pull_request(
+        &state,
+        body.model.as_deref(),
+        &run_state.spec.settings.run.agent,
+        run_state.acting_user.as_ref(),
+    )
+    .await
+    {
+        Ok(acp) => acp,
+        Err(err) => return ApiError::bad_request(err).into_response(),
+    };
     let (model, backend) = if acp_writer {
         (None, AgentBackend::Acp)
     } else if let Some(model) = body.model {
@@ -676,7 +700,9 @@ async fn pull_request_text_model(state: &AppState) -> Option<String> {
 mod tests {
     use axum::http::StatusCode;
     use fabro_types::settings::run::{AcpAgentSettings, RunAgentSettings};
-    use fabro_types::{AgentBackend, DirtyStatus, GitContext, StartRecord, blob_ref};
+    use fabro_types::{
+        ActingUser, AgentBackend, DirtyStatus, GitContext, IdpIdentity, StartRecord, blob_ref,
+    };
 
     use super::{RunPrInputs, acp_writes_pull_request, pull_request_text_model};
     use crate::test_support::{test_app_state, test_concluded_run_projection};
@@ -711,38 +737,52 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_request_without_a_model_on_an_acp_run_is_written_by_the_agent() {
-        assert_eq!(acp_writes_pull_request(None, &acp_agent()), Ok(true));
+    /// Whether the run's agent writes the pull request on a dev-token-only
+    /// server, for `dev` when `dev` is true and for nobody otherwise.
+    async fn writes(
+        model: Option<&str>,
+        agent: &RunAgentSettings,
+        dev: bool,
+    ) -> Result<bool, String> {
+        let state = test_app_state();
+        let user = dev.then(|| ActingUser::new(IdpIdentity::dev(), "dev".to_string()));
+        acp_writes_pull_request(&state, model, agent, user.as_ref()).await
     }
 
-    #[test]
-    fn a_request_that_names_a_model_stays_on_the_api() {
+    #[tokio::test]
+    async fn a_request_without_a_model_on_an_acp_run_is_written_by_the_agent() {
+        assert_eq!(writes(None, &acp_agent(), true).await, Ok(true));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_names_a_model_stays_on_the_api() {
+        assert_eq!(writes(Some("gpt-5.4"), &acp_agent(), true).await, Ok(false));
+    }
+
+    #[tokio::test]
+    async fn a_run_without_an_acp_agent_stays_on_the_api() {
         assert_eq!(
-            acp_writes_pull_request(Some("gpt-5.4"), &acp_agent()),
+            writes(None, &RunAgentSettings::default(), true).await,
             Ok(false)
         );
     }
 
-    #[test]
-    fn a_run_without_an_acp_agent_stays_on_the_api() {
-        assert_eq!(
-            acp_writes_pull_request(None, &RunAgentSettings::default()),
-            Ok(false)
-        );
-    }
-
-    #[test]
-    fn an_acp_agent_on_the_api_backend_does_not_write_it() {
+    #[tokio::test]
+    async fn an_acp_agent_on_the_api_backend_does_not_write_it() {
         let agent = RunAgentSettings {
             backend: None,
             ..acp_agent()
         };
-        assert_eq!(acp_writes_pull_request(None, &agent), Ok(false));
+        assert_eq!(writes(None, &agent, true).await, Ok(false));
     }
 
-    #[test]
-    fn a_broken_acp_command_is_refused() {
+    #[tokio::test]
+    async fn a_run_that_acts_for_nobody_has_the_api_write_it() {
+        assert_eq!(writes(None, &acp_agent(), false).await, Ok(false));
+    }
+
+    #[tokio::test]
+    async fn a_broken_acp_command_is_refused() {
         let agent = RunAgentSettings {
             acp: Some(AcpAgentSettings {
                 command: Some("'unterminated".to_string()),
@@ -750,7 +790,7 @@ mod tests {
             }),
             ..acp_agent()
         };
-        let err = acp_writes_pull_request(None, &agent).unwrap_err();
+        let err = writes(None, &agent, true).await.unwrap_err();
         assert!(err.contains("cannot start an agent"), "{err}");
     }
 

@@ -238,7 +238,7 @@ Enabling the provider alone does not expose any models — until #267 adds auto-
 
 When nothing names a model, a run's stages use the server's **default model**. **Settings > Models** shows it in the **Default model** panel, with where it comes from:
 
-- **saved here**: chosen on the page, from the providers that have a working key. Pick a provider and a model and select **Save**, or select **Set as default** on a row of the models table. **Reset** goes back to the settings file's value, or to the automatic choice.
+- **saved here**: chosen on the page by an [admin](/administration/server-configuration#admins), from the providers that have a working key. Pick a provider and a model and select **Save**, or select **Set as default** on a row of the models table. **Reset** goes back to the settings file's value, or to the automatic choice. Other users see the default and where it comes from, without these controls.
 - **settings.toml**: `[run.model]` in the server's `settings.toml` (or `fabro server start --model/--provider`). A model saved on the page overrides it until the model the file names changes; then the file wins again.
 - **automatic**: nothing names one, so Fabro chooses the default offering on the highest-priority ready provider (the provider labelled **Priority**).
 

@@ -23,4 +23,8 @@ import type { ServerAuthMethod } from './server-auth-method';
 export interface ServerAuthSettings {
     'methods': Array<ServerAuthMethod>;
     'github': ServerAuthGithubSettings;
+    /**
+     * Logins that are admins of this server, whatever the users table says.
+     */
+    'admins'?: Array<string>;
 }

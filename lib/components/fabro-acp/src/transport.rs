@@ -102,11 +102,16 @@ pub trait Transport: Send + Sync {
 }
 
 /// Which environment a host agent starts with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostEnvironment {
     /// A cleared environment with only [`ENV_ALLOWLIST`] carried over, plus
     /// the command's own `env`: the agent sees no secret it was not given.
     Allowlist,
+    /// [`Self::Allowlist`] with `HOME` set to this directory, which the
+    /// caller keeps empty: the agent does not pick up the server account's
+    /// own sign-ins (`~/.claude`, `~/.codex`, `~/.gemini`), only the
+    /// credentials in the command's `env`.
+    AllowlistEmptyHome(PathBuf),
     /// This process's whole environment, plus the command's own `env`.
     Inherit,
 }
@@ -144,13 +149,19 @@ impl Transport for HostTransport {
         // group stops whatever the agent started.
         #[cfg(unix)]
         process.process_group(0);
-        if self.environment == HostEnvironment::Allowlist {
-            process.env_clear();
-            for key in ENV_ALLOWLIST {
-                if let Some(value) = ambient(key) {
-                    process.env(key, value);
+        match &self.environment {
+            HostEnvironment::Allowlist | HostEnvironment::AllowlistEmptyHome(_) => {
+                process.env_clear();
+                for key in ENV_ALLOWLIST {
+                    if let Some(value) = ambient(key) {
+                        process.env(key, value);
+                    }
+                }
+                if let HostEnvironment::AllowlistEmptyHome(home) = &self.environment {
+                    process.env("HOME", home);
                 }
             }
+            HostEnvironment::Inherit => {}
         }
         process.envs(&command.env);
         let mut child = process.spawn().map_err(|source| AcpError::Spawn {

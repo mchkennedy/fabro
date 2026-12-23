@@ -21,6 +21,7 @@ workspace = true
 chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true, optional = true }
 dirs.workspace = true
+fabro-static = { path = "../fabro-static" }
 fabro-util = { path = "../fabro-util" }
 hex.workspace = true
 lithos-llm = { workspace = true, features = ["runtime"] }

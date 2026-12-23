@@ -91,7 +91,7 @@ describe("SettingsAcpAgentsNew route", () => {
     await type("Display name", "Claude");
     await type("Command", "claude-agent-acp --debug");
     await click("Add variable");
-    await type("Key", "ANTHROPIC_API_KEY");
+    await type("Key", "ANTHROPIC_BASE_URL");
     await type("Value", "sk-1");
     await type("Default model", "opus");
     await type("Read-only mode", "plan");
@@ -99,6 +99,8 @@ describe("SettingsAcpAgentsNew route", () => {
 
     expect(created).toEqual([
       {
+        credential_env:   [],
+        credentials:      "per_user",
         id:               "claude",
         display_name:     "Claude",
         description:      null,
@@ -106,7 +108,7 @@ describe("SettingsAcpAgentsNew route", () => {
         model:            "opus",
         reasoning_effort: null,
         read_only_mode:   "plan",
-        env:              { ANTHROPIC_API_KEY: "sk-1" },
+        env:              { ANTHROPIC_BASE_URL: "sk-1" },
       },
     ]);
     expect(textContent(renderer.root)).toContain("edit page");

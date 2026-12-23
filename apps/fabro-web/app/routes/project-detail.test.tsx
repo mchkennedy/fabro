@@ -39,6 +39,7 @@ let renderer: TestRenderer.ReactTestRenderer;
 let teardown: () => void;
 
 mock.module("../lib/queries", () => ({
+  useAuthMe: () => ({ data: undefined }),
   useProject: () => ({ data: project, isLoading: false, error: undefined, mutate: () => Promise.resolve() }),
   useProjectRuns: () => ({
     data: runs,

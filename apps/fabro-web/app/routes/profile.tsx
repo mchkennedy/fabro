@@ -1,4 +1,4 @@
-import { ComputerDesktopIcon, UserCircleIcon } from "@heroicons/react/24/outline";
+import { ComputerDesktopIcon, KeyIcon, UserCircleIcon } from "@heroicons/react/24/outline";
 import { Link, Outlet, useLocation } from "react-router";
 
 export function meta({}: any) {
@@ -26,6 +26,12 @@ const navItems: NavItem[] = [
     href: "/profile/sessions",
     icon: ComputerDesktopIcon,
     match: (p) => p.startsWith("/profile/sessions"),
+  },
+  {
+    name: "ACP credentials",
+    href: "/profile/acp-credentials",
+    icon: KeyIcon,
+    match: (p) => p.startsWith("/profile/acp-credentials"),
   },
 ];
 

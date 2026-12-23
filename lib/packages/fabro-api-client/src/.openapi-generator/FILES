@@ -24,6 +24,7 @@ api/sessions-api.ts
 api/settings-api.ts
 api/system-api.ts
 api/usage-api.ts
+api/users-api.ts
 api/variables-api.ts
 api/workflow-versions-api.ts
 api/workflows-api.ts
@@ -37,7 +38,11 @@ models/acp-agent-option-value.ts
 models/acp-agent-options.ts
 models/acp-agent-settings.ts
 models/acp-agent.ts
+models/acp-credential-mode.ts
+models/acp-credential-status.ts
 models/acp-stdio-config.ts
+models/acting-user.ts
+models/admin-source.ts
 models/agent-error-data.ts
 models/agent-error-kind.ts
 models/agent-event-props.ts
@@ -117,6 +122,7 @@ models/completion-tool-choice.ts
 models/completion-tool-definition-kind.ts
 models/completion-tool-definition.ts
 models/conclusion.ts
+models/confirm-slack-link-request.ts
 models/context-window-breakdown-item.ts
 models/context-window-category.ts
 models/context-window-count-method.ts
@@ -647,6 +653,8 @@ models/server-sandbox-settings.ts
 models/server-scheduler-settings.ts
 models/server-settings.ts
 models/server-storage-settings.ts
+models/server-user-list-response.ts
+models/server-user.ts
 models/server-web-settings.ts
 models/session-detail.ts
 models/session-event-name.ts
@@ -655,6 +663,8 @@ models/session-status.ts
 models/session-summary.ts
 models/session-turn.ts
 models/set-release-carry-over-request.ts
+models/set-user-acp-credentials-request.ts
+models/set-user-admin-request.ts
 models/share-measure.ts
 models/skill-activation-source.ts
 models/skill-summary.ts
@@ -662,11 +672,14 @@ models/slack-app-manifest.ts
 models/slack-channel-list-response.ts
 models/slack-channel.ts
 models/slack-integration-settings.ts
+models/slack-link-list-response.ts
+models/slack-link.ts
 models/slack-project-settings.ts
 models/slack-test-message-result.ts
 models/speed.ts
 models/ssh-access-request.ts
 models/ssh-access-response.ts
+models/stage-backend-fallback.ts
 models/stage-completion.ts
 models/stage-context-window-unavailable-reason.ts
 models/stage-context-window.ts
@@ -735,6 +748,10 @@ models/usage-by-model.ts
 models/usage-model-ref.ts
 models/usage-stage-ref.ts
 models/usage.ts
+models/user-acp-credential-agent.ts
+models/user-acp-credential-list-response.ts
+models/user-acp-credential-slot.ts
+models/user-identity-request.ts
 models/user-response.ts
 models/validate-response.ts
 models/variable-list-response.ts

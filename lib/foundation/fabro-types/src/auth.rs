@@ -27,6 +27,18 @@ impl IdpIdentity {
         Ok(Self { issuer, subject })
     }
 
+    /// The one user of a dev-token sign-in.
+    #[must_use]
+    pub fn dev() -> Self {
+        Self {
+            issuer:  Self::DEV_ISSUER.to_string(),
+            subject: "dev".to_string(),
+        }
+    }
+
+    /// The issuer of the dev-token user's identity.
+    pub const DEV_ISSUER: &'static str = "fabro:dev";
+
     pub fn issuer(&self) -> &str {
         &self.issuer
     }

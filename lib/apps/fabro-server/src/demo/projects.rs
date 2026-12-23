@@ -44,6 +44,7 @@ fn project(id: &str, name: &str, repository: &str) -> Project {
         default_branch: "main".to_string(),
         environment_id: "default".to_string(),
         settings:       ProjectSettings::default(),
+        run_as:         None,
         created_by:     demo_principal(),
         created_at:     at,
         updated_at:     at,

@@ -5,8 +5,8 @@ use lithos_llm::types::{Cost, Usage};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentBackend, DiffSummary, GitRunTarget, InterviewQuestionRecord, Principal, PullRequestLink,
-    RepositoryRef, RunControlAction, RunId, RunSandbox, RunStatus, RunTiming,
+    ActingUser, AgentBackend, DiffSummary, GitRunTarget, InterviewQuestionRecord, Principal,
+    PullRequestLink, RepositoryRef, RunControlAction, RunId, RunSandbox, RunStatus, RunTiming,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +94,10 @@ pub struct Run {
     pub superseded_by:    Option<RunId>,
     #[serde(default)]
     pub retried_from:     Option<RunId>,
+    /// The user the run acts for: who asked for its current start. Its ACP
+    /// stages use this user's credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_user:      Option<ActingUser>,
     pub links:            RunLinks,
 }
 

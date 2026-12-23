@@ -16,13 +16,15 @@ use chrono::Utc;
 use fabro_api::types::AttentionItem;
 use fabro_project::Project;
 use fabro_slack::commands::{CommandKind, SlackCommand};
+use fabro_store::platform_records::ActingUserChange;
 use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
-use fabro_types::{RepositoryProvider, RunId};
+use fabro_types::{Principal, RepositoryProvider, RunId};
 use serde_json::{Value, json};
 use tracing::warn;
 
 use super::handler::projects::{self, ProjectLaunch};
 use super::{AppState, SlackService, github_triggers};
+use crate::slack_links::{LINK_REQUEST_TTL_MINUTES, SlackLinkStore};
 
 /// The most runs a status reply lists.
 const STATUS_RUN_LIMIT: usize = 10;
@@ -32,6 +34,9 @@ const STATUS_RUN_LIMIT: usize = 10;
 pub(crate) struct Reply {
     pub(crate) text:    String,
     pub(crate) started: Option<RunId>,
+    /// Seen by the sender alone (`chat.postEphemeral`): a one-time link must
+    /// not be posted where the channel reads it.
+    pub(crate) private: bool,
 }
 
 impl Reply {
@@ -39,7 +44,25 @@ impl Reply {
         Self {
             text:    text.into(),
             started: None,
+            private: false,
         }
+    }
+
+    fn private(text: impl Into<String>) -> Self {
+        Self {
+            private: true,
+            ..Self::text(text)
+        }
+    }
+}
+
+/// The Slack team and user a command came from.
+fn slack_sender(command: &SlackCommand) -> Option<(&str, &str)> {
+    match &command.actor {
+        Principal::Slack {
+            team_id, user_id, ..
+        } => Some((team_id.as_str(), user_id.as_str())),
+        _ => None,
     }
 }
 
@@ -51,11 +74,22 @@ pub(crate) async fn handle(
 ) {
     let reply = respond(&state, &command).await;
     let blocks = [section(&reply.text)];
-    if let Err(err) = service
-        .client
-        .post_message(&command.channel, &blocks, Some(&command.ts))
-        .await
-    {
+    let posted = match slack_sender(&command) {
+        Some((_, user_id)) if reply.private => {
+            service
+                .client
+                .post_ephemeral(&command.channel, user_id, &blocks, Some(&command.ts))
+                .await
+        }
+        // A private answer to no one is not posted at all.
+        None if reply.private => Ok(()),
+        _ => service
+            .client
+            .post_message(&command.channel, &blocks, Some(&command.ts))
+            .await
+            .map(|_| ()),
+    };
+    if let Err(err) = posted {
         warn!(error = %err, channel = %command.channel, "Replying to a Slack command failed");
     }
 }
@@ -70,8 +104,11 @@ pub(crate) async fn respond(state: &Arc<AppState>, command: &SlackCommand) -> Re
         }
     };
     let kind = command.kind();
-    if kind == CommandKind::Projects {
-        return Reply::text(projects_text(&projects));
+    match kind {
+        CommandKind::Projects => return Reply::text(projects_text(&projects)),
+        CommandKind::Link => return link_reply(state, command).await,
+        CommandKind::Unlink => return unlink_reply(state, command).await,
+        _ => {}
     }
     let Some(project) = projects
         .into_iter()
@@ -92,7 +129,9 @@ pub(crate) async fn respond(state: &Arc<AppState>, command: &SlackCommand) -> Re
         CommandKind::Unknown(text) => {
             Reply::text(format!("I don't know `{text}`.\n\n{}", help_text(&project)))
         }
-        CommandKind::Projects => unreachable!("handled above"),
+        CommandKind::Projects | CommandKind::Link | CommandKind::Unlink => {
+            unreachable!("handled above")
+        }
     }
 }
 
@@ -136,11 +175,26 @@ async fn launch(
         sha: None,
         trigger: "slack",
     };
+    // A run started from Slack acts for the sender's linked Fabro user; an
+    // unlinked sender's run acts for nobody.
+    let linked = match slack_sender(command) {
+        Some((team_id, user_id)) => SlackLinkStore::new(state.db_pool.clone())
+            .user_for(team_id, user_id)
+            .await
+            .unwrap_or_else(|err| {
+                warn!(error = %err, "Reading a Slack user's link failed; the run acts for nobody");
+                None
+            }),
+        None => None,
+    };
+    let unlinked = linked.is_none();
+    let acting_user = ActingUserChange::Set { user: linked };
     let (run_id, response) = projects::launch_project_run(
         Arc::clone(state),
         project,
         launch,
         command.actor.clone(),
+        acting_user,
         HeaderMap::new(),
     )
     .await;
@@ -164,12 +218,75 @@ async fn launch(
     let link = state
         .run_web_url(&run_id)
         .map_or_else(|| format!("`{run_id}`"), |url| format!("<{url}|{run_id}>"));
+    let mut text = format!(
+        "Started `{workflow}` on *{}*: {link}. Updates and questions will be posted in this thread.",
+        project.name
+    );
+    if unlinked {
+        text.push_str(
+            "\nYour Slack user is not linked to a Fabro user, so its ACP stages use the API \
+             agent. Write `@fabro link` to link it.",
+        );
+    }
     Reply {
-        text:    format!(
-            "Started `{workflow}` on *{}*: {link}. Updates and questions will be posted in this thread.",
-            project.name
-        ),
+        text,
         started: Some(run_id),
+        private: false,
+    }
+}
+
+/// `@fabro link`: a one-time link to the web app, seen by the sender alone.
+async fn link_reply(state: &AppState, command: &SlackCommand) -> Reply {
+    let Some((team_id, user_id)) = slack_sender(command) else {
+        return Reply::private("Fabro could not tell which Slack user asked.");
+    };
+    let user_name = match &command.actor {
+        Principal::Slack { user_name, .. } => user_name.as_deref(),
+        _ => None,
+    };
+    let Some(origin) = state
+        .server_settings()
+        .server
+        .web
+        .enabled
+        .then(|| state.canonical_origin().ok())
+        .flatten()
+    else {
+        return Reply::private(
+            "Linking needs Fabro's web app, which is off on this server. Ask an admin.",
+        );
+    };
+    let store = SlackLinkStore::new(state.db_pool.clone());
+    match store.request(team_id, user_id, user_name, Utc::now()).await {
+        Ok(token) => Reply::private(format!(
+            "Open <{}/slack/link?token={token}|this link> while signed in to Fabro to link your \
+             Slack user. Runs you start from Slack will then act for you and use your ACP \
+             credentials. The link works once, for {} minutes.",
+            origin.trim_end_matches('/'),
+            LINK_REQUEST_TTL_MINUTES
+        )),
+        Err(err) => {
+            warn!(error = %err, "Recording a Slack link request failed");
+            Reply::private("Fabro could not make a link. Try again in a moment.")
+        }
+    }
+}
+
+/// `@fabro unlink`: remove the sender's link.
+async fn unlink_reply(state: &AppState, command: &SlackCommand) -> Reply {
+    let Some((team_id, user_id)) = slack_sender(command) else {
+        return Reply::private("Fabro could not tell which Slack user asked.");
+    };
+    match SlackLinkStore::new(state.db_pool.clone())
+        .unlink_slack_user(team_id, user_id)
+        .await
+    {
+        Ok(true) => Reply::private("Your Slack user is no longer linked to a Fabro user."),
+        Ok(false) => Reply::private("Your Slack user was not linked to a Fabro user."),
+        Err(err) => {
+            warn!(error = %err, "Removing a Slack link failed");
+            Reply::private("Fabro could not remove the link. Try again in a moment.")
+        }
     }
 }
 
@@ -199,7 +316,9 @@ fn help_text(project: &Project) -> String {
         "*Fabro on {}*\n\
          • `@fabro status`: active runs and what needs a response\n\
          • `@fabro waiting`: only what needs a response\n\
-         • `@fabro projects`: every project",
+         • `@fabro projects`: every project\n\
+         • `@fabro link`: link your Slack user to your Fabro user, so your runs use your ACP \
+           credentials",
         project.name
     );
     if project.settings.slack.allow_start && !project.settings.trigger_workflows.is_empty() {
@@ -394,6 +513,7 @@ mod tests {
                     environment_id: project.environment_id.clone(),
                     settings,
                 },
+                None,
                 Utc::now(),
             )
             .await
@@ -475,6 +595,65 @@ mod tests {
 
         let help = respond(&fixture.state, &command(CHANNEL, "")).await;
         assert!(help.text.contains("`brief`"), "{}", help.text);
+    }
+
+    async fn acting_login(fixture: &Fixture, run_id: RunId) -> Option<String> {
+        crate::server::run_records::projection(&fixture.state, run_id)
+            .await
+            .unwrap()
+            .expect("the run projects")
+            .acting_user
+            .as_ref()
+            .map(|user| user.login.clone())
+    }
+
+    #[tokio::test]
+    async fn a_linked_slack_user_starts_runs_that_act_for_them() {
+        let fixture = fixture().await;
+        bind(&fixture, |_| {}).await;
+
+        // Unlinked: the run acts for nobody and the reply says how to link.
+        let reply = respond(&fixture.state, &command(CHANNEL, "brief look")).await;
+        let run_id = reply.started.expect(&reply.text);
+        assert!(reply.text.contains("@fabro link"), "{}", reply.text);
+        assert_eq!(acting_login(&fixture, run_id).await, None);
+
+        // `@fabro link` answers the sender alone, in any channel.
+        let link = respond(&fixture.state, &command("C0OTHER", "link")).await;
+        assert!(link.private, "{link:?}");
+        let store = SlackLinkStore::new(fixture.state.db_pool.clone());
+        let alice = fabro_types::ActingUser::new(
+            fabro_types::IdpIdentity::new("https://github.com", "1001").unwrap(),
+            "alice",
+        );
+        let linked = if let Some((_, rest)) = link.text.split_once("/slack/link?token=") {
+            let token = rest.split(['|', '>']).next().unwrap();
+            store.confirm(token, &alice, Utc::now()).await.unwrap()
+        } else {
+            // A server without its web app cannot hand out a link.
+            assert!(link.text.contains("web app"), "{}", link.text);
+            let token = store
+                .request("T1", "U1", Some("ada"), Utc::now())
+                .await
+                .unwrap();
+            store.confirm(&token, &alice, Utc::now()).await.unwrap()
+        };
+        assert!(linked.is_some());
+
+        let reply = respond(&fixture.state, &command(CHANNEL, "brief look again")).await;
+        let run_id = reply.started.expect(&reply.text);
+        assert!(!reply.text.contains("@fabro link"), "{}", reply.text);
+        assert_eq!(
+            acting_login(&fixture, run_id).await.as_deref(),
+            Some("alice")
+        );
+
+        let unlink = respond(&fixture.state, &command(CHANNEL, "unlink")).await;
+        assert!(
+            unlink.private && unlink.text.contains("no longer linked"),
+            "{unlink:?}"
+        );
+        assert_eq!(store.user_for("T1", "U1").await.unwrap(), None);
     }
 
     #[tokio::test]

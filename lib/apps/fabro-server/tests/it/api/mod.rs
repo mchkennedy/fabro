@@ -1,5 +1,8 @@
 mod acp_agents;
+mod acting_user;
+mod admin_settings;
 mod auth_sessions;
+mod automation_owners;
 mod automations;
 mod cli_auth_token;
 mod compression;
@@ -19,4 +22,6 @@ mod sessions;
 mod settings;
 mod system;
 mod tcp;
+mod user_acp_credentials;
+pub(crate) mod users;
 mod variables;

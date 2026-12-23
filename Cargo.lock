@@ -2016,6 +2016,7 @@ version = "0.449.0-nightly.0"
 dependencies = [
  "chrono",
  "fabro-db",
+ "fabro-static",
  "fabro-types",
  "serde",
  "serde_json",
@@ -2131,6 +2132,7 @@ dependencies = [
  "dialoguer",
  "dirs",
  "fabro-acp",
+ "fabro-acp-agent-store",
  "fabro-api",
  "fabro-auth",
  "fabro-build-support",
@@ -2976,6 +2978,7 @@ dependencies = [
  "chrono",
  "clap",
  "dirs",
+ "fabro-static",
  "fabro-types",
  "fabro-util",
  "hex",
@@ -5294,7 +5297,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "petri-attractor-steps"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "globset",
@@ -5325,7 +5328,7 @@ dependencies = [
 [[package]]
 name = "petri-driver"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -5345,7 +5348,7 @@ dependencies = [
 [[package]]
 name = "petri-engine"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "petri-ir",
  "serde",
@@ -5357,7 +5360,7 @@ dependencies = [
 [[package]]
 name = "petri-execution"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5381,7 +5384,7 @@ dependencies = [
 [[package]]
 name = "petri-executor"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "libc",
@@ -5396,7 +5399,7 @@ dependencies = [
 [[package]]
 name = "petri-executor-sandbox"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "petri-executor",
@@ -5418,7 +5421,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "marked-yaml",
  "petri-ir",
@@ -5432,7 +5435,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-attractor"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "minijinja",
  "petri-frontend",
@@ -5449,7 +5452,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-fabro"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "petri-frontend",
  "petri-frontend-attractor",
@@ -5465,7 +5468,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-native"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "petri-frontend",
  "petri-ir",
@@ -5476,7 +5479,7 @@ dependencies = [
 [[package]]
 name = "petri-ir"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "regex",
  "serde",
@@ -5489,7 +5492,7 @@ dependencies = [
 [[package]]
 name = "petri-runtime"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5510,7 +5513,7 @@ dependencies = [
 [[package]]
 name = "petri-steps"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "petri-executor",
@@ -5526,7 +5529,7 @@ dependencies = [
 [[package]]
 name = "petri-store"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -5541,7 +5544,7 @@ dependencies = [
 [[package]]
 name = "petri-testkit"
 version = "0.1.0"
-source = "git+https://github.com/mchkennedy/petri.git?branch=main#e6ed0fb3087c39203961fec7b2c4a71bc066a75a"
+source = "git+https://github.com/mchkennedy/petri.git?rev=e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4#e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4"
 dependencies = [
  "async-trait",
  "petri-driver",

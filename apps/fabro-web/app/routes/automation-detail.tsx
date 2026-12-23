@@ -31,6 +31,7 @@ import { queryKeys } from "../lib/query-keys";
 import { useDataUpdatedAt } from "../hooks/use-data-updated-at";
 import { useTickingNow } from "../lib/time";
 import { formatRelativeTime } from "../lib/format";
+import { AutomationOwner } from "../components/automation-owner";
 import { ColumnPickerButton } from "../components/runs-list/column-picker-button";
 import { FilterButton } from "../components/runs-list/filter-button";
 import {
@@ -176,6 +177,7 @@ function AutomationHeader({ automation }: { automation: Automation }) {
               {automation.description}
             </p>
           ) : null}
+          <AutomationOwner automation={automation} />
           {automation.last_error ? (
             <p className="mt-3 max-w-prose rounded-md border border-coral/20 bg-coral/5 px-3 py-2 text-sm leading-relaxed text-coral">
               Last scheduled run failed: {automation.last_error}

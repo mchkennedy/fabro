@@ -14,13 +14,21 @@
 //! or a file-shaped secret is not a value a command's environment should
 //! carry, so such a name is unknown here.
 //!
+//! A run that acts for a user also answers `acp-user:<agent>:<ENV>`, the
+//! references its ACP agent catalog gives each credential slot, from that
+//! user's stored values as they were when the worker started
+//! ([`VaultSecrets::for_run`]). A value added or removed while the worker
+//! runs takes effect at the run's next start.
+//!
 //! [`SecretProvider::register`] is served: a human gate's sensitive answer
 //! is registered under `answer:<question id>` before its reference is
 //! delivered, and lives as long as the provider, which is the run.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fabro_types::SecretType;
+use fabro_types::acp_availability::user_credential_secret_name;
+use fabro_types::{AcpAgentId, SecretType};
 use fabro_vault::Vault;
 use petri_runtime::executor::{MapSecrets, Masker, Secret, SecretError, SecretProvider};
 
@@ -35,11 +43,35 @@ impl VaultSecrets {
     /// by a running run, as with the legacy runner.
     #[must_use]
     pub fn from_vault(vault: &Vault) -> Self {
+        Self::for_run(vault, &BTreeMap::new())
+    }
+
+    /// A provider over the vault's `Token` entries and the acting user's
+    /// ACP credentials, both as they are now: each stored value answers
+    /// `acp-user:<agent>:<ENV>`.
+    #[must_use]
+    pub fn for_run(
+        vault: &Vault,
+        acting_user_credentials: &BTreeMap<AcpAgentId, BTreeMap<String, String>>,
+    ) -> Self {
+        let credentials = acting_user_credentials
+            .iter()
+            .flat_map(|(agent, values)| {
+                values.iter().map(move |(env, value)| {
+                    (user_credential_secret_name(agent.as_str(), env), value)
+                })
+            })
+            .collect::<Vec<_>>();
         let pairs = vault
             .entries()
             .iter()
             .filter(|(_, entry)| entry.secret_type == SecretType::Token)
             .map(|(name, entry)| (name.as_str(), entry.value.as_str()))
+            .chain(
+                credentials
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            )
             .collect::<Vec<_>>();
         Self::from_pairs(&pairs)
     }
@@ -166,5 +198,29 @@ mod tests {
             "hunter2-hunter2"
         );
         assert!(shared.masker().contains_secret("hunter2-hunter2"));
+    }
+
+    #[test]
+    fn the_acting_users_credentials_answer_their_slot_references_and_are_masked() {
+        let credentials = BTreeMap::from([(
+            AcpAgentId::new("claude".to_string()).expect("an agent id"),
+            BTreeMap::from([(
+                "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+                "alice-token-value".to_string(),
+            )]),
+        )]);
+        let secrets = VaultSecrets::for_run(&vault(), &credentials);
+        let secret = secrets
+            .resolve("acp-user:claude:CLAUDE_CODE_OAUTH_TOKEN")
+            .expect("the slot reference resolves");
+        assert_eq!(secret.expose(), "alice-token-value");
+        assert!(secrets.masker().contains_secret("alice-token-value"));
+        assert!(
+            secrets
+                .resolve("acp-user:other:CLAUDE_CODE_OAUTH_TOKEN")
+                .is_err(),
+            "another agent's slot is not answered"
+        );
+        assert!(secrets.resolve("TOKEN").is_ok(), "the vault still answers");
     }
 }

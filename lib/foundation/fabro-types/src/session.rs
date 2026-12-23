@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::id::ulid_id;
-use crate::{AgentBackend, RunId};
+use crate::{ActingUser, AgentBackend, RunId};
 
 ulid_id!(SessionId);
 ulid_id!(TurnId);
@@ -48,6 +48,11 @@ pub struct RunSessionMetadata {
     /// the backend was, which ran on the API.
     #[serde(default)]
     pub backend:     Option<AgentBackend>,
+    /// Who created an ACP session, whose credentials its agent runs on;
+    /// `None` on API sessions and on ones recorded before sessions had
+    /// owners.
+    #[serde(default)]
+    pub owner:       Option<ActingUser>,
     #[serde(default)]
     pub active_turn: Option<SessionTurn>,
     pub created_at:  DateTime<Utc>,
@@ -64,6 +69,7 @@ impl RunSessionMetadata {
             model: None,
             provider: None,
             backend: None,
+            owner: None,
             active_turn: None,
             created_at: now,
             updated_at: now,

@@ -50,6 +50,7 @@ use fabro_release::{
     is_release_commit,
 };
 use fabro_store::KeyedMutex;
+use fabro_store::platform_records::ActingUserChange;
 use fabro_types::{Principal, PullRequestLink, Run, RunId};
 use fabro_util::error as error_util;
 use futures_util::{StreamExt as _, stream};
@@ -62,6 +63,7 @@ use super::github_triggers::{self, ServerTriggerHost};
 use super::handler::projects::{self, ProjectLaunch};
 use super::handler::{project_setup, usage};
 use super::{ApiError, AppState, StatusCode};
+use crate::server::acting_user;
 
 /// How long GitHub's tags, releases and branch heads are used without asking
 /// again. A push to the repository forgets them at once.
@@ -1745,8 +1747,23 @@ pub(in crate::server) async fn cut(
         sha:      Some(plan.head.clone()),
         trigger:  request.trigger,
     };
-    let (run_id, response) =
-        projects::launch_project_run(Arc::clone(&state), project, launch, actor, headers).await;
+    // A cut on its date (by the engine) acts for whoever planned the
+    // release; anyone else's cut acts for them.
+    let acting_user = match &actor {
+        Principal::System { .. } => ActingUserChange::Set {
+            user: acting_user::release_planner(&plan.record.created_by),
+        },
+        _ => acting_user::start_change(&state, &actor).await,
+    };
+    let (run_id, response) = projects::launch_project_run(
+        Arc::clone(&state),
+        project,
+        launch,
+        actor,
+        acting_user,
+        headers,
+    )
+    .await;
     let Some(run_id) = run_id else {
         return Err(response);
     };

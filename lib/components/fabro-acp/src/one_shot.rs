@@ -3,7 +3,10 @@
 //!
 //! The agent starts on the host in an empty temporary directory from a
 //! cleared environment ([`HostEnvironment::Allowlist`]) plus the `env` its
-//! config names, so it sees no Fabro secret it was not given. The session is
+//! config names and the user's credentials, so it sees no Fabro secret it
+//! was not given. Unless it is meant to use the host's own sign-in, its
+//! `HOME` is another empty directory
+//! ([`HostEnvironment::AllowlistEmptyHome`]). The session is
 //! tool-free by construction: no file system or terminal capability is
 //! advertised and every permission request is rejected ([`RejectAll`]). An
 //! agent may still run tools it never asks about; it runs them in the empty
@@ -16,8 +19,8 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::time;
 
-use crate::command::AcpCommand;
 use crate::error::AcpError;
+use crate::launch::AcpLaunch;
 use crate::session::{AcpEvent, AcpSession, RejectAll, SessionConfig};
 use crate::transport::{HostEnvironment, HostTransport};
 
@@ -30,19 +33,32 @@ pub struct Completion {
     pub model: Option<String>,
 }
 
-/// Send `prompt` to the agent as one turn of a fresh session and return the
-/// text it answered with, within `timeout`. The session is first put on the
-/// model and reasoning effort `command` names; one the agent does not offer
-/// or will not take is a warning, and the turn runs on the agent's own.
+/// Send `prompt` to the agent `launch` starts as one turn of a fresh session
+/// and return the text it answered with, within `timeout`. The session is
+/// first put on the model and reasoning effort its command names; one the
+/// agent does not offer or will not take is a warning, and the turn runs on
+/// the agent's own. The launch's sensitive values (the user's credentials)
+/// are masked in the answer.
 pub async fn complete_text(
-    command: &AcpCommand,
+    launch: &AcpLaunch,
     prompt: &str,
     timeout: Duration,
 ) -> Result<Completion, AcpError> {
+    let command = &launch.command;
     let workspace = tempfile::tempdir()?;
-    let transport = HostTransport::new(workspace.path(), HostEnvironment::Allowlist);
+    // An agent meant to use the host's own sign-in keeps the real `HOME`;
+    // any other gets an empty one, so it runs on the user's credentials in
+    // its `env` and never on the server account's.
+    let home = tempfile::tempdir()?;
+    let environment = if launch.host_sign_in {
+        HostEnvironment::Allowlist
+    } else {
+        HostEnvironment::AllowlistEmptyHome(home.path().to_path_buf())
+    };
+    let transport = HostTransport::new(workspace.path(), environment);
     let mut config = SessionConfig::new(Arc::new(RejectAll));
     config.handshake_timeout = timeout;
+    config.sensitive.clone_from(&launch.sensitive);
     let exchange = async {
         let mut session = AcpSession::start(&transport, command, config).await?;
         for note in session
@@ -102,7 +118,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::ScriptedAcpAgent;
+    use crate::command::AcpCommand;
+    use crate::test_support::{self, ScriptedAcpAgent};
     use crate::transport::ENV_ALLOWLIST;
 
     #[test]
@@ -126,7 +143,7 @@ mod tests {
             .reply("A short title")
             .ask_permission()
             .env("SCRIPTED_MARKER", "from-config");
-        let completion = complete_text(&agent.command(), "Name this run.", Duration::from_secs(20))
+        let completion = complete_text(&agent.launch(), "Name this run.", Duration::from_secs(20))
             .await
             .expect("the agent answers");
         assert_eq!(completion.text, "A short title");
@@ -164,9 +181,13 @@ mod tests {
         let mut command = agent.command();
         command.model = Some("opus".into());
         command.reasoning_effort = Some("extreme".into());
-        let completion = complete_text(&command, "Name this run.", Duration::from_secs(20))
-            .await
-            .expect("an effort the agent does not offer does not fail the turn");
+        let completion = complete_text(
+            &test_support::launch_of(command),
+            "Name this run.",
+            Duration::from_secs(20),
+        )
+        .await
+        .expect("an effort the agent does not offer does not fail the turn");
         assert_eq!(completion.text, "A short title");
         assert_eq!(completion.model.as_deref(), Some("opus"));
         assert_eq!(agent.requests("session/set_config_option"), [json!({
@@ -179,7 +200,7 @@ mod tests {
         let agent = ScriptedAcpAgent::new().hang();
         let started = Instant::now();
         let error = complete_text(
-            &agent.command(),
+            &agent.launch(),
             "Name this run.",
             Duration::from_millis(500),
         )
@@ -192,7 +213,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_that_refuses_the_session_is_an_error() {
         let agent = ScriptedAcpAgent::new().refuse_session("login required");
-        let error = complete_text(&agent.command(), "Name this run.", Duration::from_secs(20))
+        let error = complete_text(&agent.launch(), "Name this run.", Duration::from_secs(20))
             .await
             .expect_err("refused");
         assert!(
@@ -207,13 +228,56 @@ mod tests {
             program: "fabro-no-such-acp-agent".into(),
             ..AcpCommand::default()
         };
-        let error = complete_text(&command, "x", Duration::from_secs(5))
-            .await
-            .expect_err("no such program");
+        let error = complete_text(
+            &test_support::launch_of(command),
+            "x",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("no such program");
         assert!(matches!(error, AcpError::Spawn { .. }), "{error}");
         assert!(
             std::error::Error::source(&error).is_some(),
             "the io cause is kept"
+        );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test compares the agent's HOME with this process's own"
+    )]
+    async fn a_launch_on_a_users_credentials_gets_an_empty_home() {
+        let agent = ScriptedAcpAgent::new().reply("A short title");
+        let mut launch = agent.launch();
+        launch.host_sign_in = false;
+        launch
+            .command
+            .env
+            .insert("SCRIPTED_TOKEN".into(), "user-token".into());
+        launch.sensitive = vec!["user-token".into()];
+        complete_text(&launch, "Name this run.", Duration::from_secs(20))
+            .await
+            .expect("the agent answers");
+        let environment = agent.environment();
+        let home = std::path::PathBuf::from(&environment["HOME"]);
+        assert_ne!(
+            Some(home.as_os_str()),
+            std::env::var_os("HOME").as_deref(),
+            "not the server account's HOME"
+        );
+        assert_eq!(environment["SCRIPTED_TOKEN"], "user-token");
+
+        complete_text(&agent.launch(), "Name this run.", Duration::from_secs(20))
+            .await
+            .expect("the agent answers");
+        assert_eq!(
+            agent
+                .environment()
+                .get("HOME")
+                .map(std::ffi::OsString::from),
+            std::env::var_os("HOME"),
+            "the host's own sign-in keeps the real HOME"
         );
     }
 }

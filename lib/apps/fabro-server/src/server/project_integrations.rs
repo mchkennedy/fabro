@@ -502,6 +502,7 @@ strategy = "token"
                     environment_id: fixture.project.environment_id.clone(),
                     settings,
                 },
+                None,
                 Utc::now(),
             )
             .await

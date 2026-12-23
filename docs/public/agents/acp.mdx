@@ -20,7 +20,7 @@ url = "https://docs-mcp.example.com/mcp"
 
 That block is all the run needs **when the agent's sandbox can reach the Fabro server**. A default install does not allow that: the server listens on a Unix socket (`~/.fabro/fabro.sock`) and runs go in Docker sandboxes, which cannot reach a socket on the host, so Fabro's tools are not attached (the run records why). Have the server listen on TCP and, where needed, give sandboxes its address; see [Network reachability](#network-reachability). Run `fabro doctor` after you write the block; [it says](#check-the-setup-with-fabro-doctor) what is wrong when something is.
 
-The agent itself must already be in the sandbox image, with its credential in the sandbox's environment: see [Build a sandbox image for an ACP agent](/agents/acp-sandbox-image).
+The agent itself must already be in the sandbox image: see [Build a sandbox image for an ACP agent](/agents/acp-sandbox-image). Its account is not the server's: each user stores their own credential for the agent, and a run starts the agent on the credentials of the user it acts for, or runs on the API agent when it cannot ([Per-user credentials](#per-user-credentials)). The block above names the agent by `command`, which suits a server whose only sign-in is the dev token; with GitHub sign-in, name a [catalog agent](#manage-agents-in-the-web-ui) by `id`.
 
 ## What each LLM use does on ACP
 
@@ -29,9 +29,9 @@ The agent itself must already be in the sandbox image, with its credential in th
 | Agent nodes | One ACP session per attempt, in the run's sandbox. The agent gets the run's MCP servers and, with `fabro_tools`, Fabro's run tools. |
 | Prompt nodes and prompted fan-ins | One ACP session per attempt, **tool-free**: no MCP servers, and every permission request is rejected. |
 | Prompt and agent hooks | On the run's agent, with no MCP servers. |
-| Ask Fabro | The run's agent, in its sandbox, with Fabro's two **read-only** run tools ([below](#ask-fabro)). |
+| Ask Fabro | The run's agent, in its sandbox, on the credentials of the user who started the conversation, with Fabro's two **read-only** run tools ([below](#ask-fabro)). |
 | `fabro exec` | An ACP agent on this machine with `[cli.exec.agent.mcps]`; no run tools, since there is no run. See the [CLI reference](/reference/cli#fabro-exec-on-an-acp-agent). |
-| Pull request text and run titles | One tool-free turn on the run's agent. |
+| Pull request text and run titles | One tool-free turn on the run's agent, on the credentials of the user the run acts for; on the API when the agent is not available to them. |
 
 The precedence rules (node, stylesheet, graph, then settings) and the per-node attributes ACP ignores are on the [agents page](/core-concepts/agents#a-default-backend-for-the-run).
 
@@ -128,11 +128,51 @@ The server syncs these into the catalog at startup and within a few seconds of t
 - Removing an entry removes the agent, unless it was edited in the web UI or is the stored default for runs.
 - An entry takes over an agent that already has its ID.
 
-An inline `[run.agent.acp] command` in the server's `settings.toml` also appears in the catalog, under an ID taken from the program name (`claude-acp`). A declared agent with that ID takes its place. See the [server configuration reference](/administration/server-configuration#server-acp-agents-id-section) for every key.
+An inline `[run.agent.acp] command` in the server's `settings.toml` also appears in the catalog, under an ID taken from the program name (`claude-acp`). A declared agent with that ID takes its place. Such an agent has no credential slots, so on a server with GitHub sign-in it never starts until an admin gives it slots or declares `credentials = "none"`; declare the agent instead. See the [server configuration reference](/administration/server-configuration#server-acp-agents-id-section) for every key.
 
 **Default for runs**, at the top of the page, sets the backend and agent that runs use when the project and workflow name none. The stored choice overrides `[run.agent] backend` and the agent in `[run.agent.acp]` from the server's `settings.toml`; **Reset to settings file** removes it. Project and workflow settings still win.
 
-**Detect models**, on an agent's edit page, starts the agent in a short-lived sandbox created from the environment you pick and reads the models, reasoning efforts and session modes it offers. The model, effort and read-only mode fields then become pickers. Detection needs the agent installed in that environment's image, with its credential, as a run does. It can take as long as creating a sandbox takes. The efforts listed are those of the agent's starting model; another model may offer different ones.
+**Detect models**, on an agent's edit page, starts the agent in a short-lived sandbox created from the environment you pick and reads the models, reasoning efforts and session modes it offers. The model, effort and read-only mode fields then become pickers. Detection needs the agent installed in that environment's image, and starts it on **your** credentials, as a run that acts for you would: when the agent is not available to you, detection says so (`422`, `acp_detect_needs_credential`) and starts nothing. Any signed-in user may run it. It can take as long as creating a sandbox takes. The efforts listed are those of the agent's starting model; another model may offer different ones.
+
+## Per-user credentials
+
+An ACP agent signs in with an account, and an account belongs to a person. Fabro therefore keeps no shared credential for an agent: each user stores their own, and the agent starts on the credentials of the user a run acts for.
+
+**Slots.** An admin names, on each catalog agent, the environment variables that carry its credential: `credential_env` in `[server.acp.agents.<id>]`, or **Credentials** on the agent's form. Each name is a slot that users fill. The catalog holds the names, never a value; a slot name may not also be in the agent's `env`, and `env` may not hold a known credential name (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTIGRAVITY_OAUTH_TOKEN`). An agent that needs no account, such as a local model behind ACP, declares `credentials = "none"`.
+
+```toml title="server settings.toml"
+[server.acp.agents.claude]
+command = "claude-agent-acp"
+credential_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
+
+[server.acp.agents.local]
+command = "local-model-acp"
+credentials = "none"
+```
+
+**Your values.** Store yours under **Profile → ACP credentials**, or with the CLI:
+
+```bash
+fabro acp credentials list                                 # each agent's slots, which you set, and whether it starts for you
+fabro acp credentials set claude CLAUDE_CODE_OAUTH_TOKEN   # reads the value from stdin, or prompts
+fabro acp credentials remove claude                        # deletes every value you stored for the agent
+```
+
+No route returns a value, an admin's included. An admin can delete a user's stored values without reading them (`DELETE /api/v1/users/acp-credentials`), for someone who has left.
+
+**When an agent starts for a user.** An agent is available to a user when it declares `credentials = "none"`, or when the user has a value for every one of its slots. One exception keeps a single-user install working: on a server whose only sign-in method is the dev token, an agent with no slots starts for the dev user on the host's own sign-in. An agent written into a workflow or run settings as a `command` or `config` rather than a catalog `id` has no slots, so it starts only in that case.
+
+**Who a run acts for.** A run acts for whoever asked for its current start: the user who created, retried, forked or resumed it; for a child run, its parent's user; for an automation, its [owner](/execution/automations#owners); for a GitHub event, the sender when they are a Fabro user, else the project's [run-as user](/core-concepts/projects#run-as-user); for Slack, the [linked](/integrations/slack#link-your-slack-user) Fabro user. A resume by someone else switches the run to their credentials for the stages that start after it. The run page shows "Running as `<login>`".
+
+**Falling back.** When the agent is not available to the user a run acts for, or the run acts for no one, each ACP stage runs on the API agent instead: the run's `[run.model]`, including a [default model](/core-concepts/models#default-models) an admin saved in **Settings → Models**, or the model the run was launched with, as an API stage naming no model would. Its tokens and cost then count under that API model on the Usage tab, not under `acp:`, and the stage names no account; a retry that changes backend shows its last start. Prompt and agent hooks on ACP fall back to the default hook model. The run page counts those stages and says why, for example "3 stages ran on the API agent (gpt-5.4): alice has no credentials for Claude", and each stage's popover names the account an ACP stage ran as, or its fallback reason. The retry dialog in the web UI, `fabro run` and `fabro resume` warn before you start when the default agent for runs is not available to you; an agent a workflow or node names itself is not checked in advance.
+
+**What the run holds.** The run's settings name the agent and its slots, never a value; the worker reads the acting user's values once when it starts, hands them to the agent's process, and masks them in everything the run records. A credential you change takes effect at the run's next start. On a run in a local sandbox, the agent starts with an empty `HOME`, so the server account's own `~/.claude`, `~/.codex` or `~/.gemini` cannot be picked up, except in the single-user case above.
+
+### Shared credentials
+
+A credential more than one user's runs can reach defeats the rule above. On a server with GitHub sign-in, **Settings → ACP agents** and `fabro doctor` warn when a server secret or an environment's `env` has one of the known credential names, when the server account's home holds `~/.claude`, `~/.codex` or `~/.gemini`, or when `dev-token` is enabled as well. Fabro deletes none of them: a secret may be a real API key that tests in the sandbox need.
+
+**Upgrading.** At startup, Fabro moves each known credential name in an agent's `env` into its slots. On a server whose only sign-in is the dev token, the value becomes the dev user's credential and nothing else changes. With GitHub sign-in, nobody can say whose account it was, so the value is deleted: the server logs a warning per agent, and **Settings → ACP agents** asks each user to connect their own until they do. A value in `settings.toml` is used the same way and the file is left as written.
 
 ## Tools
 
@@ -195,7 +235,7 @@ sandbox_url = "http://host.docker.internal:32276"  # from inside a run sandbox
 
 ## Ask Fabro
 
-Ask Fabro on an ACP run starts the run's agent in the run's sandbox. It gets Fabro's two read-only run tools, `fabro_run_get` and `fabro_run_events`, over MCP with an `mcp:run_inspect` token scoped to this run: it reaches those two tools and nothing else, and cannot read another run. It gets them whether or not `fabro_tools` is on, over the transport `fabro_mcp` picks; `fabro_mcp = "off"` turns them off. The session says in a note whether the tools were attached. Fabro masks the token in everything the session records (the agent's answers, tool calls, errors and its stderr), and restarts a session's agent with a new token before the old one expires.
+Ask Fabro on an ACP run starts the run's agent in the run's sandbox, on the credentials of the user who started the conversation. The conversation is theirs: anyone else's turn is refused (`403`, `session_owner_only`) with a message to start their own conversation. A user to whom the agent is not available gets a conversation on the API. The agent gets Fabro's two read-only run tools, `fabro_run_get` and `fabro_run_events`, over MCP with an `mcp:run_inspect` token scoped to this run: it reaches those two tools and nothing else, and cannot read another run. It gets them whether or not `fabro_tools` is on, over the transport `fabro_mcp` picks; `fabro_mcp = "off"` turns them off. The session says in a note whether the tools were attached. Fabro masks the token in everything the session records (the agent's answers, tool calls, errors and its stderr), and restarts a session's agent with a new token before the old one expires.
 
 Ask Fabro is still **read-only on a best-effort basis**. Fabro answers the agent's permission requests: it allows `read`, `search` and `think`, and the two run tools when the agent names them `mcp__fabro__<tool>` (as `claude-code-acp` does). It rejects everything else. An agent that names its MCP tools another way gets its run-tool requests decided by the kind it reports. An agent that runs a tool without asking is not stopped. Fabro then warns when the workspace changed during a turn. See [Ask Fabro on ACP](/core-concepts/agents#ask-fabro-on-acp) for the rest.
 

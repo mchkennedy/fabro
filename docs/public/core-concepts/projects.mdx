@@ -69,6 +69,12 @@ with a link to the run, or with why nothing started. With label triggers on, lab
 an issue `fabro:<workflow>` starts that workflow with the issue as the request.
 See [GitHub → Project triggers](/integrations/github#project-triggers).
 
+### Run-as user
+
+A run started from GitHub acts for the comment's or label's sender when they have signed in to Fabro with GitHub: its [ACP agent](/agents/acp#per-user-credentials) starts on their credentials. For a sender who has not (a bot, an outside contributor), it acts for the project's **run-as user**, else for nobody, and an ACP agent's stages run on the API agent.
+
+The run-as user starts empty. On the project's GitHub panel, **Run as me** (`PUT /api/v1/projects/{id}/run-as`) makes you the run-as user; you or an admin can clear it (`DELETE`). Nobody can make someone else the run-as user, and it is cleared when someone else changes the project's GitHub trigger settings or allowed workflows. Creating a project does not make you its run-as user.
+
 ## From Slack
 
 Mention the bot in the project's channel:
@@ -78,7 +84,7 @@ Mention the bot in the project's channel:
 @Fabro brief why are checkout errors up this week?
 ```
 
-See [Slack → Projects](/integrations/slack#projects).
+See [Slack → Projects](/integrations/slack#projects). A run started from Slack acts for the Fabro user the sender [linked](/integrations/slack#link-your-slack-user), else for nobody.
 
 ## From a coding agent
 

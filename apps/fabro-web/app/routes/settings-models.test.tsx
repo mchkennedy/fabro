@@ -54,6 +54,7 @@ mock.module("../lib/api-client", () => ({
 }));
 
 const { default: SettingsModels } = await import("./settings-models");
+const { AdminProvider } = await import("../lib/flags");
 mock.restore();
 
 function provider(id: string, overrides: Partial<Provider> = {}): Provider {
@@ -92,12 +93,14 @@ function model(providerId: string, id: string, overrides: Partial<Model> = {}): 
   } as Model;
 }
 
-function render() {
+function render({ admin = true }: { admin?: boolean } = {}) {
   act(() => {
     renderer = TestRenderer.create(
-      <MemoryRouter initialEntries={["/settings/models"]}>
-        <SettingsModels />
-      </MemoryRouter>,
+      <AdminProvider value={admin}>
+        <MemoryRouter initialEntries={["/settings/models"]}>
+          <SettingsModels />
+        </MemoryRouter>
+      </AdminProvider>,
     );
   });
   return textContent(renderer.root);
@@ -239,6 +242,29 @@ describe("SettingsModels route", () => {
     });
 
     expect(updates).toEqual([{ provider: "openai", model: "gpt-5.4-mini" }]);
+  });
+
+  test("shows a non-admin the default without the controls to change it", () => {
+    runDefault = {
+      provider:   "openai",
+      model:      "gpt-5.4",
+      configured: "openai/gpt-5.4",
+      source:     "web",
+      ready:      true,
+      in_use:     { provider: "openai", model: "gpt-5.4" },
+    };
+    const text = render({ admin: false });
+
+    expect(text).toContain("An admin of this server manages the default model for runs.");
+    expect(select("Default provider").props.value).toBe("openai");
+    expect(select("Default model").props.value).toBe("gpt-5.4");
+    expect(select("Default provider").props.disabled).toBe(true);
+    expect(select("Default model").props.disabled).toBe(true);
+    expect(text).toContain("saved here");
+    expect(buttons("Save")).toHaveLength(0);
+    expect(buttons("Reset")).toHaveLength(0);
+    expect(buttons("Set as default")).toHaveLength(0);
+    expect(count(text, "Default for runs")).toBe(1);
   });
 
   test("only usable providers are offered", () => {

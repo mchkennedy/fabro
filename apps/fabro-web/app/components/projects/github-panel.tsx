@@ -17,6 +17,7 @@ import {
   withGithub,
 } from "../../lib/project-settings";
 import { IntegrationGuide } from "./integration-guide";
+import { ProjectRunAsRow } from "./run-as-row";
 import { useSaveProject } from "./use-save-project";
 
 /** GitHub on one project: access, delivery, and the trigger switches. */
@@ -182,6 +183,7 @@ export function GithubPanel({
           }
         />
       </Row>
+      <ProjectRunAsRow project={project} />
       <div className="px-4 py-3">
         <IntegrationGuide guide={githubGuide(triggerWorkflows(project))} />
       </div>

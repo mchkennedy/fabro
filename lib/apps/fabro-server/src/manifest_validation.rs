@@ -67,6 +67,7 @@ fn offline_runtime(run: Option<&RunLayer>) -> RuntimeSpec {
         fabro_home:             None,
         run_tools:              None,
         run_mcp:                None,
+        acp_check:              None,
     }
 }
 

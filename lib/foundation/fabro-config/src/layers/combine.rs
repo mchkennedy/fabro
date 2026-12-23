@@ -95,11 +95,12 @@ impl_combine_or_option!(
 /// that names none sets them for the agent below (or keeps that agent's).
 impl Combine for AcpAgentSettings {
     fn combine(self, other: Self) -> Self {
-        let (command, config, id, model, reasoning_effort) = if self.names_agent() {
+        let (command, config, id, catalog_id, model, reasoning_effort) = if self.names_agent() {
             (
                 self.command,
                 self.config,
                 self.id,
+                self.catalog_id,
                 self.model,
                 self.reasoning_effort,
             )
@@ -108,6 +109,7 @@ impl Combine for AcpAgentSettings {
                 other.command,
                 other.config,
                 other.id,
+                other.catalog_id,
                 self.model.or(other.model),
                 self.reasoning_effort.or(other.reasoning_effort),
             )
@@ -116,6 +118,7 @@ impl Combine for AcpAgentSettings {
             command,
             config,
             id,
+            catalog_id,
             model,
             reasoning_effort,
             read_only_mode: self.read_only_mode.or(other.read_only_mode),

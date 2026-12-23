@@ -144,6 +144,8 @@ async fn an_agent_is_created_listed_read_replaced_and_deleted_by_revision() {
             "description": "Anthropic's agent.",
             "command": ["claude-code-acp", "--flag"],
             "env_keys": ["AGENT_HOME", "AGENT_TOKEN"],
+            "credential_env": [],
+            "credentials": "per_user",
             "model": "opus",
             "reasoning_effort": "high",
             "read_only_mode": "plan",
@@ -339,6 +341,40 @@ async fn an_invalid_agent_is_refused_with_what_is_wrong() {
         detail(&bad_path).starts_with("invalid acp agent id"),
         "{bad_path}"
     );
+}
+
+// An account credential is each user's own: a definition that puts one in
+// the shared env is refused, and names the slot to use instead.
+#[tokio::test]
+async fn a_known_credential_in_the_shared_env_is_refused_at_save() {
+    let (app, _dir) = app();
+    let mut body = agent_body("claude");
+    body["env"] = json!({ "ANTHROPIC_API_KEY": "sk-shared" });
+    let answer = send(
+        &app,
+        Method::POST,
+        "/acp-agents",
+        None,
+        Some(&body),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(detail(&answer).contains("ANTHROPIC_API_KEY"), "{answer}");
+    assert!(!answer.to_string().contains("sk-shared"), "{answer}");
+
+    let mut body = agent_body("claude");
+    body["credential_env"] = json!(["ANTHROPIC_API_KEY"]);
+    let created = send(
+        &app,
+        Method::POST,
+        "/acp-agents",
+        None,
+        Some(&body),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(created["credential_env"], json!(["ANTHROPIC_API_KEY"]));
+    assert_eq!(created["credentials"], json!("per_user"));
 }
 
 #[tokio::test]

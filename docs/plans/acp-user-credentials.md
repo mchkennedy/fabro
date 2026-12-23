@@ -4,7 +4,9 @@ Spec: none. The requirements are in this plan.
 
 Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
 reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
-of 2026-12-22 (see Owner decisions). Not built.
+of 2026-12-22 (see Owner decisions). Built on `feat/acp-user-credentials`:
+all steps done (phases 0 to 6, steps 0 to 18). Not pushed; the Petri
+`[patch]` still points at the local fork branch (see Step 7).
 
 ## Problem
 
@@ -901,4 +903,500 @@ in Assumptions 2 and 5 to 8.
 
 ## Deviations
 
-Filled in during implementation.
+### Phase 0 (step 0): what the code says
+
+Fabro, section 4:
+
+- `StartRequested` has exactly two writers outside tests, as the plan says:
+  `queue_run` (`handler/lifecycle.rs:143`) and `relaunch`
+  (`server/petri_runs.rs:803`). The other hits are test assertions
+  (`fabro-server/src/petri_runs.rs`) and readers.
+- `queue_run` is called by `queue_run_start` and by the two lineage paths
+  (`lineage.rs:183`, `:344`). `queue_run_start` is called by `start_run`, the
+  automation scheduler, the automation API trigger and `launch_project_run`.
+  `launch_project_run` has one caller the table does not list:
+  **a release rollback** (`releases/rollback.rs:240`), started by a signed-in
+  user through the releases routes. It falls under the table's first row (a
+  signed-in user acts for themselves), so no new rule is needed.
+- Approving a child run (`approve_run`) moves it from pending to runnable and
+  writes no `StartRequested`, so it keeps the acting user its `queue_run`
+  wrote (the parent's), as the plan says.
+
+Petri, section 7:
+
+- The hook kinds that run on ACP are `prompt` and `agent`
+  (`hooks/executors.rs:158`, `:161`); both have an API form
+  (`HookKind::Prompt { model }`, `HookKind::Agent`), so no hook kind needs
+  the `FailedOpen` refusal.
+- Admission freezes a fallback plan only for API nodes
+  (`steps/src/admission.rs:85`). An ACP node that falls back therefore runs
+  with no frozen plan, and the agent and prompt steps build their own from
+  `model`, `provider`, `reasoning_effort` and `fallbacks`
+  (`fallback::plan_for_stage`), which works without admission's catalog.
+  So the fallback route is three values the lowering writes onto an ACP node
+  beside the agent's own, and `fallbacks` (which `fallbacks::write` already
+  writes for every node).
+- Both the agent step (`agent.rs`) and the prompt step (`prompt.rs:309`)
+  take their config by value and choose the backend near the top of `run`.
+  The check is therefore made there, once per stage attempt, before either
+  backend is set up: on `UseApi` the step rewrites its own config to the API
+  backend with the fallback route and carries on down the API path it already
+  has; on `Start` it keeps the environment to apply in `spawn_acp`. This is
+  the same decision at the same moment as "in `spawn_acp`", without threading
+  a second backend through `Session::open`.
+
+### Step 3: credential slots and the upgrade
+
+- The `user_acp_credentials` table and `UserAcpCredentialStore` came in
+  step 3, not step 4: seeding `dev` from an agent's `env` and from
+  `settings.toml` needs somewhere to put the value. Step 4 adds the
+  availability function and the routes over the store.
+- A known name in `env` is refused on every write (create, replace, a
+  `settings.toml` entry once its credentials are split off) but not when a
+  stored row is loaded, so a database from before slots still loads and the
+  upgrade can move it.
+- The upgrade lives in `fabro-acp-agent-store`
+  (`migrations/2026122201_shared_credentials_to_slots.rs`, removal deadline
+  2027-06-30) and runs at the end of every `settings.toml` reconciliation,
+  at startup and on reload: it changes nothing the second time.
+- A `settings.toml` entry's known names are split off before its
+  fingerprint is taken, so the fingerprint never holds a value. `dev` is
+  seeded when the entry is written (its fingerprint changed), and never over
+  a value `dev` already stored; on a server with GitHub sign-in the value is
+  dropped with a warning at every pass, since the file is not Fabro's to
+  rewrite.
+- The `AcpAgent` response gained `credential_env` and `credentials`, so the
+  one server test that compares a whole agent response
+  (`tests/it/api/acp_agents.rs`) now lists them. No run-level dev-token ACP
+  test changed.
+- The web fixtures keep `ANTHROPIC_API_KEY` as an ordinary env key until the
+  agent form moves it to the Credentials section in step 5.
+
+### Step 4: availability and the routes
+
+- `acp_availability` lives in `fabro-types` (`acp_availability.rs`), not in
+  the store crate, so that the worker and the Petri adapters can call it
+  without the store. It is a pure function over the agent's fields, the
+  acting user, that user's stored values for the agent and
+  `dev_token_only`; an inline agent is `None`. A `none` agent is available
+  even with no acting user.
+- The status on the wire is `AcpCredentialStatus` (`available` or a reason),
+  a `fabro-types` enum reused through `with_replacement`.
+- The admin's delete takes `{ issuer, subject }` (`UserIdentityRequest`)
+  and answers 204, without saying how many values it deleted.
+- A value of only whitespace is refused (422), as a name that is not a slot.
+
+### Step 5: profile page, agent form, CLI
+
+- The CLI reads a value from stdin, or from a hidden prompt when stdin is a
+  terminal; it takes no value argument, so the value stays out of shell
+  history. `remove` (alias `rm`) deletes every value for the agent.
+- The agent form takes slot names in one text field, separated by spaces or
+  commas, beside an "Account" select for `per_user` or `none`; the slot field
+  is hidden for `none`.
+- The web tests that used `ANTHROPIC_API_KEY` as an ordinary env key now use
+  `ANTHROPIC_BASE_URL`, since the server refuses the former in `env`.
+- Step 1 added `fabro user` without updating the top-level help snapshot
+  (`tests/it/cmd/fabro.rs`); this step updates it for `user` and `acp`.
+
+### Step 6: the acting user
+
+- `queue_run` resolves the acting user itself from the `Principal` it
+  already takes (`server/acting_user.rs`, `start_change`), rather than every
+  caller resolving it and passing it in: a user acts for themselves, a
+  worker for its parent run's acting user, anything else for nobody. Phase 4
+  adds the automation owner, GitHub sender, Slack link and release planner as
+  inputs to the same resolver.
+- The record field is `RunLifecycleRecord.acting_user:
+  Option<ActingUserChange>`, with `ActingUserChange` tagged by `change`
+  (`set` with an optional `user`, or `unchanged`). A record without it
+  folds as unchanged.
+- The acting user at create is not resolved yet: its only reader is the run
+  title's ACP path, which is step 15.
+- `RunProjection` grew enough that the projector's pass future passed
+  clippy's `large_futures` limit; `Projector::project_run` now boxes the
+  pass (`project_run_pass`).
+- "Running as" is a cell of the run summary panel, shown only when the run
+  acts for someone.
+
+### Step 7: the check in Petri
+
+Built on the Petri worktree branch `fabro/acp-user-credentials` (commits
+`f072bd01`, `efaf4734`), which Fabro reaches through a temporary
+`[patch]` of path entries in its own commit, in place of a fork bump. The
+owner must push that branch and pin it before merging.
+
+- The check is made at the top of the agent and prompt steps, once per
+  attempt, as Phase 0 found, not inside `spawn_acp`. On `UseApi` the step
+  clears its `acp` value too, since the API path refuses a config that
+  still names an agent.
+- The account is a new progress event, `attractor.acp.account { node,
+  firing, attempt, agent, account }`, emitted when the host admits the
+  agent, rather than a field on an existing event: no existing ACP event is
+  emitted exactly once per start. The fallback event is
+  `agent.backend.fallback { node, firing, attempt, agent, reason, model }`.
+  `agent` is the catalog id when there is one, else the agent's program.
+- The fallback route is the launch's model and provider, else the graph's
+  `default_model` and `default_provider`, else `[run.model]`, with
+  `[run.model]`'s effort and the fallback chains: what an API node naming no
+  model gets. A refused stage with no route fails with `acp_unavailable`;
+  the lowering always writes one, so only a graph lowered before this
+  change can hit that.
+- Hooks are not given the run's `SecretProvider`. The hook service has no
+  handle on the run's secrets (they belong to the runtime, set after
+  `register`), so instead the host's `Start.env` carries every value the
+  hook's agent needs: it is applied over the agent's own environment, so it
+  replaces a slot's `$secret` reference of the same name, and the hook's
+  output is masked over those values. Fabro's check (step 9) must therefore
+  put the slot values, not only `HOME`, into `Start.env`; for a step they
+  duplicate what the reference resolves to, which is harmless.
+- A refused ACP hook runs as the API hook of its kind on the default hook
+  model (`haiku`), not on a fallback route: hooks are lowered as settings,
+  with no route beside them. Hooks emit neither the account nor the fallback
+  event; their record already names the backend each hook ran on.
+- Petri's own tests need the sandbox-driver plugins
+  (`PETRI_SANDBOX_HOST_PLUGIN`, `PETRI_SANDBOX_DOCKER_PLUGIN`, as
+  `mise run test` sets them) and `--all-features`; without them 180 of the
+  changed crates' tests fail on the base commit too.
+
+### Step 8: references, `catalog_id`, the launch spec, the snapshot
+
+- The catalog Petri is handed takes its slots from a new
+  `AcpAgentCatalogEntry.credential_env`, and writes each as
+  `{ "$secret" = "acp-user:<agent>:<ENV>" }`. The name is built and parsed in
+  `fabro-types` (`acp_availability::user_credential_secret_name`).
+- `AcpAgentSettings.catalog_id` is set by the resolver for a catalog
+  reference and kept with the agent when layers combine. A `catalog_id`
+  written by hand in a settings file is not refused; nothing reads it until
+  Phase 5, which should treat it as the resolver's only.
+- `dev_token_only` reaches the worker as a hidden `--dev-token-only` flag of
+  `__run-worker`, set from `WorkerLaunchSpec`.
+- The worker reads the acting user's values and the agent catalog straight
+  from the server's SQLite, as it already reads the vault
+  (`fabro-cli/src/commands/run/acp_snapshot.rs`); `fabro-cli` gains
+  `fabro-acp-agent-store` and `fabro-db` as dependencies. The in-process path
+  reads the same through `AppStores.user_acp_credentials`. Either way a
+  failure to read fails the run before it starts.
+
+### Step 9: the worker's check
+
+- The check is `fabro_petri::acp_admission::AcpCheck`, a field of
+  `RuntimeSpec` (`acp_check`) that the worker and the in-process path fill
+  from the snapshot they take at start; admission, `check` and the offline
+  validation leave it unset and start no agent.
+- It puts the slot values in `Start.secret_env` (masked by Petri) as well as
+  leaving the references for `VaultSecrets::for_run` to resolve, since an ACP
+  hook has no run secrets (step 7). For a stage the two agree.
+- An agent whose catalog id is no longer in the catalog (deleted after the
+  run was admitted) is treated as inline.
+- The host's-own-sign-in case keeps the real `HOME`: a `per_user` agent with
+  no slots (which `acp_availability` admits only for `dev` on a
+  dev-token-only server) and an inline agent for that same user. A `none`
+  agent on the host gets the empty `HOME`. The empty directory is
+  `acp-home` under the run's scratch directory, created on first use; if it
+  cannot be created the stage runs on the API.
+- The larger `RunProjection` and `AcpAgentSettings` pushed five futures past
+  clippy's `large_futures` limit (`lineage.rs` fork and rewind, `fabro run
+  diff`, `fabro run wait`, `fabro dump`); they are boxed.
+
+
+### Step 10: the projection, the notices
+
+- The account lives on `StageProjection.credential_login` (and the API's
+  `RunStage`), not on `StageModelUsage`: `provider_used` is rebuilt by
+  several later events in the stage, which would drop it. The account and
+  the fallback clear each other, so a retried stage shows its last start.
+- `StageBackendFallback { agent, reason, model }` is one canonical type in
+  `fabro-types`, reused by `fabro-api` through `with_replacement`, and
+  carries the API model the stage ran on (the notice's "(claude-sonnet)").
+- The end-to-end check of a resolved slot, the empty `HOME`, the account and
+  a fallback is `fabro-petri/tests/acp_credentials.rs`, over the scripted
+  ACP agent (which now records the keys named in `ACP_ENV_RECORD_KEYS`);
+  the server scenario on the API twin is not written.
+- The web has no launch form and no resume button. The warning before a run
+  is on the retry dialog, which starts a run acting for the viewer; the
+  notice wording is shared in `app/lib/acp-fallback.ts`.
+- `fabro run` (unless detached) and `fabro resume` (unless `--json`) print
+  the warning on stderr before the start request, from
+  `GET /settings/run-agent` and `GET /user/acp-credentials`; a server that
+  cannot answer gets no line. It names the default agent only: a workflow or
+  node that names another agent is not checked before the run.
+
+### Step 11: automation owners
+
+- The owner is `Automation.owner: Option<ActingUser>`, the same type as a
+  run's acting user, stored in three nullable columns
+  (`2026122301_automation_owners.sql`) and outside the revision.
+- `queue_run` and `queue_run_start` now take the `ActingUserChange` from
+  their caller, as section 4 says, instead of resolving it from the
+  principal themselves (step 6's shortcut): the scheduler passes the owner,
+  every other caller `acting_user::start_change` of its principal.
+- `AutomationStore::replace` takes the editor's identity and keeps the owner
+  in the same `UPDATE` only when they match, then reads it back in the same
+  transaction. The environment-selector migration replaces as the owner, so
+  it keeps the owner; it is not an edit by someone else.
+- `dev` is made the owner of unowned automations by the settings
+  reconciliation on a dev-token-only server, at startup and on reload. On
+  such a server a cleared owner therefore returns to `dev` at the next
+  reconciliation; `dev` is the only user there.
+- "Run as me" in the edit form takes the owner with a second request after
+  the replace, not in the same request. The detail page shows "Runs as"
+  with "Run as me" or "Clear". The warning checks the viewer's own
+  credentials only: another owner's are not readable.
+
+### Step 12: GitHub senders, the project's run-as user, release cuts
+
+- `launch_project_run` takes the `ActingUserChange` from its caller, as
+  `queue_run_start` does since step 11. A GitHub trigger resolves it with
+  `acting_user::github_sender`; a Slack command, a rollback and a user's
+  project run still pass `start_change` of their principal (Slack changes in
+  step 13).
+- The sender's numeric id is `TriggerEvent.sender_id`, from `/sender/id` in a
+  webhook and `GitHubUser.id` (new, optional) in a polled comment or event.
+  It is looked up in `users` as the identity `https://github.com` and that
+  id, and the run acts for that row's login.
+- The project's run-as user is `Project.run_as: Option<ActingUser>`, in three
+  nullable columns (`2026122302_project_run_as.sql`) outside the revision,
+  with `PUT`/`DELETE /projects/{id}/run-as`. `ProjectStore::replace` takes
+  the editor and clears it when someone else changes `settings.github` or
+  `trigger_workflows`; a rename by someone else keeps it. The web control is
+  a row of the project's GitHub panel.
+- A release cut acts for its planner only when the engine cuts it on its
+  date (`Principal::System`); a cut or promotion by a user acts for that
+  user, as before. A release the cadence planned (`created_by` is the
+  engine) acts for nobody. `CutRequest` is unchanged: `cut` decides from its
+  actor and the record.
+
+### Step 13: Slack links
+
+- `user_slack_links` (`2026122303_user_slack_links.sql`) also stores the
+  Slack user's name and the Fabro user's login, so a run started from Slack
+  acts for the linked user without a second lookup and the profile page can
+  name the Slack user. The one-time links are rows of
+  `slack_link_requests`, keyed by the SHA-256 of a random 32-byte token, so
+  a database read does not hand out a working link; they expire after ten
+  minutes and are deleted when used.
+- The store is `fabro-server`'s `slack_links::SlackLinkStore`, beside
+  `SlackThreadStore`, made from the shared pool where it is used.
+- `@fabro link` and `@fabro unlink` work in any channel Fabro is in and are
+  answered with `chat.postEphemeral` (new `SlackClient::post_ephemeral`).
+  Without the web app there is no link to hand out, and the reply says so.
+- The confirmation page (`/slack/link?token=…`) says "Link the Slack user
+  who asked for this link to `<login>`?" and names the Slack user only after
+  confirming: reading the token's Slack user before confirming would need a
+  route the plan does not list.
+- `DELETE /user/slack-link` removes every link of the caller; the profile
+  page's Slack panel (on the ACP credentials page) lists them with Unlink.
+- A Slack-started run acts for the linked user; an unlinked sender's run
+  acts for nobody and the reply in the thread says to write `@fabro link`.
+
+### Step 14: `acp_launch` and Ask Fabro's owners
+
+- `acp_launch` is in `fabro-acp` (`launch.rs`), not `fabro-acp-agent-store`:
+  it returns an `AcpCommand`, which `fabro-acp` owns, and the worker already
+  depends on `fabro-acp`. It is pure: it takes the agent's settings, the
+  catalog fields its `catalog_id` names, the user, that user's values and
+  `dev_token_only`, so the server (live catalog, stored values) and the
+  worker (the run's snapshot) can both call it. The server's wrapper is
+  `server/acp_launch.rs` (`for_user`).
+- `Launch::Acp` carries `AcpLaunch { command, sensitive, account,
+  host_sign_in }`: the slot values are already in `command.env`, and
+  `host_sign_in` tells a host caller to keep the real `HOME`. The rule is the
+  one `fabro_petri::acp_admission` applies, including an inline agent
+  starting only for `dev` on a dev-token-only server.
+- The owner is on `SessionCreatedProps.owner` and the session record
+  (`RunSessionMetadata.owner`, `SessionDetail` through it), not a new
+  column: a session's record is its events.
+- A session recorded before owners has none. On a dev-token-only server it
+  is `dev`'s, so existing installs keep their conversations; on any other
+  server no one can continue it (403 `session_owner_only`, which says to
+  start a new conversation).
+- The credentials are read when the session's agent starts (its first turn,
+  or a restart), not when the session is created, so a credential the owner
+  removes stops their next agent start (`agent_unavailable`).
+- Ask Fabro's agent on a `local` sandbox gets the run's empty `HOME`
+  (`acp-home` under the run's scratch directory) unless it is meant to use
+  the host's own sign-in, as the run's stages do.
+- Web: the Ask Fabro panel forgets a cached session on 403 as it does on
+  404, so a viewer who reopens someone else's cached session starts their
+  own on the next turn. It does not otherwise show the owner: each viewer
+  creates their own session, so the panel only meets another's through a
+  shared browser.
+
+### Step 15: run title and pull request text
+
+- `complete_text` (the one-shot turn behind both) takes an `AcpLaunch`
+  rather than an `AcpCommand`, and masks the launch's sensitive values in
+  the answer. `PrWriter::Acp` and `TitleBackend::Acp` hold the launch.
+- The title acts for whoever created the run, resolved at create with the
+  section 4 resolver (`ActingUserInput::from_principal`), since the run has
+  not started and its projection acts for nobody. A worker creating a child
+  run passes the parent run's acting user; an automation or a webhook names
+  nobody, so its run's title is written on the API.
+- Server pull request text: a request without a model goes to the agent only
+  when it starts for the run's acting user (the projection's), else it is
+  recorded on the API with the catalog's default model. A creation recorded
+  on the ACP backend whose acting user has since lost the agent fails with a
+  message to request it again (which then goes to the API); it does not
+  silently switch backends, since the creation record names its backend.
+- Worker: the decision is made once when the worker starts, over the same
+  snapshot the stage check reads (`AcpSnapshot::launch`), and handed to
+  `GitHubPublisher::for_run` as `acp`. The supervisor's and the handler's
+  writer-choice unit tests now pass `dev` as the acting user on the
+  dev-token-only test server; their assertions are unchanged.
+
+### Step 16: detection and host one-shots
+
+- The new variant is `HostEnvironment::AllowlistEmptyHome(PathBuf)`: the
+  allowlist with `HOME` set to a directory the caller keeps empty.
+  `HostEnvironment` is no longer `Copy`. `complete_text` (run title, pull
+  request text) uses it with a fresh empty directory unless the launch is
+  on the host's own sign-in, which keeps `Allowlist` and the real `HOME`.
+- Detection decides through `acp_launch` too, with settings naming the
+  catalog agent by `catalog_id`, so it starts the agent exactly as a run
+  acting for the requester would. A requester for whom the agent is
+  unavailable gets 422 with code `acp_detect_needs_credential` and a
+  message pointing at the profile page; the reason (`no_credentials`,
+  `agent_has_no_slots`) is in the message. On a `local` environment an
+  agent not on the host's own sign-in gets an empty `HOME` for the
+  detection, put in the command's `env` (the host sandbox's process takes
+  it from there).
+- Detection still needs only a signed-in user, not `ServerConfigure`: it
+  stores what the agent offers but does not change the agent's revision.
+  The plan does not say otherwise.
+
+### Step 17: the banner and the diagnostics
+
+- What the upgrade discarded is remembered in a new table,
+  `acp_shared_credential_discards` (`2026122304_…`), one row per agent with
+  no value, deleted with the agent. Both the stored-agent upgrade and the
+  `settings.toml` pass on a GitHub sign-in server write it. The banner is
+  driven by `shared_value_discarded` on each `GET /user/acp-credentials`
+  entry: Settings → ACP agents names the agents for which it is true and
+  the viewer's status is not `available`, so it goes away per viewer once
+  they connect.
+- The diagnostic is one check, "Shared ACP credentials", in a new "ACP
+  agents" section of the server diagnostics, which `fabro doctor` already
+  shows. "A server secret" is read as a vault secret (Settings → Secrets),
+  which runs can reach; the server's own process secrets are not ACP
+  credentials. The home check looks for `~/.claude`, `~/.codex` and
+  `~/.gemini` directories in the server process's home. On a server without
+  GitHub sign-in the check passes and says why.
+- Settings → ACP agents reads the same check from a new route,
+  `GET /settings/acp-shared-credentials` (a `DiagnosticsCheck`), beside
+  `/settings/run-agent`, rather than running every diagnostic (which probes
+  providers and can be slow). It is under `/settings`, not `/acp-agents`, so
+  it cannot shadow an agent's id.
+
+### Phase 6: the fallback scenario test
+
+- Written: `fabro-server` `tests/it/scenario/acp_fallback.rs`, in process
+  against the OpenAI twin, no Docker. A run whose default agent is the
+  catalog agent `claude` (one slot), started by `alice` with no
+  credentials, succeeds; its `work` stage reached the twin on the run's
+  `[run.model]` and its projection carries `backend_fallback` with
+  `no_credentials` and agent `claude`. A second test does the same for a
+  node that names its agent inline (`backend="acp"`, `acp.command=…`):
+  `inline_agent`.
+- An agent written as a command in the server's `[run.agent.acp]` is not
+  inline at run time: reconciliation turns it into a catalog agent
+  (`per_user`, no slots), so on a server with GitHub sign-in its stages fall
+  back with `agent_has_no_slots` until an admin gives it a slot or marks it
+  `credentials = "none"`. The test file says so; the owner may want the
+  docs to say it too (step 18 does).
+- The `no_acting_user` case (an automation with no owner) is not repeated
+  here: the scheduler test of step 11 proves such a run acts for nobody,
+  and `fabro-petri`'s check tests prove nobody falls back with that reason.
+- `tests/it/api/users.rs` became `pub(crate)` so the scenario reuses its
+  sign-in helpers.
+
+### Step 18: docs and changelog
+
+- `docs/public/reference/cli.mdx` is generated (`cargo dev docs refresh`,
+  checked in CI by `cargo dev docs check`), so `fabro user` and
+  `fabro acp credentials` were added by regenerating it, not by hand.
+- `docs/internal/user-flags-plan.md` already had its section from step 1;
+  it is unchanged here.
+- `acp-sandbox-image.mdx` now stores the token in the user's slot with
+  `fabro acp credentials set` and names the agent by `id`. The smoke test's
+  `test -n "$CLAUDE_CODE_OAUTH_TOKEN"` check is gone: the value reaches the
+  agent's process, not the container, so a command stage cannot see it. The
+  environment-secret setup is kept as the single-user (dev-token-only) case.
+- `server-configuration.mdx` also gained `credential_env` and `credentials`
+  in the `[server.acp.agents.<id>]` table.
+- The changelog page is `2026-12-22.mdx`, added to the December group of
+  `docs.json`.
+- The phase 6 clippy run found two slips of earlier commits, fixed in a
+  separate commit: step 17 added `shared_value_discarded` without updating
+  the `fabro-cli` test fixture in `run/start.rs` (so `fabro-cli`'s tests did
+  not compile between `2d13a86d2` and the fix), and the fallback scenario
+  test used `unwrap()`.
+
+### Merge with the default model and usage stats branches
+
+- Merged `feat/acp-usage-stats` (which carries `feat/default-model-setting`)
+  with `--no-ff`. Conflicts were resolved keeping both sides: both new
+  stores in `AppStores` and in the reconciliation harness; the run model
+  default reconciled before the declared ACP agents, as on its branch; both
+  sets of routes in `real_routes`; both notes in the scripted agent's header;
+  in the sandbox image guide, the per-user credential line and the usage
+  branch's sentence on ACP cost; in the worker's publisher, the default model
+  branch's `run_model_selector` beside this branch's precomputed ACP launch,
+  and both branches' tests.
+- Migrations: the default model branch owns `2026122201_run_model_default`,
+  so this branch's are now `2026122202_users.sql` and
+  `2026122203_acp_agent_credentials.sql`; `2026122301` to `2026122304` are
+  unchanged. The merge commit itself still had the duplicate prefix (it
+  compiles; the migrator refuses it at runtime); the next commit renames.
+  `fabro-acp-agent-store`'s startup migration
+  (`2026122201_shared_credentials_to_slots.rs`) is a module the store calls
+  directly, not a versioned sqlx migration, so its name cannot collide and
+  is kept. A database created by an earlier build of this branch recorded
+  `2026122201` as `users` and will be refused; delete it.
+- The default model for runs is server configuration, so `PUT` and `DELETE
+  /settings/run-model` now require `Permission::ServerConfigure` (403
+  documented); `GET` stays open to every signed-in user. Settings → Models
+  shows a non-admin the "An admin of this server manages…" line, the
+  default and its source in disabled selects, and no Save, Reset or "Set as
+  default". The CLI has no command that sets the default (`fabro model
+  list` only marks it), so only the docs changed there: `models.mdx`, the
+  admin lists in `server-configuration.mdx` and `security.mdx`, and the
+  changelog. Demo mode still shows the controls; its router has no `PUT`.
+- Petri is pinned to `e5b89725ede8dcbc2f3f2e2a6fe42c0dc39750d4`, the head
+  of the fork's `fabro/acp-credentials-and-boat` (this branch's admission
+  check plus the Boat branch's linked sandbox backend); `Cargo.lock` changed
+  only in the Petri source lines. Nothing in Fabro needed changing to
+  compile: Fabro never matches `SandboxBackend` exhaustively, and it sets
+  sandbox options field by field on Petri's defaults, so `linked` stays
+  `None`. `fabro_petri::engine::backend` maps only `local`, `docker` and
+  `daytona`; any other kind, a linked provider included, is refused with
+  `UnsupportedProvider`. A unit test and a doc comment say so, for the Boat
+  branch to replace.
+- Agreement of the three features:
+  - A stage that fell back runs on an API route, and its usage row goes
+    under that model (`GET /runs/{id}/usage`), with no `acp` row in "By
+    model" and no account; the fallback scenario test now checks this for
+    an agent node and a prompt node. An admitted ACP stage goes under
+    `acp:<model>` with its account (`fabro-petri`'s `acp_credentials`).
+  - Found and fixed: a retry that changes backend kept the earlier
+    attempt's identity in one direction. An attempt that fell back set the
+    API model; a retry admitted on ACP whose agent names no model only
+    fills an empty model, so the stage showed alice's account beside the
+    API model. `attractor.acp.account` now replaces a non-ACP model with
+    the ACP identity, and `agent.backend.fallback` drops an ACP model and an
+    ACP `provider_used`, so the usage row, the account, the fallback and
+    the popover all describe the last start (unit tests in
+    `projection/progress.rs`, both event orders).
+  - The API model: a refused start falls back to the run's `[run.model]`,
+    which carries the default model saved in Settings → Models (new
+    scenario test: the file names `gpt-5.4-mini`, the saved default
+    `openai/gpt-5.4` is what the twin receives). The fallback event names
+    the model as the settings do, so it is qualified when saved from the
+    web. Ask Fabro on the API and the server's pull request text already
+    went through `default_model()` (`default_model_for(..).in_use` and
+    `pull_request_text_model`, with its "no LLM model is available" 400)
+    once the ACP launch says `Api`; the worker's pull request text uses the
+    run's settings (`run_model_selector`, which joins provider and name)
+    and then the catalog's default, as the default model branch left it:
+    the worker cannot reach `AppState`. Run titles keep the small model,
+    which that branch left out of scope.

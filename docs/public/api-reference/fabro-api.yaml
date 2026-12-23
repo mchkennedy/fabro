@@ -13,6 +13,8 @@ tags:
     description: External provider callbacks and integration endpoints
   - name: Auth
     description: Browser authentication
+  - name: Users
+    description: The users of the server and who is an admin
   - name: Runs
     description: Run management operations
   - name: Automations
@@ -4573,6 +4575,75 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/automations/{id}/owner:
+    put:
+      operationId: takeAutomationOwner
+      tags: [Automations]
+      summary: Run an automation as me
+      description: |
+        Makes the caller the automation's owner, the user its scheduled runs
+        act for: their ACP stages use the owner's own credentials. Nobody can
+        make someone else the owner. Not an edit: the revision does not change.
+      parameters:
+        - $ref: "#/components/parameters/AutomationId"
+      responses:
+        "200":
+          description: Automation with the caller as its owner
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        "404":
+          description: Automation not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: clearAutomationOwner
+      tags: [Automations]
+      summary: Clear an automation's owner
+      description: |
+        Clears the automation's owner, for the owner or an admin. Its
+        scheduled runs then act for nobody and run their ACP stages on the API
+        agent. Not an edit: the revision does not change.
+      parameters:
+        - $ref: "#/components/parameters/AutomationId"
+      responses:
+        "200":
+          description: Automation with no owner
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        "403":
+          description: The caller is neither the owner nor an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Automation not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/automations/{id}:
     get:
       operationId: retrieveAutomation
@@ -4836,6 +4907,15 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateMcpServerRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "201":
           description: MCP server created
           headers:
@@ -4942,6 +5022,15 @@ paths:
             schema:
               $ref: "#/components/schemas/ReplaceMcpServerRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: MCP server replaced
           headers:
@@ -5014,6 +5103,15 @@ paths:
         - $ref: "#/components/parameters/McpServerId"
         - $ref: "#/components/parameters/IfMatch"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: MCP server deleted
         "400":
@@ -5098,6 +5196,15 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateAcpAgentRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "201":
           description: ACP agent created
           headers:
@@ -5204,6 +5311,15 @@ paths:
             schema:
               $ref: "#/components/schemas/ReplaceAcpAgentRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: ACP agent replaced
           headers:
@@ -5276,6 +5392,15 @@ paths:
         - $ref: "#/components/parameters/AcpAgentId"
         - $ref: "#/components/parameters/IfMatch"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: ACP agent deleted
         "400":
@@ -5334,6 +5459,9 @@ paths:
         reads the models, reasoning efforts and session modes it offers, stores
         them on the agent and returns the updated definition. The sandbox is
         removed afterwards. This can take as long as creating a sandbox takes.
+        The agent starts on the caller's own credentials for it, as a run
+        acting for them would; a caller without them gets 422 with the code
+        `acp_detect_needs_credential`.
       parameters:
         - $ref: "#/components/parameters/AcpAgentId"
       requestBody:
@@ -5371,7 +5499,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: The sandbox could not be created, or the agent did not start or answer; the error detail says which
+          description: >-
+            The caller has no credentials for the agent
+            (`acp_detect_needs_credential`), the sandbox could not be created,
+            or the agent did not start or answer; the error detail says which
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -5388,6 +5519,26 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/settings/acp-shared-credentials:
+    get:
+      operationId: checkAcpSharedCredentials
+      tags: [ACP Agents]
+      summary: Check for shared ACP credentials
+      description: >-
+        On a server with GitHub sign-in, warns about each ACP account
+        credential more than one person can reach: a server secret or an
+        environment's `env` with a known credential name, an agent sign-in
+        in the server account's home (`~/.claude`, `~/.codex`, `~/.gemini`),
+        and the dev token enabled beside GitHub sign-in. The same check is in
+        the server diagnostics. It reads names only, never a value.
+      responses:
+        "200":
+          description: The check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiagnosticsCheck"
 
   /api/v1/settings/run-agent:
     get:
@@ -5423,6 +5574,15 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateRunAgentDefaultRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: Default run agent stored
           content:
@@ -5462,6 +5622,15 @@ paths:
       summary: Reset the default run agent
       description: Removes the stored default so `settings.toml` applies again.
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: Stored default removed
         "500":
@@ -5508,7 +5677,7 @@ paths:
         Stores the default model for runs. The pair is resolved against the
         listed providers and stored by its canonical ids. The stored value
         overrides `[run.model]` in `settings.toml` until the model the file
-        names changes.
+        names changes. Only an admin may set it.
       requestBody:
         required: true
         content:
@@ -5540,6 +5709,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: The model does not resolve, or its provider has no working credential
           headers:
@@ -5562,12 +5740,21 @@ paths:
       operationId: resetRunModelDefault
       tags: [Models]
       summary: Reset the default model for runs
-      description: Removes the stored default so `settings.toml`, or the automatic choice, applies again.
+      description: Removes the stored default so `settings.toml`, or the automatic choice, applies again. Only an admin may reset it.
       responses:
         "204":
           description: Stored default removed
         "401":
           description: Authentication required
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not an admin of the server
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -5625,6 +5812,15 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateEnvironmentRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "201":
           description: Environment created
           content:
@@ -5731,6 +5927,15 @@ paths:
             schema:
               $ref: "#/components/schemas/ReplaceEnvironmentRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: Environment replaced
           headers:
@@ -5803,6 +6008,15 @@ paths:
         - $ref: "#/components/parameters/EnvironmentId"
         - $ref: "#/components/parameters/IfMatch"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: Environment deleted
         "400":
@@ -6362,6 +6576,234 @@ paths:
 
   # ── Secrets ──────────────────────────────────────────────────────────
 
+  /api/v1/users:
+    get:
+      operationId: listUsers
+      tags: [Users]
+      summary: List the server's users
+      description: |
+        Every identity that has signed in, and whether it is an admin and why.
+        Admin only.
+      responses:
+        "200":
+          description: The users
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerUserListResponse"
+        "403":
+          description: The caller is not an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/user/slack-link:
+    get:
+      operationId: listUserSlackLinks
+      tags: [Users]
+      summary: List your Slack links
+      description: |
+        The Slack users linked to you. A run one of them starts from Slack
+        acts for you and uses your ACP credentials.
+      responses:
+        "200":
+          description: Your Slack links
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackLinkListResponse"
+    delete:
+      operationId: deleteUserSlackLinks
+      tags: [Users]
+      summary: Remove your Slack links
+      description: Removes every Slack user linked to you.
+      responses:
+        "204":
+          description: Your Slack links were removed
+
+  /api/v1/user/slack-link/confirm:
+    post:
+      operationId: confirmUserSlackLink
+      tags: [Users]
+      summary: Confirm a Slack link
+      description: |
+        Links the Slack user a one-time link was made for (`@fabro link`) to
+        you. A link works once, for ten minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmSlackLinkRequest"
+      responses:
+        "200":
+          description: The Slack user is linked to you
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackLink"
+        "422":
+          description: The link was used, has expired or is not one Fabro made
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/user/acp-credentials:
+    get:
+      operationId: listUserAcpCredentials
+      tags: [Users]
+      summary: List your ACP credentials
+      description: |
+        Every ACP agent in the catalog, the credential slots it names, which
+        of them you have set, and whether the agent can start for you. Never
+        returns a value.
+      responses:
+        "200":
+          description: Your credentials, by agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserAcpCredentialListResponse"
+
+  /api/v1/user/acp-credentials/{id}:
+    put:
+      operationId: setUserAcpCredentials
+      tags: [Users]
+      summary: Set your credentials for an ACP agent
+      description: |
+        Stores your values for some or all of the agent's credential slots,
+        replacing values of the same names and keeping the others. Values are
+        never returned.
+      parameters:
+        - $ref: "#/components/parameters/AcpAgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetUserAcpCredentialsRequest"
+      responses:
+        "200":
+          description: The agent's slots and status after the change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserAcpCredentialAgent"
+        "404":
+          description: No ACP agent has that id
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A name is not one of the agent's slots, or a value is empty
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteUserAcpCredentials
+      tags: [Users]
+      summary: Disconnect an ACP agent
+      description: Deletes every value you stored for the agent.
+      parameters:
+        - $ref: "#/components/parameters/AcpAgentId"
+      responses:
+        "204":
+          description: Deleted (or nothing was stored)
+
+  /api/v1/users/acp-credentials:
+    delete:
+      operationId: deleteUserAcpCredentialsForUser
+      tags: [Users]
+      summary: Delete a user's ACP credentials
+      description: |
+        Deletes every ACP credential the identity stored, without reading any:
+        for someone who has left. The identity is in the body because an
+        issuer is a URL. Admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserIdentityRequest"
+      responses:
+        "204":
+          description: Deleted (or nothing was stored)
+        "403":
+          description: The caller is not an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/users/admin:
+    put:
+      operationId: setUserAdmin
+      tags: [Users]
+      summary: Grant or revoke admin
+      description: |
+        Grants or revokes a user's admin row. The identity is in the body
+        because an issuer is a URL. The last admin by row cannot be revoked
+        unless `[server.auth] admins` names someone. Admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetUserAdminRequest"
+      responses:
+        "200":
+          description: The user after the change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerUser"
+        "403":
+          description: The caller is not an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No user has that identity
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The user is the last admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/secrets:
     get:
       operationId: listSecrets
@@ -6387,6 +6829,15 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateSecretRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "200":
           description: Secret stored
           content:
@@ -6413,6 +6864,15 @@ paths:
             schema:
               $ref: "#/components/schemas/DeleteSecretRequest"
       responses:
+        "403":
+          description: The caller is not an admin of the server
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "204":
           description: Secret deleted
         "400":
@@ -6956,6 +7416,75 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "502":
           description: The repository could not be fetched
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{id}/run-as:
+    put:
+      operationId: takeProjectRunAs
+      tags: [Projects]
+      summary: Run a project's GitHub-started runs as me
+      description: |
+        Makes the caller the user the project's GitHub-started runs act for
+        when the sender is not a Fabro user (a bot, an outside contributor).
+        Nobody can name someone else. Not an edit: the revision does not
+        change.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: Project with the caller as its run-as user
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "404":
+          description: Project not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: clearProjectRunAs
+      tags: [Projects]
+      summary: Clear a project's run-as user
+      description: |
+        Clears the project's run-as user, for that user or an admin. GitHub
+        runs by senders who are not Fabro users then act for nobody.
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: Project with no run-as user
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "403":
+          description: The caller is neither the run-as user nor an admin
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -9941,6 +10470,7 @@ components:
         - provider
         - demoMode
         - flags
+        - is_admin
       properties:
         user:
           $ref: "#/components/schemas/AuthSessionUser"
@@ -9949,6 +10479,12 @@ components:
           example: dev-token
         demoMode:
           type: boolean
+        is_admin:
+          type: boolean
+          description: |
+            The user is an admin of the server: they may change the ACP
+            agents, the default agent for runs, environments, the MCP server
+            catalog and server secrets.
         flags:
           type: array
           description: |
@@ -9960,6 +10496,189 @@ components:
           items:
             type: string
           example: ["releases.plan", "releases.cut", "releases.approve", "releases.rollback", "releases.manage", "releases.integration_branches"]
+
+    ServerUser:
+      description: A user of the server.
+      type: object
+      required: [issuer, subject, login, is_admin, admin_source, first_seen_at]
+      properties:
+        issuer:
+          type: string
+          example: https://github.com
+        subject:
+          type: string
+          example: "583231"
+        login:
+          type: string
+          example: octocat
+        is_admin:
+          type: boolean
+        admin_source:
+          $ref: "#/components/schemas/AdminSource"
+        first_seen_at:
+          type: string
+          format: date-time
+
+    AdminSource:
+      description: |
+        Why a user is an admin: `row` (granted, or the first GitHub user to
+        sign in), `settings` (named in `[server.auth] admins`), or `none`.
+      type: string
+      enum: [none, row, settings]
+
+    ServerUserListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServerUser"
+
+    UserIdentityRequest:
+      type: object
+      additionalProperties: false
+      required: [issuer, subject]
+      properties:
+        issuer:
+          type: string
+        subject:
+          type: string
+
+    AcpCredentialStatus:
+      description: |
+        Whether an ACP agent can start for a user: `available`, or why it
+        cannot, in which case a run's stage uses the API agent instead.
+        `no_acting_user`: nobody acts for the run. `no_credentials`: the user
+        has not set every slot. `agent_has_no_slots`: the agent needs an
+        account but names no slot. `inline_agent`: the agent is an inline
+        command, not a catalog agent.
+      type: string
+      enum:
+        - available
+        - no_acting_user
+        - no_credentials
+        - agent_has_no_slots
+        - inline_agent
+
+    UserAcpCredentialSlot:
+      type: object
+      additionalProperties: false
+      required: [name, set, updated_at]
+      properties:
+        name:
+          type: string
+          example: CLAUDE_CODE_OAUTH_TOKEN
+        set:
+          type: boolean
+          description: Whether you stored a value for this slot.
+        updated_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When you last set it, or null.
+
+    UserAcpCredentialAgent:
+      type: object
+      additionalProperties: false
+      required: [agent_id, display_name, credentials, slots, status, shared_value_discarded]
+      properties:
+        agent_id:
+          type: string
+          example: claude
+        display_name:
+          type: string
+          example: Claude
+        credentials:
+          $ref: "#/components/schemas/AcpCredentialMode"
+        slots:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserAcpCredentialSlot"
+        status:
+          $ref: "#/components/schemas/AcpCredentialStatus"
+        shared_value_discarded:
+          type: boolean
+          description: >-
+            Whether the upgrade to per-user credentials discarded a shared
+            account credential this agent had, on a server with GitHub
+            sign-in where nothing said whose account it was. Settings → ACP
+            agents asks a viewer to connect their own while it is true and
+            their status is not `available`.
+
+    SlackLink:
+      description: A Slack user linked to you. Runs they start from Slack act for you.
+      type: object
+      additionalProperties: false
+      required:
+        - team_id
+        - slack_user_id
+        - linked_at
+      properties:
+        team_id:
+          type: string
+          example: T0123
+        slack_user_id:
+          type: string
+          example: U0456
+        slack_user_name:
+          type: string
+          example: ada
+        linked_at:
+          type: string
+          format: date-time
+
+    SlackLinkListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SlackLink"
+
+    ConfirmSlackLinkRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+      properties:
+        token:
+          type: string
+          description: The token of the one-time link `@fabro link` handed out.
+
+    UserAcpCredentialListResponse:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserAcpCredentialAgent"
+
+    SetUserAcpCredentialsRequest:
+      type: object
+      additionalProperties: false
+      required: [values]
+      properties:
+        values:
+          type: object
+          description: Values by slot name. Stored and never returned.
+          additionalProperties:
+            type: string
+
+    SetUserAdminRequest:
+      type: object
+      required: [issuer, subject, admin]
+      properties:
+        issuer:
+          type: string
+        subject:
+          type: string
+        admin:
+          type: boolean
 
     AuthSessionsResponse:
       type: object
@@ -10527,6 +11246,13 @@ components:
           example: dependency-update
         workflow_source:
           $ref: "#/components/schemas/AutomationGitWorkflowSource"
+        owner:
+          $ref: "#/components/schemas/ActingUser"
+          description: |
+            The user its scheduled runs act for, whose own credentials their
+            ACP stages use. Absent when it has none: those stages run on the
+            API agent. Creating an automation makes the creator its owner; an
+            edit by anyone else clears it.
         triggers:
           type: array
           items:
@@ -10709,6 +11435,12 @@ components:
           example: default
         settings:
           $ref: "#/components/schemas/ProjectSettings"
+        run_as:
+          $ref: "#/components/schemas/ActingUser"
+          description: |
+            The user its GitHub-started runs act for when the sender is not a
+            Fabro user. Absent when nobody took it. Cleared when someone else
+            changes the project's GitHub trigger settings.
         created_by:
           $ref: "#/components/schemas/Principal"
         created_at:
@@ -13084,6 +13816,8 @@ components:
         - description
         - command
         - env_keys
+        - credential_env
+        - credentials
         - model
         - reasoning_effort
         - read_only_mode
@@ -13130,11 +13864,27 @@ components:
           description: Environment variable names configured for the agent process.
           items:
             type: string
+        credential_env:
+          type: array
+          description: Names of the agent's credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+          items:
+            type: string
+          example: ["CLAUDE_CODE_OAUTH_TOKEN"]
+        credentials:
+          $ref: "#/components/schemas/AcpCredentialMode"
         detected:
           oneOf:
             - $ref: "#/components/schemas/AcpAgentOptions"
             - type: "null"
           description: What the agent offered when its options were last detected, or null when they never were.
+
+    AcpCredentialMode:
+      description: Whether an ACP agent needs each user's own account credentials (`per_user`) or none (`none`, for an agent that signs in another way).
+      type: string
+      enum:
+        - per_user
+        - none
+      default: per_user
 
     AcpAgentOptions:
       description: The models, reasoning efforts and session modes an ACP agent offered when started in a sandbox.
@@ -13248,9 +13998,17 @@ components:
           example: plan
         env:
           type: object
-          description: Environment variables for the agent process. Values are stored and never returned.
+          description: Environment variables for the agent process. Values are stored and never returned. A known account credential is refused here; name it in `credential_env`.
           additionalProperties:
             type: string
+        credential_env:
+          type: array
+          description: Names of the agent's credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+          items:
+            type: string
+          example: ["CLAUDE_CODE_OAUTH_TOKEN"]
+        credentials:
+          $ref: "#/components/schemas/AcpCredentialMode"
 
     ReplaceAcpAgentRequest:
       description: Request body for replacing an ACP agent definition. The path id is authoritative.
@@ -13288,9 +14046,17 @@ components:
           example: plan
         env:
           type: object
-          description: Environment variables for the agent process. Values are stored and never returned.
+          description: Environment variables for the agent process. Values are stored and never returned. A known account credential is refused here; name it in `credential_env`.
           additionalProperties:
             type: string
+        credential_env:
+          type: array
+          description: Names of the agent's credential slots, the account credentials each user stores for themselves and that a run gets from the user who started it.
+          items:
+            type: string
+          example: ["CLAUDE_CODE_OAUTH_TOKEN"]
+        credentials:
+          $ref: "#/components/schemas/AcpCredentialMode"
         preserve_env_keys:
           type: array
           description: Names of stored environment variables to keep with their stored values. A name also present in `env` takes the new value. Stored variables named in neither are removed.
@@ -14250,6 +15016,14 @@ components:
             Where the session's turns run: `api` (a model through Fabro's
             provider API) or `acp` (the run's ACP agent, in the run's
             sandbox). Absent or null on sessions created on the API.
+        owner:
+          oneOf:
+            - $ref: "#/components/schemas/ActingUser"
+            - type: "null"
+          description: >-
+            Who created an ACP session: its agent runs on their credentials,
+            so only they can submit turns to it. Null on API sessions and on
+            sessions created before sessions had owners.
         active_turn:
           oneOf:
             - $ref: "#/components/schemas/SessionTurn"
@@ -14344,6 +15118,12 @@ components:
             Where the session's turns run: `api` (a model through Fabro's
             provider API) or `acp` (the run's ACP agent, in the run's
             sandbox). Absent or null on sessions created on the API.
+        owner:
+          oneOf:
+            - $ref: "#/components/schemas/ActingUser"
+            - type: "null"
+          description: >-
+            Who created an ACP session; only they can submit its turns.
         active_turn:
           oneOf:
             - $ref: "#/components/schemas/SessionTurn"
@@ -16653,6 +17433,22 @@ components:
         - watchdog
         - timeout
 
+    ActingUser:
+      description: |
+        The user a run acts for: who asked for its current start. Its ACP
+        stages use this user's own credentials. Absent when nobody acts for
+        the run.
+      type: object
+      required:
+        - identity
+        - login
+      properties:
+        identity:
+          $ref: "#/components/schemas/IdpIdentity"
+        login:
+          type: string
+          example: alice
+
     IdpIdentity:
       type: object
       required:
@@ -17794,9 +18590,34 @@ components:
             totals across every prompt it ran. `activity` reads `running` on
             stages recorded before `agent.processing.end` was kept; `state` is
             the authority on whether the stage is done.
+        credential_login:
+          type: string
+          description: >-
+            The login whose credentials the stage's ACP agent ran on. Absent
+            for an agent that claims no account and for every non-ACP stage.
+        backend_fallback:
+          $ref: "#/components/schemas/StageBackendFallback"
         state:
           $ref: "#/components/schemas/StageState"
           description: Lifecycle state of the stage projection.
+
+    StageBackendFallback:
+      description: >-
+        Why a stage that named an ACP agent ran on the API agent instead: the
+        agent it named (its catalog id, else its program), why that agent
+        could not start for the run's acting user (`no_credentials`,
+        `no_acting_user`, `agent_has_no_slots`, `inline_agent`), and the API
+        model it ran on.
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        agent:
+          type: string
+        reason:
+          type: string
+        model:
+          type: string
 
     StageToolBatchProjection:
       description: >
@@ -19175,6 +19996,8 @@ components:
         parent_id:
           type: ["string", "null"]
           description: Current orchestration parent run ID, if linked.
+        acting_user:
+          $ref: "#/components/schemas/ActingUser"
         spec:
           $ref: "#/components/schemas/RunSpec"
         web_url:
@@ -19435,6 +20258,8 @@ components:
         retried_from:
           type: ["string", "null"]
           description: Source run ID when this run was created by manual retry.
+        acting_user:
+          $ref: "#/components/schemas/ActingUser"
         links:
           $ref: "#/components/schemas/RunLinks"
 
@@ -20679,6 +21504,13 @@ components:
             - $ref: "#/components/schemas/StageModelUsage"
             - type: "null"
           description: Provider, model, and request controls recorded for the latest stage attempt.
+        credential_login:
+          type: string
+          description: >-
+            The login whose credentials the stage's ACP agent ran on. Absent
+            for an agent that claims no account and for every non-ACP stage.
+        backend_fallback:
+          $ref: "#/components/schemas/StageBackendFallback"
         started_at:
           type: ["string", "null"]
           format: date-time
@@ -21752,6 +22584,11 @@ components:
             $ref: "#/components/schemas/ServerAuthMethod"
         github:
           $ref: "#/components/schemas/ServerAuthGithubSettings"
+        admins:
+          type: array
+          description: Logins that are admins of this server, whatever the users table says.
+          items:
+            type: string
 
     ServerAuthMethod:
       type: string

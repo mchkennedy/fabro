@@ -144,6 +144,14 @@ export function RunSummaryPanelView({
           )}
         </Cell>
 
+        {run?.acting_user ? (
+          <Cell label="Running as">
+            <span className="text-sm text-fg" title="Its ACP stages use this user's own credentials">
+              {run.acting_user.login}
+            </span>
+          </Cell>
+        ) : null}
+
         <Cell label="Changes">
           {runLoading ? (
             <Skeleton widthClass="w-32" />

@@ -534,7 +534,9 @@ fn mebibytes(size: Size) -> u64 {
 }
 
 /// The sandbox backend for Fabro's provider kind; `None` for a kind Petri
-/// does not serve.
+/// does not serve. Petri's `SandboxBackend::Linked` (a provider the host
+/// registers, such as Boat) is not wired on this branch: no kind maps to it,
+/// so a run on such a provider is refused with `UnsupportedProvider`.
 pub(crate) fn backend(provider: &SandboxProviderKind) -> Option<SandboxBackend> {
     if *provider == SandboxProviderKind::LOCAL {
         Some(SandboxBackend::Host)
@@ -652,6 +654,24 @@ async fn write_receipt(run_dir: &std::path::Path, receipt: &petri_execution::Int
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_host_docker_and_daytona_kinds_have_a_backend() {
+        assert_eq!(
+            backend(&SandboxProviderKind::LOCAL),
+            Some(SandboxBackend::Host)
+        );
+        assert_eq!(
+            backend(&SandboxProviderKind::DOCKER),
+            Some(SandboxBackend::Docker)
+        );
+        assert_eq!(
+            backend(&SandboxProviderKind::DAYTONA),
+            Some(SandboxBackend::Daytona)
+        );
+        let boat = SandboxProviderKind::try_new("boat").expect("a provider kind");
+        assert_eq!(backend(&boat), None, "a linked provider is not wired here");
+    }
 
     fn outcome_with(status: RunStatus, failure: Option<&str>, complete: bool) -> RunOutcome {
         RunOutcome {

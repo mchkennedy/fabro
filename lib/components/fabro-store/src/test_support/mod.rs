@@ -209,6 +209,13 @@ pub(crate) async fn sqlite_auth_session_store() -> (tempfile::TempDir, AuthSessi
 }
 
 #[cfg(test)]
+pub(crate) async fn sqlite_user_store() -> (tempfile::TempDir, crate::UserStore) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::UserStore::new(sqlite_test_pool(directory.path()).await);
+    (directory, store)
+}
+
+#[cfg(test)]
 pub(crate) async fn sqlite_auth_code_store() -> (tempfile::TempDir, AuthCodeStore) {
     let directory = tempfile::tempdir().unwrap();
     let store = AuthCodeStore::new(sqlite_test_pool(directory.path()).await);

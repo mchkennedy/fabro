@@ -846,6 +846,55 @@ fn issue_test_user_token() -> String {
     )
 }
 
+/// An `Authorization` header value for the GitHub user `login` with the
+/// numeric id `subject`, for tests that need several users; the test router
+/// otherwise signs every request in as the dev-token user.
+#[must_use]
+pub fn test_github_user_bearer(subject: &str, login: &str) -> String {
+    let key = auth::derive_jwt_key(TEST_SESSION_SECRET.as_bytes())
+        .expect("test jwt signing key should derive");
+    let token = auth::issue(
+        &key,
+        "https://fabro.test",
+        &auth::JwtSubject {
+            identity:    IdpIdentity::new("https://github.com", subject)
+                .expect("test identity should be valid"),
+            login:       login.to_string(),
+            name:        login.to_string(),
+            email:       format!("{login}@example.com"),
+            avatar_url:  String::new(),
+            user_url:    String::new(),
+            auth_method: AuthMethod::Github,
+        },
+        ChronoDuration::days(3650),
+    );
+    format!("Bearer {token}")
+}
+
+/// Server settings that sign in with the dev token and GitHub, allowing
+/// `logins` through GitHub; `extra` is appended to the TOML.
+#[must_use]
+pub fn test_multi_user_server_settings(logins: &[&str], extra: &str) -> ServerSettings {
+    let allowed = logins
+        .iter()
+        .map(|login| format!("\"{login}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    ServerSettingsBuilder::from_toml(&format!(
+        r#"
+_version = 1
+
+[server.auth]
+methods = ["dev-token", "github"]
+{extra}
+
+[server.auth.github]
+allowed_usernames = [{allowed}]
+"#
+    ))
+    .expect("multi-user test server settings should resolve")
+}
+
 /// A bearer token for a user who signed in with GitHub, where the test router
 /// otherwise signs every request in as the dev-token user.
 #[cfg(test)]

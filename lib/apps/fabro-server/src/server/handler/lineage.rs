@@ -38,6 +38,7 @@ use super::super::{
 };
 use super::lifecycle::{ArchiveAction, queue_run, run_archive_operation, run_response};
 use super::runs::run_provenance;
+use crate::server::acting_user;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -91,7 +92,7 @@ async fn fork_run(
         Ok(target) => target,
         Err(err) => return err.into_response(),
     };
-    match fork_at(state.as_ref(), id, actor, ForkKind::Fork, target).await {
+    match Box::pin(fork_at(state.as_ref(), id, actor, ForkKind::Fork, target)).await {
         Ok(outcome) => (
             StatusCode::OK,
             Json(api::ForkResponse {
@@ -118,7 +119,15 @@ async fn rewind_run(
         Ok(target) => target,
         Err(err) => return err.into_response(),
     };
-    let outcome = match fork_at(state.as_ref(), id, actor.clone(), ForkKind::Rewind, target).await {
+    let outcome = match Box::pin(fork_at(
+        state.as_ref(),
+        id,
+        actor.clone(),
+        ForkKind::Rewind,
+        target,
+    ))
+    .await
+    {
         Ok(outcome) => outcome,
         Err(err) => return err.into_response(),
     };
@@ -180,7 +189,16 @@ async fn retry_run(
         .await
         .map_err(workflow_operation_error)?;
         let projection = run_records::require_projection(state.as_ref(), new_run_id).await?;
-        queue_run(state.as_ref(), new_run_id, &projection, false, actor).await?;
+        let acting_user = acting_user::start_change(state.as_ref(), &actor).await;
+        queue_run(
+            state.as_ref(),
+            new_run_id,
+            &projection,
+            false,
+            actor,
+            acting_user,
+        )
+        .await?;
         Ok::<_, ApiError>(new_run_id)
     }
     .await;
@@ -341,7 +359,8 @@ async fn fork_at(
     // The fork continues as a run left in flight does: queued in resume
     // mode, on the projection its seeded records folded to.
     let projection = run_records::require_projection(state, new_run_id).await?;
-    queue_run(state, new_run_id, &projection, true, actor).await?;
+    let acting_user = acting_user::start_change(state, &actor).await;
+    queue_run(state, new_run_id, &projection, true, actor, acting_user).await?;
     Ok(ForkOutcome {
         source_run_id: id,
         new_run_id,

@@ -1,3 +1,4 @@
+mod acp_fallback;
 mod archive;
 mod dry_run;
 mod lifecycle;

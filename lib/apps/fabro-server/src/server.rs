@@ -22,7 +22,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use fabro_acp_agent_store::AcpAgentStore;
+use fabro_acp_agent_store::{AcpAgentStore, UserAcpCredentialStore};
 pub use fabro_api::types::{
     AggregateUsage, AggregateUsageTotals, ApiQuestion, ArtifactEntry, ArtifactListResponse,
     BatchDeleteRunsRequest, BatchDeleteRunsResponse, BatchDeleteRunsResult,
@@ -85,7 +85,7 @@ use fabro_store::platform_records::{
 use fabro_store::{
     ArtifactKey, ArtifactStore, AuthCodeStore, AuthSessionStore, Database, KeyedMutex,
     NodeArtifact, PendingInterviewRecord, RunSessionEventStore, RunSessionRecordStore,
-    RunSummaryStore, StageArtifactEntry, StageId,
+    RunSummaryStore, StageArtifactEntry, StageId, UserStore,
 };
 #[cfg(test)]
 use fabro_types::BlockedReason;
@@ -177,6 +177,8 @@ use crate::{
     run_model_default, security_headers, settings_reconcile, static_files, web_auth,
 };
 
+pub(crate) mod acp_launch;
+pub(crate) mod acting_user;
 mod automation_scheduler;
 pub(crate) mod github_poller;
 pub(crate) mod github_triggers;
@@ -1411,6 +1413,8 @@ pub(crate) struct AppStores {
     pub(crate) session_events:       Arc<RunSessionEventStore>,
     pub(crate) auth_codes:           Arc<AuthCodeStore>,
     pub(crate) auth_sessions:        Arc<AuthSessionStore>,
+    /// The users who have signed in, and who is an admin by row.
+    pub(crate) users:                Arc<UserStore>,
     pub(crate) automations:          Arc<AutomationStore>,
     pub(crate) projects:             Arc<ProjectStore>,
     pub(crate) releases:             ReleaseStore,
@@ -1421,6 +1425,8 @@ pub(crate) struct AppStores {
     pub(crate) environments:         Arc<EnvironmentStore>,
     pub(crate) mcp_servers:          Arc<McpServerStore>,
     pub(crate) acp_agents:           Arc<AcpAgentStore>,
+    /// Each user's own values for ACP agents' credential slots.
+    pub(crate) user_acp_credentials: Arc<UserAcpCredentialStore>,
     /// The default model for runs the web UI stored.
     pub(crate) run_model_default:    Arc<RunModelDefaultStore>,
     pub(crate) vault:                Arc<SecretStore>,
@@ -1442,6 +1448,12 @@ impl AppState {
     #[must_use]
     pub fn test_auth_session_store(&self) -> &Arc<AuthSessionStore> {
         &self.stores.auth_sessions
+    }
+
+    /// Access the users store, so tests can record sign-ins.
+    #[must_use]
+    pub fn test_user_store(&self) -> &Arc<UserStore> {
+        &self.stores.users
     }
 
     /// Access the auth-code store used by this router.
@@ -2300,6 +2312,7 @@ impl AppState {
 
         let reconcile_pool = self.db_pool.clone();
         let reconcile_acp_agents = Arc::clone(&self.stores.acp_agents);
+        let reconcile_user_credentials = Arc::clone(&self.stores.user_acp_credentials);
         let reconcile_mcp_servers = Arc::clone(&self.stores.mcp_servers);
         let reconcile_environments = Arc::clone(&self.stores.environments);
         let reconcile_integrations = Arc::clone(&self.stores.integration_settings);
@@ -2310,6 +2323,7 @@ impl AppState {
             let stores = settings_reconcile::ReconciliationStores {
                 pool:                 &reconcile_pool,
                 acp_agents:           &reconcile_acp_agents,
+                user_credentials:     &reconcile_user_credentials,
                 mcp_servers:          &reconcile_mcp_servers,
                 environments:         &reconcile_environments,
                 integration_settings: &reconcile_integrations,
@@ -2374,6 +2388,7 @@ impl AppState {
         let stores = settings_reconcile::ReconciliationStores {
             pool:                 &self.db_pool,
             acp_agents:           &self.stores.acp_agents,
+            user_credentials:     &self.stores.user_acp_credentials,
             mcp_servers:          &self.stores.mcp_servers,
             environments:         &self.stores.environments,
             integration_settings: &self.stores.integration_settings,
@@ -3229,6 +3244,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let run_summaries = store.run_summary_store();
     let auth_codes = Arc::new(AuthCodeStore::new(db_pool.clone()));
     let auth_sessions = Arc::new(AuthSessionStore::new(db_pool.clone()));
+    let users = Arc::new(UserStore::new(db_pool.clone()));
+    let user_acp_credentials = Arc::new(UserAcpCredentialStore::new(db_pool.clone()));
     let mcp_server_dir = mcp_server_dir_for_active_config(&active_config_path);
     let mcp_server_pool = db_pool.clone();
     let mcp_server_store = Arc::new(
@@ -3285,6 +3302,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let startup_reconciliation = {
         let reconcile_pool = store_pool.clone();
         let reconcile_acp_agents = Arc::clone(&acp_agent_store);
+        let reconcile_user_credentials = Arc::clone(&user_acp_credentials);
         let reconcile_mcp_servers = Arc::clone(&mcp_server_store);
         let reconcile_environments = Arc::clone(&environment_store);
         let reconcile_integrations = Arc::clone(&integration_settings_store);
@@ -3297,6 +3315,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             let stores = settings_reconcile::ReconciliationStores {
                 pool:                 &reconcile_pool,
                 acp_agents:           &reconcile_acp_agents,
+                user_credentials:     &reconcile_user_credentials,
                 mcp_servers:          &reconcile_mcp_servers,
                 environments:         &reconcile_environments,
                 integration_settings: &reconcile_integrations,
@@ -3432,6 +3451,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             session_events,
             auth_codes,
             auth_sessions,
+            users,
             automations: automation_store,
             projects: project_store,
             releases: release_store,
@@ -3442,6 +3462,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
             environments: environment_store,
             mcp_servers: mcp_server_store,
             acp_agents: acp_agent_store,
+            user_acp_credentials,
             run_model_default: run_model_default_store,
             vault: secret_store,
             variables,
@@ -4820,6 +4841,7 @@ fn worker_launch_spec(
         active_config_path: state.active_config_path().to_path_buf(),
         github_app_private_key,
         fabro_home: fabro_config::Home::from_env().root().to_path_buf(),
+        dev_token_only: state.server_settings().server.auth.dev_token_only(),
     })
 }
 

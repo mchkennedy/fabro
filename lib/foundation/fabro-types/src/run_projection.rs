@@ -13,7 +13,7 @@ use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::agent_props::{AgentSessionActivatedProps, StagePromptProps};
 use crate::{
-    AgentBackend, ArtifactSource, Checkpoint, Conclusion, DiffSummary, GitIdentity,
+    ActingUser, AgentBackend, ArtifactSource, Checkpoint, Conclusion, DiffSummary, GitIdentity,
     InterviewQuestionRecord, InvalidTransition, ModelRef, ModelUsage, ParallelBranchId,
     PullRequestCreation, PullRequestLink, RunApproval, RunControlAction, RunDiff, RunId,
     RunSandbox, RunSpec, RunStatus, RunTiming, StageCompletion, StageHandler, StageId, StageState,
@@ -64,6 +64,11 @@ pub struct RunProjection {
     /// earlier captures under `blob`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts:             Vec<RunArtifact>,
+    /// The user the run acts for: who asked for its current start. Set by
+    /// each start request that names one; kept by a start no one asked for
+    /// (restart recovery). `None` when nobody acts for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_user:           Option<ActingUser>,
     stages:                    HashMap<StageId, StageProjection>,
 }
 
@@ -393,7 +398,28 @@ pub struct StageProjection {
     /// whether a stage is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent:                 Option<SessionProjection>,
+    /// The login whose credentials the stage's ACP agent ran on, from the
+    /// stage's latest `attractor.acp.account` event. `None` for an agent
+    /// that claims no account, and for every non-ACP stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_login:      Option<String>,
+    /// Why the stage ran on the API agent though it named an ACP agent, from
+    /// its latest `agent.backend.fallback` event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_fallback:      Option<StageBackendFallback>,
     pub state:                 StageState,
+}
+
+/// Why an ACP stage ran on the API agent instead: the agent it named (its
+/// catalog id, else its program), why that agent could not start for the
+/// run's acting user, and the API model it ran on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StageBackendFallback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent:  Option<String>,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model:  Option<String>,
 }
 
 /// Serde guard so zero-valued live accumulators stay off the wire.
@@ -488,6 +514,8 @@ impl StageProjection {
             handler: None,
             graph_visit: None,
             resumed_from_stage_id: None,
+            credential_login: None,
+            backend_fallback: None,
             state: StageState::Running,
         }
     }
@@ -781,6 +809,7 @@ impl RunProjection {
             git_identity: None,
             pending_interviews: BTreeMap::new(),
             artifacts: Vec::new(),
+            acting_user: None,
             stages: HashMap::new(),
         }
     }

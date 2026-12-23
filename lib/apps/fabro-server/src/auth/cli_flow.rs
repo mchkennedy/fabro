@@ -508,6 +508,9 @@ async fn token(
 
     log_cli_auth_tokens_issued(&entry.login, &entry.email);
     auth_slot.replace(refresh_user_context(&session));
+    if let Principal::User(user) = refresh_user_context_principal(&session) {
+        super::permissions::record_sign_in(state.as_ref(), &user).await;
+    }
 
     Json(CliTokenResponse {
         access_token,
@@ -913,14 +916,15 @@ fn refresh_credential_from_headers(headers: &HeaderMap) -> RefreshCredential {
 }
 
 fn refresh_user_context(session: &AuthSessionRecord) -> RequestAuthContext {
-    RequestAuthContext::authenticated(
-        Principal::user_with_avatar(
-            session.identity.clone(),
-            session.login.clone(),
-            AuthMethod::Github,
-            non_empty_avatar_url(&session.avatar_url),
-        ),
-        None,
+    RequestAuthContext::authenticated(refresh_user_context_principal(session), None)
+}
+
+fn refresh_user_context_principal(session: &AuthSessionRecord) -> Principal {
+    Principal::user_with_avatar(
+        session.identity.clone(),
+        session.login.clone(),
+        AuthMethod::Github,
+        non_empty_avatar_url(&session.avatar_url),
     )
 }
 
@@ -1958,6 +1962,16 @@ client_id = "github-client-id"
         assert_eq!(refresh.login, "octocat");
         assert_eq!(refresh.avatar_url, "https://example.com/octocat.png");
         assert_eq!(refresh.user_agent, "fabro-cli/0.1");
+        // The CLI sign-in wrote the user's row and, as the first GitHub
+        // user with nothing else naming an admin, made them one.
+        let row = state
+            .stores
+            .users
+            .get(&refresh.identity)
+            .await
+            .unwrap()
+            .expect("the sign-in wrote a users row");
+        assert!(row.is_admin);
     }
 
     #[tokio::test]

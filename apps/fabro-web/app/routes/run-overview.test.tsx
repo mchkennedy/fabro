@@ -14,6 +14,7 @@ const graphExpandCalls: Array<string | undefined> = [];
 const graphMutateMock = mock(() => Promise.resolve(currentGraphData));
 
 mock.module("../lib/queries", () => ({
+  useAuthMe: () => ({ data: undefined }),
   useRun: () => ({ data: undefined }),
   useRunStages: () => ({ data: undefined }),
   useRunGraph: (_id: string, _direction?: string, expand?: string) => {

@@ -10,6 +10,7 @@ use fabro_types::settings::run::{AcpAgentSettings, AcpStdioConfig};
 use serde_json::{Value, json};
 
 use crate::command::AcpCommand;
+use crate::launch::AcpLaunch;
 
 const SCRIPTED_ACP_AGENT: &str = include_str!("scripted_agent.py");
 
@@ -454,6 +455,13 @@ impl ScriptedAcpAgent {
         }
     }
 
+    /// [`Self::command`] as a launch with no user credentials, on the host's
+    /// own sign-in.
+    #[must_use]
+    pub fn launch(&self) -> AcpLaunch {
+        launch_of(self.command())
+    }
+
     /// [`Self::settings`] as the command the client starts.
     #[must_use]
     pub fn command(&self) -> AcpCommand {
@@ -554,5 +562,17 @@ impl ScriptedAcpAgent {
         let cwd: Value = serde_json::from_str(&text).expect("a recorded directory");
         cwd["entries"].as_array().is_some_and(Vec::is_empty)
             && cwd["cwd"].as_str() != self.dir.path().to_str()
+    }
+}
+
+/// `command` as a launch with no user credentials, on the host's own
+/// sign-in: what a test that builds its own command starts.
+#[must_use]
+pub fn launch_of(command: AcpCommand) -> AcpLaunch {
+    AcpLaunch {
+        command,
+        sensitive: Vec::new(),
+        account: None,
+        host_sign_in: true,
     }
 }

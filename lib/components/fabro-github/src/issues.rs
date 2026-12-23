@@ -124,6 +124,9 @@ pub async fn create_issue_comment_with_client(
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GitHubUser {
     pub login:     String,
+    /// The numeric user id: what a GitHub sign-in's identity is keyed on.
+    #[serde(default)]
+    pub id:        Option<u64>,
     #[serde(rename = "type", default)]
     pub user_type: String,
 }

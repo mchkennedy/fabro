@@ -2329,6 +2329,7 @@ mod acp_agent_catalog {
             model:            Some("opus".to_string()),
             reasoning_effort: Some("high".to_string()),
             read_only_mode:   Some("plan".to_string()),
+            credential_env:   vec!["CLAUDE_CODE_OAUTH_TOKEN".to_string()],
         })])
     }
 
@@ -2359,11 +2360,20 @@ mod acp_agent_catalog {
             .expect("settings resolve");
         let acp = settings.run.agent.acp.expect("acp");
         assert_eq!(acp.id, None, "no id survives resolution");
+        assert_eq!(
+            acp.catalog_id.as_deref(),
+            Some("claude"),
+            "the agent it named"
+        );
         assert_eq!(acp.command, None);
         let config = acp.config.expect("the catalog launch");
         assert_eq!(config.command, "claude-agent-acp");
         assert_eq!(config.args, ["--stdio"]);
         assert_eq!(config.env["KEY"], "value");
+        assert!(
+            !config.env.contains_key("CLAUDE_CODE_OAUTH_TOKEN"),
+            "a slot is not copied: it holds no value here"
+        );
         assert_eq!(acp.model.as_deref(), Some("opus"));
         assert_eq!(acp.reasoning_effort.as_deref(), Some("high"));
         assert_eq!(acp.read_only_mode.as_deref(), Some("plan"));

@@ -1,12 +1,15 @@
 import { useCallback } from "react";
 import useSWR, { type SWRConfiguration } from "swr";
 import type {
+  DiagnosticsCheck,
   AcpAgent,
   AcpAgentListResponse,
   ApiQuestion,
   AuthConfigResponse,
   AuthMeResponse,
   AuthSessionsResponse,
+  SlackLinkListResponse,
+  UserAcpCredentialListResponse,
   Automation,
   AutomationListResponse,
   BoardColumn,
@@ -92,6 +95,7 @@ import {
   secretsApi,
   settingsApi,
   systemApi,
+  usersApi,
   variablesApi,
   workflowsApi,
   type PaginatedEnvelope,
@@ -147,6 +151,23 @@ export function useAuthSessions() {
   return useSWR<AuthSessionsResponse>(
     queryKeys.auth.sessions(),
     () => apiData(() => authApi.listAuthSessions()),
+  );
+}
+
+/** The caller's own ACP credentials, by agent: which slots they set and
+ * whether each agent can start for them. Never a value. */
+export function useUserAcpCredentials() {
+  return useSWR<UserAcpCredentialListResponse>(
+    queryKeys.user.acpCredentials(),
+    () => apiData(() => usersApi.listUserAcpCredentials()),
+  );
+}
+
+/** The Slack users linked to the caller: runs they start act for them. */
+export function useUserSlackLinks() {
+  return useSWR<SlackLinkListResponse>(
+    queryKeys.user.slackLinks(),
+    () => apiData(() => usersApi.listUserSlackLinks()),
   );
 }
 
@@ -827,6 +848,17 @@ export function useAcpAgent(id: string | undefined) {
   return useSWR<AcpAgent | null>(
     id ? queryKeys.acpAgents.detail(id) : null,
     id ? () => apiNullableData(() => acpAgentsApi.retrieveAcpAgent(id)) : null,
+  );
+}
+
+/**
+ * The shared ACP credentials check: on a server with GitHub sign-in, each
+ * account credential more than one person can reach.
+ */
+export function useAcpSharedCredentialsCheck() {
+  return useSWR<DiagnosticsCheck>(
+    queryKeys.acpAgents.sharedCredentials(),
+    () => apiData(() => acpAgentsApi.checkAcpSharedCredentials()),
   );
 }
 

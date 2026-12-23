@@ -12,6 +12,7 @@ use super::super::{
     StatusCode, get,
 };
 use super::{json_with_etag_response, parse_required_if_match};
+use crate::auth::permissions::{self, Permission};
 
 #[derive(Serialize)]
 struct McpServerListResponse {
@@ -52,10 +53,11 @@ async fn list_mcp_servers(_auth: RequiredUser, State(state): State<Arc<AppState>
 }
 
 async fn create_mcp_server(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     Json(draft): Json<McpServerDraft>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     // TODO(mcp): credential-literal validation — warn vs hard-reject still open.
     // The store keeps validation structural (id/name/transport); whether the API
     // should reject credential-looking literal values in env/header fields and
@@ -82,12 +84,13 @@ async fn get_mcp_server(
 }
 
 async fn replace_mcp_server(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(replacement): Json<McpServerReplace>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let id = parse_path_id(id)?;
     let expected = parse_required_if_match(&headers, "mcp server", &id)?;
     // TODO(mcp): credential-literal validation — warn vs hard-reject still open.
@@ -101,11 +104,12 @@ async fn replace_mcp_server(
 }
 
 async fn delete_mcp_server(
-    _auth: RequiredUser,
+    RequiredUser(user): RequiredUser,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    permissions::require(&state, &user, Permission::ServerConfigure).await?;
     let id = parse_path_id(id)?;
     let expected = parse_required_if_match(&headers, "mcp server", &id)?;
     state.mcp_server_store().delete(&id, &expected).await?;

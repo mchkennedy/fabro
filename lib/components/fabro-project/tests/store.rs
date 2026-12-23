@@ -10,7 +10,8 @@ use fabro_project::{
     ProjectRevision, ProjectSettings, ProjectStore, ProjectStoreError, TriggerEventStore,
     TriggerOutcome,
 };
-use fabro_types::{Principal, SystemActorKind};
+use fabro_types::auth::IdpIdentity;
+use fabro_types::{ActingUser, Principal, SystemActorKind};
 
 async fn test_store() -> (tempfile::TempDir, Database, ProjectStore) {
     let dir = tempfile::tempdir().unwrap();
@@ -122,7 +123,7 @@ async fn replace_needs_the_current_revision() {
     };
     let later = now() + chrono::Duration::seconds(5);
     let replaced = store
-        .replace(&created.id, &created.revision, replace.clone(), later)
+        .replace(&created.id, &created.revision, replace.clone(), None, later)
         .await
         .unwrap();
     assert_ne!(replaced.revision, created.revision);
@@ -132,7 +133,7 @@ async fn replace_needs_the_current_revision() {
     assert_eq!(store.get(&created.id).await.unwrap().unwrap(), replaced);
 
     let err = store
-        .replace(&created.id, &created.revision, replace, later)
+        .replace(&created.id, &created.revision, replace, None, later)
         .await
         .unwrap_err();
     assert!(
@@ -273,4 +274,76 @@ async fn a_poll_cursor_is_kept_per_stream_and_deleted_with_its_project() {
             .unwrap()
             .is_none()
     );
+}
+
+fn user(login: &str, subject: &str) -> ActingUser {
+    ActingUser::new(
+        IdpIdentity::new("https://github.com", subject).unwrap(),
+        login,
+    )
+}
+
+#[tokio::test]
+async fn the_run_as_user_is_cleared_when_someone_else_changes_the_github_triggers() {
+    let (_dir, _db, store) = test_store().await;
+    let created = store
+        .create(draft("acme/app"), creator(), now())
+        .await
+        .unwrap();
+    assert_eq!(created.run_as, None);
+    let alice = user("alice", "1001");
+    let bob = user("bob", "1002");
+    let taken = store.set_run_as(&created.id, Some(&alice)).await.unwrap();
+    assert_eq!(taken.run_as.as_ref(), Some(&alice));
+    assert_eq!(taken.revision, created.revision, "taking is not an edit");
+
+    let rename = |name: &str, settings: ProjectSettings| ProjectReplace {
+        name: name.to_string(),
+        default_branch: "main".to_string(),
+        environment_id: "default".to_string(),
+        settings,
+    };
+    // Bob renames the project: the triggers are untouched, the run-as user stays.
+    let renamed = store
+        .replace(
+            &created.id,
+            &taken.revision,
+            rename("Renamed", created.settings.clone()),
+            Some(&bob.identity),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.run_as.as_ref(), Some(&alice));
+
+    // Alice widens the triggers herself: she stays.
+    let mut wider = created.settings.clone();
+    wider.github.label_triggers = !wider.github.label_triggers;
+    let by_alice = store
+        .replace(
+            &created.id,
+            &renamed.revision,
+            rename("Renamed", wider.clone()),
+            Some(&alice.identity),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_alice.run_as.as_ref(), Some(&alice));
+
+    // Bob changes them: the run-as user is cleared.
+    let mut narrower = wider;
+    narrower.trigger_workflows.push("fix".to_string());
+    let by_bob = store
+        .replace(
+            &created.id,
+            &by_alice.revision,
+            rename("Renamed", narrower),
+            Some(&bob.identity),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_bob.run_as, None);
+    assert_eq!(store.get(&created.id).await.unwrap().unwrap().run_as, None);
 }

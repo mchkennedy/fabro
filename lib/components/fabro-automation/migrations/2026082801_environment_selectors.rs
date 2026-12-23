@@ -61,15 +61,21 @@ pub async fn backfill_environment_selectors(
         .collect::<Vec<_>>();
     for automation in &incomplete {
         store
-            .replace(&automation.id, &automation.revision, AutomationReplace {
-                name:            automation.name.clone(),
-                description:     automation.description.clone(),
-                environment_id:  Some(environment_id.clone()),
-                target:          automation.target.clone(),
-                workflow:        automation.workflow.clone(),
-                workflow_source: automation.workflow_source.clone(),
-                triggers:        automation.triggers.clone(),
-            })
+            .replace(
+                &automation.id,
+                &automation.revision,
+                AutomationReplace {
+                    name:            automation.name.clone(),
+                    description:     automation.description.clone(),
+                    environment_id:  Some(environment_id.clone()),
+                    target:          automation.target.clone(),
+                    workflow:        automation.workflow.clone(),
+                    workflow_source: automation.workflow_source.clone(),
+                    triggers:        automation.triggers.clone(),
+                },
+                // A migration is not an edit by someone else: the owner stays.
+                automation.owner.as_ref().map(|owner| &owner.identity),
+            )
             .await?;
     }
 

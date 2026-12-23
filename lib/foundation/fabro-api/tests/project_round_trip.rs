@@ -68,6 +68,32 @@ fn project_round_trips_public_json_shape() {
 }
 
 #[test]
+fn a_projects_run_as_user_round_trips_public_json_shape() {
+    let value = json!({
+        "id": "web-app",
+        "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "name": "Web app",
+        "repository": "acme/web-app",
+        "default_branch": "main",
+        "environment_id": "default",
+        "settings": settings_json(),
+        "run_as": {
+            "identity": { "issuer": "https://github.com", "subject": "1001" },
+            "login": "alice"
+        },
+        "created_by": { "kind": "system", "system_kind": "engine" },
+        "created_at": "2026-12-15T10:00:00Z",
+        "updated_at": "2026-12-15T10:00:00Z"
+    });
+    let api: ApiProject = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        api.run_as.as_ref().map(|user| user.login.as_str()),
+        Some("alice")
+    );
+    assert_eq!(serde_json::to_value(&api).unwrap(), value);
+}
+
+#[test]
 fn create_and_replace_requests_round_trip_public_json_shape() {
     let create = json!({
         "repository": "acme/web-app",

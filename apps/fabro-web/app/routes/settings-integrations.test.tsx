@@ -11,6 +11,7 @@ let systemIntegrations: SystemIntegrationsResponse | undefined;
 let teardownReactTestEnv: (() => void) | undefined;
 
 mock.module("../lib/queries", () => ({
+  useAuthMe: () => ({ data: undefined }),
   useSystemIntegrations: () => ({ data: systemIntegrations }),
   useSlackAppManifest: () => ({ data: undefined }),
 }));

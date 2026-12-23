@@ -72,6 +72,16 @@ describe("RunSummaryPanelView", () => {
     }
   });
 
+  test("names the user the run acts for when it has one", () => {
+    expect(JSON.stringify(render({ run: makeRun() }).toJSON())).not.toContain("Running as");
+    const tree = render({
+      run: makeRun({
+        acting_user: { identity: { issuer: "https://github.com", subject: "1002" }, login: "bob" },
+      }),
+    });
+    expect(instanceText(cellAfterLabel(tree, "Running as"))).toBe("bob");
+  });
+
   test("shows creator and unavailable copy for optional missing run fields after load", () => {
     const tree = render({ run: makeRun() });
     expect(instanceText(cellAfterLabel(tree, "Created by"))).toBe("Ttest");
