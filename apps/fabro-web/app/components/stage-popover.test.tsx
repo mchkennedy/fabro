@@ -53,6 +53,15 @@ describe("StagePopover rendering", () => {
     expect(text).toContain("3.1k out");
   });
 
+  test("succeeded stage that reported no tokens shows no zero counts", () => {
+    const stage = makeStage({ status: "succeeded", usage: makeUsage() });
+    const tree = render(<StagePopover runId="run-1" stage={stage} duration="1m 30s" />);
+    const text = textOf(tree);
+    expect(text).toContain("claude-opus-4-7");
+    expect(text).not.toContain("Tokens");
+    expect(text).not.toContain("0 in");
+  });
+
   test("failed stage shows the model and nothing it must load", () => {
     const stage = makeStage({ status: "failed", duration: "12s" });
     const tree = render(<StagePopover runId="run-1" stage={stage} duration="12s" />);

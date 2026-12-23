@@ -570,13 +570,14 @@ pub(crate) fn format_pretty(
     }
 }
 
-/// The token and cost summary of a finished visit, from the Pebble or
-/// prompt usage in its metrics.
+/// The token and cost summary of a finished visit, from the Pebble, prompt
+/// or ACP session usage in its metrics.
 fn usage_summary(outcome: &Value, styles: &Styles) -> Option<String> {
     let custom = outcome.pointer("/metrics/custom")?;
     let usage = custom
         .get("pebble.usage")
-        .or_else(|| custom.get("prompt.usage"))?;
+        .or_else(|| custom.get("prompt.usage"))
+        .or_else(|| custom.get("acp.usage"))?;
     let tokens = usage.get("tokens")?;
     let input = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
     let output = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
@@ -1034,6 +1035,19 @@ mod tests {
             recorded_at: 1_789_706_579_000 + stream_seq * 1000,
             item: value,
         }
+    }
+
+    /// An ACP agent stage's finished line shows its session's usage.
+    #[test]
+    fn usage_summary_reads_an_acp_sessions_usage() {
+        let styles = Styles::new(false);
+        let outcome = json!({ "metrics": { "custom": { "acp.usage": {
+            "tokens": { "input": 20, "output": 10 },
+            "cost": { "usd_micros": 250_000, "source": "provider" },
+        }}}});
+        let summary = usage_summary(&outcome, &styles).expect("a summary");
+        assert!(summary.contains("30 toks"), "{summary}");
+        assert!(summary.contains("$0.25"), "{summary}");
     }
 
     fn petri(stream_seq: u64, value: Value) -> RunStreamItem {

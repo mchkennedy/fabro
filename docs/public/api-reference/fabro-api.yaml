@@ -21046,7 +21046,11 @@ components:
         stage:
           $ref: "#/components/schemas/UsageStageRef"
         model:
-          description: Latest usage-bearing visit model for this node; null when no visit used an LLM model.
+          description: >-
+            Latest usage-bearing visit model for this node, or while no visit has usage, the model the latest
+            visit names. A stage that ran on an ACP agent has provider `acp` and the model the agent named (or
+            its program when it named none), so its usage stays apart from API usage of the same model name.
+            Null when no visit used an LLM model or an ACP agent.
           oneOf:
             - $ref: "#/components/schemas/UsageModelRef"
             - type: "null"

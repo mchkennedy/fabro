@@ -1720,7 +1720,10 @@ pub(crate) fn accumulate_concluded_run_usage(
 fn accumulate_usage_rollup(accumulator: &mut UsageAccumulator, rollup: &ProjectionUsageRollup) {
     accumulator.total_runs += 1;
     accumulator.total_timing = accumulator.total_timing.saturating_add(&rollup.timing);
-    for model in &rollup.by_model {
+    // API spend only: an ACP agent's usage is billed by the agent, and one
+    // that reports tokens with no cost would blank the summed cost of every
+    // API model (`Usage::saturating_add` drops it).
+    for model in rollup.by_model.iter().filter(|model| !model.model.is_acp()) {
         let entry = accumulator.by_model.entry(model.model.clone()).or_default();
         entry.stages += model.stages;
         entry.usage = entry.usage.saturating_add(model.usage);
