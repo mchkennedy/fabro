@@ -346,6 +346,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(planned_items::routes())
         .merge(mcp_servers::routes())
         .merge(acp_agents::routes())
+        .merge(models::settings_routes())
         .merge(environments::routes())
         .merge(sandbox::routes())
         .merge(sandboxes::routes())

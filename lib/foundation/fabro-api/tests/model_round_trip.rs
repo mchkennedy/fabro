@@ -48,6 +48,7 @@ fn model_json_matches_openapi_shape() {
         default:              false,
         small_default:        true,
         configured:           true,
+        run_default:          true,
     };
 
     let json = serde_json::to_value(&model).unwrap();
@@ -63,9 +64,49 @@ fn model_json_matches_openapi_shape() {
     assert_eq!(json["estimated_output_tps"], 25.0);
     assert_eq!(json["small_default"], true);
     assert_eq!(json["configured"], true);
+    assert_eq!(json["run_default"], true);
 
     let round_trip: ApiModel = serde_json::from_value(json).unwrap();
     assert_eq!(round_trip, model);
+}
+
+#[test]
+fn a_model_without_run_default_reads_as_not_the_default() {
+    let mut json = serde_json::to_value(Model {
+        id:                   "gpt-5.4".into(),
+        provider:             builtin::openai(),
+        family:               "gpt-5".to_string(),
+        display_name:         "GPT-5.4".to_string(),
+        limits:               ModelLimits {
+            context_window: 400_000,
+            max_output:     None,
+        },
+        training:             None,
+        knowledge_cutoff:     None,
+        features:             ModelFeatures {
+            tools:        true,
+            vision:       false,
+            reasoning:    true,
+            prompt_cache: false,
+            sampling:     false,
+        },
+        controls:             ModelControls::default(),
+        costs:                ModelCosts {
+            input_cost_per_mtok:       None,
+            output_cost_per_mtok:      None,
+            cache_input_cost_per_mtok: None,
+        },
+        estimated_output_tps: None,
+        aliases:              vec![],
+        default:              true,
+        small_default:        false,
+        configured:           true,
+        run_default:          false,
+    })
+    .unwrap();
+    json.as_object_mut().unwrap().remove("run_default");
+    let model: ApiModel = serde_json::from_value(json).unwrap();
+    assert!(!model.run_default);
 }
 
 fn assert_same_type<T: 'static, U: 'static>() {

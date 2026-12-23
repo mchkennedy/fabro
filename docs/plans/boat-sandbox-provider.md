@@ -1,0 +1,905 @@
+# Plan: Boat as a sandbox provider, with sizes, usage and cost
+
+Spec: none. The requirements are in this plan.
+
+Status: draft 4, written from `main` at `db504ecab`. Drafts 1 and 3 were
+reviewed by Gemini 4 Neon (see Review). Draft 3 applied the owner's decisions
+of 2026-12-22 (see Owner decisions). Not built. Facts about Boat come from
+`https://docs.boat.dev/llms.txt`, the API reference pages and `limits.md`,
+`ssh-access.md` and `machines/tools.md`, read on 2026-12-22. Nothing here was
+checked against a live Boat account; phase 0 does that.
+
+## Problem
+
+Fabro runs work in a sandbox from one of two cloud-capable providers, Docker
+and Daytona. Boat (`boat.dev`) rents full Ubuntu machines by the second with
+an HTTP API, and is wanted as a third.
+
+Adding a provider is not one change, because Fabro has two provider paths:
+
+- **The server** reaches a run's sandbox through `sandbox_access.rs`. Its
+  `connect_provider` (`:158`) already launches any unknown kind as an
+  out-of-process plugin, and `SandboxProviderKind` is an open string.
+- **A run** gets its sandbox from Petri, in the worker. Petri's
+  `SandboxBackend` is a closed enum of `Host`, `Docker` and `Daytona`
+  (`crates/core/executor-sandbox/src/backend.rs:16` in the fork), and
+  `fabro_petri::engine::backend()` (`engine.rs:538`) returns `None` for
+  anything else. The worker is never allowed to launch a plugin
+  (`spawn_env.rs:53`). So a plugin alone gives the sandbox tab and the
+  terminal, and no runs.
+
+Three things the request needs do not exist for any provider today:
+
+- **Sizes.** Sizing is raw `cpu`, `memory` and `disk` numbers under
+  `[environments.<id>.resources]`, and only Daytona applies them
+  (`server/petri_runs.rs:177`). Boat has four named sizes and no custom ones.
+- **A snapshot as the thing a sandbox starts from.** An environment names a
+  Docker image or a Dockerfile (`EnvironmentImageSettings`,
+  `fabro-types/src/settings/run.rs:972`) and nothing else. Boat has no images.
+- **Usage and cost.** The sandbox driver has no usage facet. Fabro records no
+  sandbox run time or cost, and the web app has no server-wide usage page
+  (`GET /api/v1/usage` exists, counts model usage in memory since the server
+  started, and nothing in `apps/fabro-web` calls it).
+
+### What Boat offers, and what it does not
+
+| Need | Boat |
+|---|---|
+| Create, get, list, stop, resume, delete | `POST/GET /sandboxes`, `POST .../stop`, `POST .../resume`, `DELETE` (needs the header `X-Ascii-Confirm-Delete: <id>`, returns 202, poll `/deletion-operations/{id}`) |
+| Ownership labels | `labels` on create (20 at most), filter with `?label=key=value`. `petri.run` is a valid key |
+| Sizes | `type`: `small` 2 vCPU / 4 GB / 51 GB, `default` 4 / 8 / 51, `large` 8 / 16 / 111, `xlarge` 16 / 32 / 251. No GPU. `large` and up need the $100 plan |
+| Image | None. Every sandbox is the same Ubuntu 24.04 machine, or `from` a saved snapshot (saved snapshots need the $100 plan). Docker 29.7, git, `gh`, `rg`, `jq`, Node, Python and Rust are preinstalled, as are the `claude`, `codex`, `opencode` and `pi` command lines; user `user`, home and work directory `/home/user`, passwordless sudo |
+| Run a command | `POST .../commands`: waits at most 600 s, output capped at 8 MiB, `stdin` is one string given at the start. `detached: true` has no time limit and an output-only attach stream |
+| Streaming stdin, a terminal | **Not in the HTTP API.** Interactive access is SSH: `POST .../sshkey` takes one public key and returns `hostKey`, `sshUser`, `machineIp` and `sshEndpoint`. Connect to `sshEndpoint` when it is set, else to `machineIp` on port 22. The docs do not say whether a second key replaces the first, and give keys no expiry |
+| Files | `GET/PUT .../files` (5 MiB, only under `/home/user` and `/tmp`), signed URLs for larger files |
+| Stop and resume | A stopped machine is kept 10 minutes unbilled; a resume in that time "usually" returns the same machine. After it the machine is replaced. `ssh-access.md` says every resume has a new host key. Disk is kept at least 14 days |
+| Auto-stop | `ttlSeconds`, default 3600, or `null`. At most 30 days on a paid plan, 2 hours on a trial, and `giftLimit.maxTtlSeconds` on a gifted account. `PATCH` with `extendOnly` moves it later |
+| Network | `network.mode` `deny` or `allow`, and `inbound`, need the $500 plan (`403 plan_required`, `perk: "networkControls"`). Omitted, a sandbox is open both ways |
+| Ports, desktop | `POST .../host` returns a URL with a `_token` query parameter; `localhost: true` is needed for a service bound to `127.0.0.1`. `POST .../desktop?vnc=1` returns a secret-bearing `desktopUrl`, or `provisioning: true` meaning ask again |
+| Usage and cost | `GET .../usage`: `seconds` (billed machine-seconds, size multiplier applied: ten minutes on `large` reads 1200), `dollars`, `billingMultiplier`, `running`; `peakMemoryBytes`, `peakCpu`, `oomKills` and `deletedAt` only with `?include=`. No wall-clock field. Answers for 30 days after a delete. `GET .../metrics` (30 s samples, 7 days). `GET /usage?groupBy=label:<key>` (31-day window, deleted sandboxes included). `GET /limits` (which sizes can start and why not, `wallet.balanceDollars`, `planIncluded.vmHoursRemaining`, `nextStartDollars`, features) |
+| Prices | Per second while running: $0.018, $0.036, $0.072 and $0.200 an hour, as multipliers 1/2, 1, 2 and 50/9 of the `default` price |
+| Auth | `Authorization: Bearer boat_...`, base `https://boat.dev/api/v1`, optional `X-Boat-Org` |
+| Limits | Starts per minute, hour and day by plan; every 429 carries `Retry-After`, including limits that waiting does not clear (the trial compute cap, the concurrent-sandbox cap). `Idempotency-Key` on create |
+
+The row that shapes the design is streaming stdin. An ACP agent is a
+long-lived process that Fabro talks to over stdin and stdout
+(`fabro-acp/src/transport.rs:289`, `spawn_stdio`; Petri starts it with
+`StdinMode::Piped`). Boat's HTTP command API cannot do that. SSH can.
+
+## Owner decisions (2026-12-22)
+
+1. **No Docker images on Boat.** A Boat environment runs on the plain
+   machine.
+2. **The repository says how to prepare the machine.** `.fabro` carries a
+   bootstrap script that installs the tools the code needs, and Fabro runs it
+   in a new Boat sandbox.
+3. **`fabro ssh` does not work on Boat for now.**
+4. **Monitoring cost means seeing it.** No budgets or alerts.
+
+## Requirements
+
+1. An environment can name `boat` as its provider, and a run on it creates,
+   uses and releases a Boat sandbox the same way a Daytona run does: checkout,
+   stages, checkpoints, pushes, the pull request, resume and delete.
+2. Stages on the API-key agent work on Boat: commands, files and search.
+3. Stages on an ACP agent work on Boat, as do Ask Fabro and ACP option
+   detection.
+4. The server's sandbox features work on a Boat sandbox: the sandbox tab, Run
+   Files, the terminal, `fabro cp`, preview URLs and the desktop. `fabro ssh`
+   on a Boat sandbox says it is not supported and names the web terminal.
+5. An environment chooses a Boat size by name. The form shows each size's
+   CPU, memory, disk and hourly price, and which sizes the account may start.
+   A size the account may not start is refused before the run begins, with
+   Boat's reason.
+6. While a run's sandboxes are up, the run page shows each one's size, how
+   long it has been billed for, its cost so far and its CPU and memory use.
+7. After the run, and after its sandboxes are deleted, the run still shows
+   their billed time and cost. A sandbox woken after the run ended adds to it.
+8. Settings shows the Boat account's state: whether the key works, the plan
+   hours left, the wallet balance, the start limits, and what Fabro's
+   sandboxes cost in the last 31 days.
+9. A Boat sandbox that Fabro loses track of stops by itself.
+10. Nothing from the Boat account's own secrets reaches a Fabro sandbox.
+11. Boat works on its $20 plan. A feature that needs a higher plan (a saved
+    snapshot, `large`, a restricted network) is refused before the run with
+    Boat's reason, and nothing else depends on one.
+12. A repository can carry a bootstrap script at
+    `.fabro/sandbox/bootstrap.sh`. Fabro runs it once on every Boat machine a
+    run uses, before any stage runs there: a new run's sandbox, a fork's, and
+    any further sandbox the run creates. The run page shows it running, its
+    output and how long it took, and a failure fails the run with the
+    script's output. `fabro repo init` writes a script for the toolchains it
+    detected.
+
+## Non-goals
+
+- A server-wide usage page. None exists to add sandbox cost to; see
+  Alternatives.
+- Boat's integrated agents (`POST .../prompt`), its AI credentials proxy, its
+  environments and its webhooks. Fabro brings its own agents and credentials.
+- Usage and cost for Docker and Daytona. The storage and the API are
+  provider-neutral so they can be filled in later; only Boat fills them now.
+- Running the environment's Docker image as a container inside the Boat
+  machine (decision 1).
+- `fabro ssh` to a Boat sandbox (decision 3). The current API carries no
+  public key and Boat has no token gateway; see Alternatives.
+- Spend limits or alerts. This plan shows cost; it does not act on it.
+- Resizing a sandbox during a run, forks of sandboxes, managing saved
+  snapshots from Fabro's UI, and choosing a region (Boat documents none).
+
+## Approach
+
+### 1. Where the driver lives: a crate in this repository
+
+Add `lib/components/sandbox-driver-boat`. It implements the pinned
+`sandbox-driver` crate's `SandboxProvider` and `Sandbox` traits against Boat,
+and is linked in process into the server and the worker, as the Docker and
+Daytona drivers are. It also builds a small binary that calls
+`sandbox_driver_protocol::serve_stdio`, so the same code can run as a plugin.
+
+The crate depends on `sandbox-driver` and on no `fabro-*` crate, so it can
+move upstream unchanged. Shell quoting uses `shlex` directly, not
+`fabro-workflow`'s `shell_quote()`.
+
+It is not a Fabro sandbox trait or adapter: Fabro still works only on the
+driver's `Arc<dyn Sandbox>`. `CLAUDE.md` says Fabro keeps no sandbox adapter of
+its own; update that sentence to say the Boat driver is a driver crate that
+happens to live here.
+
+### 2. Two transports inside the driver
+
+**HTTP** (`reqwest`, a hand-written client over the endpoints used, typed
+with `serde`): lifecycle, labels, timers, network policy, ports, the desktop,
+usage, metrics and limits.
+
+**SSH** (`russh` and `russh-sftp`, new dependencies): every command, the
+terminal, and files.
+
+| Driver facet | Over SSH |
+|---|---|
+| `exec()` buffered and live | One exec channel per command. No 600 s cap and no 8 MiB cap |
+| `exec.stdin_stream`, `exec.stdio_process` | The channel's stdin, untouched and binary-safe. This is what ACP needs |
+| `exec.stop` | See "Signals" below |
+| `exec.environment` | `env -0` over a channel. Petri reads this at every acquire and fails the run without it (`executor-sandbox/src/lib.rs:245`) |
+| `pty()` | A channel with a pty request and window-change |
+| `fs()` | SFTP. No 5 MiB limit, no path restriction. SFTP has no recursive create, delete or list; the driver builds them to the conformance suite's rules (`sandbox-driver-conformance/src/fs.rs`) |
+| `search()`, `git()`, `services()` | The driver's exec-derived implementations (`sandbox-driver/src/derived/`); `rg` and `git` are on the machine |
+
+- **The key.** Worker and server each connect to the same sandbox, and Boat
+  does not say whether a second registered key replaces the first. So both
+  derive the *same* Ed25519 key: HKDF over the Boat API key with the sandbox
+  id as context. Nothing is stored, and either process can register it. The
+  `hostKey` from the response is pinned, never trusted on first use.
+- **After a resume**, the driver always registers again and pins whatever
+  host key comes back. It assumes neither the same machine nor a new one.
+- **Connections.** Ubuntu's `sshd` allows 10 sessions per connection by
+  default, and a run has commands, SFTP, a terminal and an ACP agent at once.
+  The driver keeps a small pool per sandbox, at most 8 channels on each
+  connection, opening another when full. Keep-alives are on, so an ACP agent
+  idle for longer than ten minutes is not dropped. A dropped connection is
+  re-established, with a re-registration if the host key no longer matches.
+- **Per-command environment** is written on the command line as
+  `exec env NAME=value ... program args`, quoted with `shlex`, the same way
+  the Daytona driver does it (`sandbox-driver-daytona/src/shell.rs:25`). The
+  command's stdin is never used for it. (Draft 1 wanted to hide values from
+  `ps`. Every process in the sandbox runs as `user` and can read
+  `/proc/<pid>/environ` anyway, so that bought nothing and cost stdin.) An
+  environment too large for one SSH request is written to a `0600` file over
+  SFTP and loaded by the wrapper, which deletes it.
+- **Signals.** The conformance suite requires `term` to reach the whole
+  process group once, without escalating, and `kill` to be SIGKILL
+  (`sandbox-driver-conformance/src/exec_stop.rs:76`). An SSH `signal` request
+  does not do that reliably. Each command starts in its own session
+  (`setsid`) and records its process group; `term` and `kill` run
+  `kill -TERM -- -<pgid>` or `-KILL` on a second channel.
+- **Health.** `health()` runs when no sandbox exists (`fabro doctor`, secret
+  validation, preflight), so it calls only `GET /limits`. It never opens SSH.
+  It returns the account's team or user id as `identity`.
+
+Using SSH for every command, not only the streaming ones, means one code path
+to make correct and none of the HTTP command API's limits.
+
+### 3. Lifecycle mapping
+
+| Driver | Boat |
+|---|---|
+| `create(spec)` | `POST /sandboxes` with `type`, `labels`, `ttlSeconds`, `name`, `noEnv: true`, `from` for a saved snapshot, and an `Idempotency-Key` derived from the run and scope. Poll `GET` until `ready` or `idle`. Then create the working directory |
+| `SandboxSource::Snapshot { id }` | The reserved id `boat-base` means the plain machine and sends no `from`. Any other id is sent as `from` |
+| `SandboxSource::Image`, `Dockerfile` | Refused, naming the bootstrap script (section 9) |
+| Working directory | `/home/user/workspace` unless the environment sets `cwd`. Petri's default `/workspace` is not writable by `user` |
+| `attach(id)`, `list(filter)` | `GET /sandboxes/{id}`, `GET /sandboxes?label=petri.run=<id>` |
+| `start()` | `POST .../resume`, poll, register the SSH key again |
+| `stop()` | `POST .../stop`, poll the stop operation |
+| `delete()` | `DELETE` with the confirm header, poll the deletion operation |
+| `set_timers`, `refresh_activity` | `PATCH` `ttlSeconds` with `extendOnly` |
+| `update_network` | `PUT .../network` |
+| `preview_url()`, `signed_preview_url()` | `POST .../host` with `localhost: true`. The URL carries its own token; both methods return it, with no header |
+| `vnc()` | `POST .../desktop?vnc=1`, asking again while `provisioning: true`. The URL is returned as Boat gives it and kept out of logs |
+| `ssh()` | Not offered. The capability is not declared |
+| `describe()` | `GET`, mapping `state`, `vcpu` and `memoryGB`, and Boat's `network` into `SandboxStatus.network` |
+
+- **`noEnv: true` always** (requirement 10): without it Boat attaches the
+  account's own secrets and connected AI sign-ins to the sandbox.
+- **`ttlSeconds` is never `null`** (requirement 9). It is the environment's
+  `lifecycle.auto_stop` when set, else the run's timeout plus a margin, and
+  in both cases no more than the account's own cap read from `/limits`
+  (2 hours on a trial). Fabro's keep-alive extends it while the run is live.
+- **Network.** For Fabro's `AllowAll` or provider default, the request sends
+  no `network` field at all, so it works on every plan and with a key that
+  lacks `network.write`. `Block` and the allow-lists send `mode: "deny"` or
+  `"allow"`. Preflight checks `GET /limits?include=features` for
+  `networkControls` first and refuses with Boat's reason. Inbound is never
+  restricted: the driver needs SSH in. Petri refuses a blocked run unless
+  `describe()` reports blocked (`executor-sandbox/src/lib.rs:220`), which the
+  mapping above satisfies.
+- **Retries.** A 429 is retried after its `Retry-After` only for
+  `rate_limited` and start-window limits, up to a bound. `limit_reached`,
+  `trial_compute_limit_reached` and `plan_required` fail at once with Boat's
+  message. Boat documents no general `retryable` field; the driver matches on
+  status and code.
+
+### 4. Petri: a backend for linked providers (fork change)
+
+`SandboxBackend` is `Copy` and parsed by `FromStr`
+(`executor-sandbox/src/backend.rs:15`), so it cannot carry a provider's name.
+Keep it that way and put the detail in the options:
+
+- `backend.rs`: a unit variant `SandboxBackend::Linked` (`"linked"` in
+  `Display` and `FromStr`), and `SandboxOptions.linked:
+  Option<LinkedSandbox>` with `{ kind, source, resources, timers,
+  working_directory, provider_config }`. Today `SandboxOptions` has only
+  Daytona's fields for these.
+- `routing.rs`: a `Linked` backend's kind is `options.linked.kind`, checked
+  against the providers the host registered when the router is built.
+- `lib.rs`: `build_linked_spec` beside `build_daytona_spec` (`:402`), passing
+  those fields, labels, env and network policy through. The scope runs
+  directly on the sandbox, with no nested container.
+- `fingerprint.rs`: `verified` requires a provider identity only for
+  `"daytona"` (`:68`). Replace the name check with a question to the
+  provider's factory, `requires_verified_identity()`, true for Daytona and
+  Boat. Without it a changed `X-Boat-Org` could resume or prune against the
+  wrong account.
+- The Fabro frontend (`crates/fabro/frontend/src/workflow_toml.rs:959`): the
+  provider allowlist `local | docker | daytona` and the "resources apply to a
+  Daytona runner" warning take extra kinds from the host.
+
+In Fabro, `fabro-petri/src/providers.rs` gains `BoatCredentials`, a `boat`
+field on `SandboxProviderConfig`, and a `BoatFactory` beside `DaytonaFactory`
+(`:185`), registered in `built_in_providers`. `engine.rs` fills
+`SandboxOptions.linked` from the environment (`:248`) and maps `boat` to
+`SandboxBackend::Linked` (`:538`). `prune.rs` follows.
+
+The checkout, checkpoints and pushes need nothing new: they run the `git`
+command line through Petri's exec (`fabro-petri/src/checkpoint.rs:375`).
+
+### 5. Environment settings: size and snapshot
+
+- `EnvironmentImageSettings` gains `snapshot: Option<String>`. On Boat an
+  environment has a snapshot or nothing (the plain machine); `docker` and
+  `dockerfile` are refused. Docker, Daytona and Local refuse `snapshot`.
+- `EnvironmentResourcesSettings` gains `size: Option<String>`, written
+  `[environments.<id>.resources] size = "large"`. On Boat it is one of the
+  four names. When it is absent and `cpu` or `memory` is set, the smallest
+  size that covers them is chosen and preflight says which; with nothing set,
+  `default`. A `disk` larger than the size's is refused. Other providers
+  refuse `size`.
+- Both go through `EnvironmentLayer`, `fabro-config`'s resolve and validation
+  (`resolve/environment.rs:64`, `:205`), `fabro-api.yaml`, the environment
+  form and `petri_runs.rs`. The size reaches the driver as
+  `provider_config: { "type": "large" }`; the driver also accepts plain
+  `Resources` and applies the same smallest-fit rule.
+
+`GET /api/v1/sandbox-providers/{kind}/sizes` returns for Boat
+`[{ name, label, cpu, memory_gb, disk_gb, hourly_usd_micros, available,
+reason }]`. The four shapes are a table in the driver. The price is
+`overagePrices.vmHourDollars` times the size's multiplier as an exact
+fraction (1/2, 1, 2, 50/9; `5.556` gives the wrong micro-dollar), and
+`available` and `reason` come from `machineTypes`, both from `GET /limits`.
+Other kinds return an empty list.
+
+The environment form shows a size picker in place of the three sliders when
+the provider is Boat, each option with its shape and price, disabled with
+Boat's reason when unavailable; and a snapshot field in place of the image
+fields.
+
+Preflight (`run_manifest.rs:643`) calls `/limits` for a Boat run: it refuses
+a size that cannot start, a snapshot or a restricted network the plan does
+not include, and warns when `canStart` is false or `nextStartDollars` is not
+zero.
+
+### 6. Wiring Boat into Fabro
+
+The Daytona checklist, one place at a time:
+
+- `fabro-types/src/sandbox_provider.rs`: `BOAT` and `BundledProvider::Boat`,
+  and with it every exhaustive match: `fabro-environment/src/store.rs:694`,
+  `fabro-install/src/lib.rs:478`, `resolve/environment.rs:231`,
+  `run_manifest.rs:678`, `sandbox_access.rs:175`.
+- `fabro-static`: `BOAT_API_KEY` (an optional vault secret in
+  `secret_registry.rs`), `BOAT_API_URL` and `BOAT_ORG` (not secret).
+  `spawn_env.rs` forwards the two non-secret variables to the worker.
+- `petri_worker.rs:752` and `server.rs:1983` (`load_sandbox_provider_config`):
+  read the key from the vault. The second is what lets a run's deletion
+  delete its Boat sandboxes; without it they leak and bill.
+- `server.rs:3067` (`build_sandbox_inventory`): Boat in `/api/v1/sandboxes`.
+  The inventory is built once at start, and Boat's key is added later from
+  Settings, so it must read credentials when asked, not at start.
+- `server.rs:1959`: Boat credentials into `ProviderAccess`; a
+  `check_boat_api_key` beside `check_daytona_api_key`.
+  `sandbox_access.rs:158`: a `connect_provider` arm and a
+  `MissingBoatCredentials` error.
+- `handler/runs.rs:1066` and `:1095`: admission requires the key.
+  `handler/secrets.rs:48`: validate the key when it is set.
+  `petri_runs.rs:150` and `:550`: resources for Boat, and the in-process path.
+- `diagnostics.rs:651`: the cloud sandbox probe covers Boat.
+- **Desktop.** `handler/sandbox.rs:617` checks the provider's name, and
+  `vnc_viewer_url` (`:662`) rewrites every URL's path to `/vnc.html` with
+  Daytona's port 6080, which would break Boat's URL. The Daytona driver
+  already returns the finished URL, so the server stops rewriting and gates
+  on the driver's capability. `SandboxDetails` gains `vnc_supported`, and
+  `vnc-panel.tsx:24` reads it in place of `provider === "daytona"`.
+- **Preview.** `preview_supported` (`:818`) becomes a capability check, and
+  `fabro-cli/src/commands/run/preview.rs:71` stops assuming Daytona's header.
+- **`fabro ssh`.** The Boat sandbox offers neither `ssh()` nor a shell
+  command. Today `create_ssh_access` starts the sandbox first
+  (`handler/sandbox.rs:569`) and only then looks for a way in (`:578`), so
+  asking would wake a stopped Boat machine and bill it for an hour to answer
+  409. Attach without starting, look at the facets, and answer 409 at once
+  when there is neither: "This sandbox has no SSH access; use the terminal on
+  the run's Sandbox tab" when it has a pty. This replaces the provider-name
+  check for Local at `:559` too. `fabro ssh` already prints the server's
+  message and exits non-zero.
+- `fabro-tool/src/mcp_route.rs:117` needs no edit: its fallback arm already
+  says a sandbox of an unknown kind has no route to the server's host. The
+  consequence is in section 8.
+- Install: Boat is not offered in the install wizard. It is added from
+  Settings.
+- Web: `lib/environment-providers.ts`, `routes/settings-sandboxes.tsx`
+  (`BUNDLED_PROVIDER_COPY`, with `secretName: "BOAT_API_KEY"`),
+  `components/environment-form.tsx`, `components/terminal-view-helpers.ts:38`,
+  `routes/repository-setup.tsx:749`, `routes/run-sandbox.tsx` ("Open in
+  Boat", the desktop tab), and the "Docker or Daytona" wording in
+  `environment-select.tsx` and `automation-form.tsx`.
+
+### 7. Usage and cost
+
+**The driver** exposes inherent methods on its client, `usage(id, since,
+until)` (always with `include=peakMemoryBytes,peakCpu,oomKills,deletedAt`),
+`metrics(id, range)` and `usage_by_label(key, since, until)`. The driver
+trait has no usage facet and this plan adds none upstream.
+
+**Fabro** defines a provider-neutral shape:
+
+```rust
+pub struct SandboxUsage {
+    pub provider:          SandboxProviderKind,
+    pub sandbox_id:        String,
+    pub size:              Option<String>,
+    pub billed_seconds:    u64,          // as the provider bills them
+    pub machine_seconds:   Option<u64>,  // billed / multiplier, exact
+    pub cost:              Option<Cost>, // usd_micros, source Provider
+    pub peak_cpu:          Option<f32>,
+    pub peak_memory_bytes: Option<u64>,
+    pub oom_kills:         Option<u32>,
+    pub running:           bool,
+    pub captured_at:       DateTime<Utc>,
+}
+```
+
+It is a hand-written type in `fabro-types`, reused by the API through
+`with_replacement` with the identity and JSON-parity test `CLAUDE.md` asks
+for.
+
+**Storage.** `run_sandbox_usage`, keyed `(run_id, sandbox_id)`, with those
+columns and `settled`. A run can have several sandboxes (parallel scopes,
+child workflows), while `RunSandbox` holds one instance
+(`fabro-types/src/run_sandbox.rs:51`), so the table and not the projection is
+the list. Boat answers for a deleted sandbox for only 30 days, so Fabro keeps
+its own copy (requirement 7). The rows are deleted with the run.
+
+**Collection.** A supervisor task in the server, modelled on
+`server/sandbox_idle.rs`. Every 2 minutes, for each run that is live on Boat
+or has an unsettled row:
+
+1. List the run's sandboxes: the ids in Petri's lease ledger (which
+   `fabro_petri::prune` already reads, and which still names a deleted
+   sandbox) joined with `list(petri.run=<run_id>)`.
+2. Fetch each one's usage and upsert its row.
+3. Mark a row `settled` when the fetch happened after the sandbox stopped or
+   was deleted.
+
+Waking a finished run's sandbox from the Sandbox tab (`start_run_sandbox`)
+clears `settled` on the run's rows, so the extra time is counted. When a run
+settles, one `usage_by_label("petri.run")` call is compared with the sum of
+its rows and a difference is logged: it would mean a sandbox neither the
+ledger nor the label list knew.
+
+It runs in the server, not the worker, so it survives worker restarts and
+needs no new record kind in the run's event stream.
+
+**API.**
+
+- `RunUsage` gains `sandboxes: [SandboxUsage]` and
+  `sandbox_cost: Cost | null`. `RunUsageTotals` stays model-only.
+- `GET /api/v1/runs/{id}/sandbox/metrics?range=1h|24h|1w` proxies the live
+  series, with 409 when the provider has none.
+- `GET /api/v1/sandbox-providers/boat/account` returns `{ ok, can_start,
+  active, max_active, plan_hours_remaining, wallet_usd_micros, start_limits,
+  next_start_usd_micros, spend_31d: { billed_seconds, cost } }`. The first
+  seven come from `/limits`; the spend is the sum of the labelled groups of
+  `usage_by_label("petri.run")`, so it is Boat's own figure and includes
+  sandboxes Fabro has since deleted.
+- `/api/v1/usage` is not changed.
+
+**Web.**
+
+- Run → Usage: a "Sandbox" section under the model tables, one row per
+  sandbox with provider, size, billed time, cost, peaks and out-of-memory
+  kills, and a "Run total" line that adds model cost and sandbox cost.
+- Run → Sandbox: the Resources panel shows the size name, and a small CPU and
+  memory chart from the metrics endpoint while the sandbox is up.
+- Settings → Sandboxes: the Boat card shows the account state and the 31-day
+  spend (requirement 8).
+
+### 8. ACP agents on Boat
+
+With stdin streaming over SSH, an ACP agent runs as it does on Docker. What
+is left:
+
+- **The adapter program.** Boat preinstalls the `claude`, `codex`, `opencode`
+  and `pi` command lines and Node 24, but not the ACP adapters that are npm
+  packages. The repository's bootstrap script (section 9) installs the ones
+  the project uses, so the agent's command is on the machine before the
+  first stage. Where there is no checkout (detection, a run with no GitHub
+  target), `npx -y <package>` as the agent's command works on any plan, at
+  the cost of a download per sandbox. `opencode acp` needs no download.
+- **Fabro's MCP run tools.** A Boat sandbox has no route to the server's host
+  (section 6), so an ACP agent on Boat gets the run tools only when
+  `server.api.sandbox_url` is a public address. This is Daytona's situation
+  too. Say so in the docs and in the preflight warning. Boat documents SSH
+  reverse forwarding (`-R`), which could carry the route for a server with no
+  public address; that is a follow-up.
+- **Detection** (`acp_agent_detect.rs:163`) builds its own sandbox spec and
+  today fails an environment that names no image. For Boat it uses the
+  environment's snapshot or `boat-base`, `type: "small"` and a 5-minute
+  `ttlSeconds`, so a detection that is abandoned bills for minutes, not an
+  hour. It has no checkout and so runs no bootstrap script.
+- **Credentials.** The agent's credential reaches it as an explicit
+  environment variable on the process, as on other providers; with
+  `noEnv: true`, nothing from the Boat account does. This fits
+  `docs/plans/acp-user-credentials.md`, which supplies the variable per user.
+
+### 9. Preparing the machine: the repository's bootstrap script
+
+On Docker and Daytona the environment's image holds the tools. A Boat
+machine is the same Ubuntu for everyone, so the repository says what to add
+(decision 2).
+
+**Where it is configured.** Environments belong to the server, not the
+repository: `fabro run` does not send `[environments]` from
+`.fabro/project.toml` (`fabro-cli/src/commands/run/create.rs:60`, `:193`),
+`pin_workflow_environment_authority` clears `image` from a workflow's layer
+(`fabro-server/src/run_intent.rs:317`), and the environments API takes no
+file paths (`handler/environments.rs:127`). So the repository holds the
+script and the server's environment holds one small setting:
+
+- The script lives in the repository at `.fabro/sandbox/bootstrap.sh`, and is
+  read from the checkout inside the sandbox. It is never bundled or inlined,
+  so it is always the script of the revision being worked on.
+- `EnvironmentImageSettings` gains `bootstrap: Option<BootstrapSettings>`,
+  with `{ enabled, path, timeout }`. On a Boat environment the default is
+  enabled, `.fabro/sandbox/bootstrap.sh`, 20 minutes: a repository that has
+  the file gets it run, and one that does not is unaffected. An admin can
+  turn it off or point it at another path in the workspace. Other providers
+  refuse the setting; they have images for this.
+
+**When it runs.** In `FabroHooks::scope_acquired`
+(`fabro-petri/src/hooks.rs:1841`), after the restore and the checkout. That
+hook fires for every scope a run acquires: a fresh run, a resume, a fork
+(which arrives marked as resumed, in a brand-new sandbox,
+`handler/lineage.rs:341`), and any further sandbox the run creates. So the
+rule is not "on a fresh run" but "on a machine that has not been
+bootstrapped with this script":
+
+- Fabro runs one wrapper command through the sandbox's exec, as `user`, in
+  the workspace, with the environment's `env`. The wrapper computes the
+  script's SHA-256, exits at once if `~/.cache/fabro/bootstrap/<sha>` exists,
+  otherwise runs `bash <path>` and writes the stamp on success.
+- The stamp is Fabro's. The script is not told where it is.
+- A resume on the same machine finds the stamp. A fork's new machine does
+  not, and is bootstrapped. A machine started from a saved snapshot made
+  after bootstrapping finds it, which is how a team on the $100 plan gets
+  fast starts from the same script. An edited script has a new hash and runs
+  again on a retained machine, so the script must be safe to run twice.
+- No file at the path means nothing to do.
+
+**Showing it.** The checkout is not recorded today (`hooks.rs:851` only
+logs), and a hook has no stage to attach log lines to, so this needs its own
+platform records (read `docs/internal/events-strategy.md` first):
+`sandbox.bootstrap.started { sandbox_id, script_sha }`,
+`sandbox.bootstrap.output { chunk }` at most once a second while it runs,
+and `sandbox.bootstrap.finished { exit_code, duration_ms, skipped }`. Their
+consumers: the projection (`fabro-petri/src/projection/platform.rs`), the CLI
+(`fabro-cli/src/commands/run/petri_stream.rs`, `run_progress/petri.rs`), and
+the web app (`lib/petri-stream.ts`, `lib/run-phases.ts`,
+`routes/run-logs.tsx`, `components/run-waterfall.tsx`). The run page shows a
+"Bootstrap" row before the first stage with its duration and live output.
+
+A non-zero exit or a timeout returns a `ScopeAcquiredError` carrying the last
+lines of output. Petri turns that into a failed scope, which the projection
+maps to `workflow_error` today
+(`fabro-petri/src/projection/coordinator.rs:237`); map a scope failure that
+follows a failed bootstrap record to `sandbox_init_failed`.
+(`FailureReason::BootstrapFailed` exists but means a failure before the run
+starts, which this is not.)
+
+**What `fabro repo init` writes** (`fabro-scaffold`), for both packs:
+
+- `.fabro/sandbox/bootstrap.sh`, rendered from detection. It starts with
+  `set -euo pipefail` and has three parts: system packages (`sudo apt-get
+  install -y`, a list to edit); toolchains; and a commented block for ACP
+  adapters (`npm install -g <adapter>`). Fabro runs it with `bash`, so it
+  needs no executable bit, which the scaffold's writer and the GitHub setup
+  path do not set (`render.rs:235`, `fabro-github/src/repositories.rs:599`).
+- The toolchain part is a new emitter in `preset.rs`, not the existing
+  `commands.toolchain` text, which is wrong for a Boat machine in two ways:
+  its Rust installer is guarded by `command -v cargo` (`preset.rs:105`), and
+  Boat has a Rust already, so a pinned channel would never be installed; and
+  for pip it is `python3 -m venv .venv` (`preset.rs:236`), which belongs to
+  the workspace, not the machine. The new emitter installs a pinned Rust
+  channel when `rustup toolchain list` lacks it, installs the Node package
+  manager and `uv` when missing, and emits nothing that writes into the
+  workspace.
+- `_shared/setup.fabro` keeps installing dependencies, and its own
+  "install if missing" toolchain commands, so the same workflows run
+  unchanged on Docker and Daytona.
+- The pack's `README.md` and `AGENTS.md` say which is which:
+  `sandbox/bootstrap.sh` prepares the machine; `setup.sh` and the setup node
+  install the project's dependencies.
+- The minimal pack does not run detection today (`init.rs:344`); it runs it
+  for this one file.
+- Text taken from the repository into the script is quoted with
+  `shlex::try_quote`, as `in_root` does for the setup script
+  (`render.rs:381`), and names pass `preset::is_safe_name`.
+- `fabro repo init` in a repository that already has `.fabro` writes the
+  files that are missing and skips the rest, so running it again adds the
+  script. After writing, it prints the next step: create a Boat environment
+  in Settings → Environments and run with `--environment <id>`.
+
+## Alternatives rejected
+
+- **Ship Boat as a plugin binary only.** No runs: the worker does not launch
+  plugins, by design.
+- **Add the crate to `lithoscomputer/sandbox-driver`.** That repository is not
+  ours, and Fabro, Petri and Pebble must all sit on one revision of it. The
+  crate here uses only the public traits and can move upstream unchanged.
+- **Add `Boat` as a fourth variant of Petri's enum.** The next provider would
+  need the same edit.
+- **Carry the provider's name in `SandboxBackend`** (draft 1). It is `Copy`
+  and parsed with `FromStr`, which cannot know what the host registered.
+- **Use Boat's HTTP command API** for commands. No streaming stdin, so no
+  ACP; a 600 s limit; 8 MiB of output.
+- **Use the HTTP file API** for files. 5 MiB, and only `/home/user` and
+  `/tmp`.
+- **A fresh SSH key per process.** If Boat replaces keys, the server opening
+  the Sandbox tab would cut off the worker mid-run. A derived key is the same
+  in both.
+- **Always send `network.inbound = "open"`** (draft 1). It is the default,
+  and naming it is refused below the $500 plan.
+- **Extend `POST /runs/{id}/ssh` with a public key** so `fabro ssh` works on
+  Boat. Whether Boat keeps earlier keys when another is registered is
+  undocumented; if it does not, a user's key would cut off the driver in the
+  middle of a run. Left out by decision 3. Phase 0 still records the answer
+  for later.
+- **Leave bootstrapping to a setup node in every workflow.** It works, and a
+  repository can do it. But every workflow would have to remember it, and the
+  fact that a machine is already prepared belongs to the sandbox, not the
+  graph.
+- **Have admission insert a visible bootstrap node after `start`** (the
+  second review's proposal). It would get live stage logs, timeouts and
+  failure handling with no new records, and it is where `run.prepare` went
+  when it was removed. But a node after `start` runs once, in the first
+  sandbox. A fork starts in the middle of the graph on a new machine, and a
+  run can create more than one sandbox; each would need a second mechanism.
+  The hook is the one place every new machine passes. The cost is the three
+  records and their consumers, which is what makes it visible.
+- **Configure the script in `.fabro/project.toml`** (draft 3). `fabro run`
+  does not send that file's environments, and the server clears `image` from
+  a workflow's settings. The script is the repository's; whether to run it
+  is the environment's.
+- **Reuse the scaffold's `commands.toolchain` in the script** (draft 3). See
+  section 9: it skips a pinned Rust on Boat and creates a workspace `.venv`.
+- **A bootstrap script for every provider.** Docker and Daytona have images
+  for this; two ways to say the same thing would drift.
+- **Add a usage facet to the sandbox driver** now. It is the right home in
+  the end, but it changes the driver, its wire protocol and the conformance
+  suite in a repository that is not ours.
+- **Compute cost in Fabro** from run time and a price table. Boat already
+  reports dollars, including its multiplier and plan effects.
+- **Take per-run cost only from `GET /usage?groupBy=label:petri.run`.** One
+  request for every run, but no per-sandbox size or peaks, a 31-day window,
+  and labels that are dropped 30 days after a delete. It is used as a check
+  and for the account's spend, not as the record.
+- **Put sandbox cost in `/api/v1/usage` and a server-wide page.** That
+  endpoint counts since the last restart and the sandbox table is permanent,
+  so the two figures would cover different periods; and the page does not
+  exist. A server-wide usage page is its own plan.
+- **Map `cpu` and `memory` to a size and add no `size` field.** The price and
+  the plan limit attach to the size's name.
+
+## Assumptions
+
+Each is a choice the owner should confirm. The four decisions above are not
+repeated here.
+
+1. The bootstrap script is run by Fabro whenever a run acquires a Boat
+   machine that has not had it, not by a node in the workflow. The second
+   review preferred a visible node; Alternatives says why this plan does not.
+2. A Boat environment runs `.fabro/sandbox/bootstrap.sh` when the checkout
+   has one, with no setting needed. The environment can turn it off.
+3. `fabro repo init` always writes the script, for both packs.
+4. ACP agents on Boat get Fabro's run tools only with a public
+   `server.api.sandbox_url`.
+5. There is no server-wide usage page in this plan.
+6. The seeded default environments stay Docker and Daytona, and Boat is not
+   in the install wizard.
+7. `russh` is acceptable as a new dependency (pure Rust, no system OpenSSH).
+8. One Boat account per server, from the vault's `BOAT_API_KEY`.
+
+## Changes
+
+| File | Change |
+|---|---|
+| `lib/components/sandbox-driver-boat/` (new) | `client.rs` (HTTP), `ssh.rs` (key, pool, reconnect), `provider.rs`, `sandbox.rs`, `exec.rs`, `fs.rs`, `pty.rs`, `access.rs`, `sizes.rs`, `usage.rs`, `fake_boat.rs` (test double behind `test-support`), `main.rs` (`serve_stdio`) |
+| `Cargo.toml` | The crate; `russh`, `russh-sftp`, `hkdf`; `sandbox-driver-conformance` as a dev-dependency at the pinned revision |
+| Petri fork `crates/core/executor-sandbox/src/{backend,routing,lib,fingerprint}.rs`, `crates/fabro/frontend/src/workflow_toml.rs` | `Linked` and `LinkedSandbox`; `build_linked_spec`; `requires_verified_identity`; host-declared provider kinds; `resources.size`, `image.snapshot` and `image.bootstrap` accepted (`:885`, `:959`-`1035`), or `fabro repo init`'s validation rejects them |
+| `lib/components/fabro-petri/src/{providers,engine,prune}.rs` | `BoatFactory`, credentials, `SandboxOptions.linked`, `backend()` |
+| `lib/foundation/fabro-types/src/sandbox_provider.rs`, `settings/run.rs`, new `sandbox_usage.rs` | `BOAT`; `image.snapshot`; `image.bootstrap`; `resources.size`; `SandboxUsage` |
+| `lib/components/fabro-petri/src/hooks.rs`, `projection/{platform,coordinator}.rs`; `lib/components/fabro-store/src/platform_records.rs` | Run the bootstrap in `scope_acquired`; the stamp; the three `sandbox.bootstrap.*` records and their fold; the failure reason |
+| `lib/apps/fabro-cli/src/commands/run/petri_stream.rs`, `run_progress/petri.rs`; `apps/fabro-web/app/lib/{petri-stream,run-phases}.ts`, `routes/run-logs.tsx`, `components/run-waterfall.tsx` | Show the bootstrap and its output |
+| `lib/components/fabro-scaffold/packs/*/dot-fabro/sandbox/bootstrap.sh` (new), `packs/sdlc/{AGENTS.md,dot-fabro/README.md}`, `src/{render,preset}.rs`; `lib/apps/fabro-cli/src/commands/repo/init.rs` | The script and its emitter; detection for the minimal pack; the next-step line |
+| `lib/apps/fabro-server/src/server/handler/environments.rs`, `run_intent.rs` | `size`, `snapshot` and `bootstrap` in the environments API; which of them a workflow may set (`resources` passes through today, `image` does not) |
+| `lib/foundation/fabro-static/src/{env_vars,secret_registry}.rs` | Boat variables and secret |
+| `lib/foundation/fabro-config/src/layers/environment.rs`, `resolve/environment.rs` | `size`, `snapshot`, `bootstrap`; Boat validation |
+| `lib/components/fabro-environment/src/store.rs`, `lib/components/fabro-install/src/lib.rs` | The new `BundledProvider` arm |
+| `lib/foundation/fabro-db/migrations/<date>_run_sandbox_usage.sql` | New table |
+| `lib/apps/fabro-server/src/{sandbox_access,server,spawn_env,diagnostics,run_manifest}.rs` | Section 6; preflight |
+| `lib/apps/fabro-server/src/server/sandbox_usage.rs` (new) | The store and the supervisor task |
+| `lib/apps/fabro-server/src/server/handler/{runs,secrets,sandbox,usage}.rs`, new `sandbox_providers.rs` | Admission, key check, capability gates, `vnc_supported`, the `ssh` message, usage fields, sizes, account, metrics |
+| `lib/apps/fabro-server/src/server/petri_runs.rs`, `lib/apps/fabro-server/src/acp_agent_detect.rs` | Linked options for Boat; detection on Boat |
+| `lib/apps/fabro-cli/src/commands/run/{petri_worker,preview}.rs` | Vault key; preview header |
+| `docs/public/api-reference/fabro-api.yaml`, `lib/foundation/fabro-api` (`build.rs` and its tests), `lib/packages/fabro-api-client` | Schemas and paths; `with_replacement` for `SandboxUsage`; regenerate |
+| `apps/fabro-web/app/lib/environment-providers.ts`, `routes/settings-sandboxes.tsx`, `components/{environment-form,automation-form}.tsx`, `components/terminal-view-helpers.ts`, `components/projects/environment-select.tsx`, `routes/{repository-setup,run-sandbox,run-usage}.tsx`, `routes/run-sandbox/vnc-panel.tsx` | Provider, size picker, snapshot and bootstrap fields, the bootstrap line in the timeline, account card, sandbox usage, metrics chart, desktop gate |
+| `docs/public/integrations/boat.mdx` (new), `docs.json`, `execution/environments.mdx`, `administration/{sandboxing,security,server-configuration}.mdx`, `agents/acp-sandbox-image.mdx`, `CLAUDE.md` | Docs |
+
+## Steps
+
+Phases 0 to 2 are the first milestone: a run works on Boat and the server can
+reach its sandbox. Phases 3 to 5 are the second.
+
+**Phase 0: check the API (no Fabro code)**
+
+1. With a Boat key on the $20 plan, script the calls this plan relies on and
+   record the real responses as fixtures. Where one differs from the docs,
+   correct this plan before building. To settle:
+   - create with labels, `noEnv`, an idempotency key and no `network` field;
+   - whether `POST .../sshkey` with a second key keeps the first (the derived
+     key does not depend on the answer; it is recorded for a later
+     `fabro ssh`);
+   - the host key after a resume inside 10 minutes and after it;
+   - a command with streamed stdin over SSH, idle past 10 minutes with
+     keep-alives; more than 10 channels at once;
+   - `setsid` and a group signal from a second channel against a process
+     that ignores SIGTERM;
+   - SFTP outside `/home/user`;
+   - `usage` with `include`, `metrics`, `/limits?include=features`,
+     `usage?groupBy=label:petri.run`, and usage after a delete;
+   - `host` with `localhost: true`; `desktop?vnc=1` while provisioning;
+   - whether `SnapshotId` accepts `boat-base`.
+
+**Phase 1: the driver**
+
+2. HTTP client and `fake_boat` built from the fixtures.
+3. SSH transport: derived key, pin, pool, keep-alive, reconnect, exec,
+   streamed stdin, process-group signals, pty, SFTP.
+4. `SandboxProvider` and `Sandbox`, with capabilities declared honestly,
+   `exec.environment` included.
+5. Pass `sandbox-driver-conformance` against `fake_boat`, and against the
+   live API behind `live("BOAT_API_KEY")`.
+
+**Phase 2: runs and server access**
+
+6. `image.snapshot`, `image.bootstrap` and `resources.size` in settings,
+   config and validation.
+7. Petri fork: the linked backend, the identity rule, host-declared kinds.
+   Bump the fork.
+8. `BoatFactory`, credentials, and the wiring in section 6.
+9. A `boat_` variant in the `sandbox_tests!` macro
+   (`fabro-cli/tests/it/workflow/mod.rs:188`). A run with a command stage, an
+   API-agent stage and a checkpoint passes on Boat, and deleting the run
+   deletes the sandbox.
+10. The bootstrap hook, its stamp and its records, with their consumers; the
+    preflight warning for a script with no checkout; the scaffold's script. A
+    fixture repository made with `fabro repo init --pack sdlc --yes` and
+    pushed to GitHub runs a workflow on a `default` Boat machine whose first
+    command checks that the tools the script installs are there.
+11. Server-side access: sandbox tab, Run Files, terminal, `cp`, preview,
+    desktop, with the capability-based gates; `fabro ssh` answered without
+    starting the sandbox.
+
+**Phase 3: ACP**
+
+12. An ACP agent stage, Ask Fabro and detection on Boat, against the scripted
+    agent and then one real agent whose adapter the bootstrap script
+    installed.
+
+**Phase 4: sizes in the UI**
+
+13. The sizes endpoint, the form's picker and snapshot field, the preflight
+    checks.
+
+**Phase 5: usage and cost**
+
+14. Driver `usage`, `metrics`, `usage_by_label`. `SandboxUsage`, the table and
+    the supervisor task.
+15. `RunUsage.sandboxes`, the metrics endpoint, the account endpoint.
+16. Web: Usage tab section, sandbox tab chart, settings card.
+
+**Phase 6: docs**
+
+17. The Boat page and the edits listed above; changelog.
+
+## Tests
+
+| Acceptance criterion | Test |
+|---|---|
+| 1: a run works on Boat | `fabro-cli/tests/it/workflow`: `boat_` variants, live only. `fabro-petri/tests/boat.rs` against `fake_boat`: the create request carries `type`, `labels.petri.run`, `noEnv: true`, a bounded `ttlSeconds`, an idempotency key and no `network`; a retried create makes one sandbox; the workspace is `/home/user/workspace` |
+| 1: delete and resume | Driver: delete sends the confirm header and waits for the operation; `start` after `stop` registers the key again and pins the host key returned, same or new. Server: deleting a run with a Boat sandbox calls the provider with the vault's key |
+| 1: the right account | Petri fork: a Boat provider with no identity in its health report is refused; a changed identity changes the fingerprint |
+| 2: API-agent stages | Driver conformance for `exec`, `exec_stop`, `exec_streaming`, `fs`, `search`, and `environment`. Live: an API-agent stage edits and reads a file |
+| 3: ACP | Driver: `spawn_stdio` round-trips binary lines both ways, with the environment set and stdin untouched; an idle stream survives past the keep-alive interval under `tokio::time::pause()`; 12 channels at once succeed. Worker and server attached to one sandbox at once (fake, and live). `fabro-acp` transport test over the fake. Live: a scripted ACP agent stage, an Ask Fabro turn and a detection, which creates a `small` sandbox with a 300 s limit |
+| 4: server features | `sandbox_access.rs` unit tests for the Boat arm and the missing-key error. `handler/sandbox.rs`: desktop and preview follow capabilities, Daytona's URL is unchanged, Boat's URL is passed through unrewritten, `provisioning` is polled. `fabro preview --open` on Boat. A key added in Settings makes `/api/v1/sandboxes` list Boat without a restart. Live: terminal, and `cp` of a file larger than 5 MiB |
+| 4: `fabro ssh` | For a stopped Boat sandbox the handler answers 409 with the message and the provider sees no start call; Docker and Daytona are unchanged; Local gets the same answer through the same check |
+| 5: sizes | `resolve/environment.rs`: each size accepted on Boat; an unknown name refused; `size` and `snapshot` refused on Docker; an image refused on Boat; `cpu = 6` picks `large` with a note; a too-large `disk` refused. Sizes endpoint: prices from a faked `/limits`, `xlarge` exactly $0.200000, an unavailable size with its reason. Web: the picker renders and disables. Preflight refuses an unavailable size |
+| 6: live usage | Supervisor with a fake source: a live run's two sandboxes each get a row on every tick. Web `run-usage`: the Sandbox section renders size, time, cost and peaks. Metrics endpoint, including the 409 |
+| 7: usage outlives the sandbox | Supervisor: a stopped sandbox gets one more fetch and settles; a sandbox woken by `start_run_sandbox` is unsettled and counted again; a sandbox deleted between ticks is still found through the ledger; `GET /runs/{id}/usage` serves stored rows when the provider answers 404 |
+| 8: account state | Server test over faked `/limits` and `usage_by_label`; web test for the card |
+| 9: lost sandboxes stop | Driver: `ttlSeconds` is never null and never above the account's cap (2 h on a trial fixture); the keep-alive sends `extendOnly` |
+| 10: no account secrets | The create-request test asserts `noEnv: true` and no `environment` |
+| 11: plan gating | Driver: `AllowAll` sends no `network`; `Block` sends `deny` and `describe()` reports blocked. Preflight on a $20 fixture refuses `Block`, a snapshot and `large`, each with Boat's reason. A 429 for the trial compute cap is not retried |
+| 12: bootstrap | `fabro-petri` hook tests against the fake: the script runs after the checkout with the environment's `env`; a resume on the same machine skips it; a fork's new machine runs it; a second sandbox in one run runs it; an edited script runs again; no file means no records. A non-zero exit and a timeout fail the run with `sandbox_init_failed` and the output's tail. The three records are written, folded and rendered by the CLI and the web timeline. Config and API: the setting is refused on Docker and Daytona. Scaffold: snapshot tests of the script for the Rust (pinned and unpinned), Node, Python (pip and uv) and generic profiles; the pinned Rust test asserts no `command -v cargo` guard and the pip test asserts no `.venv`; a directory name with shell metacharacters is quoted; both packs write the file; a second `init` adds it to an existing `.fabro`. Live: the fixture run of step 10 |
+| No regression | Existing Docker and Daytona tests pass; `cargo build --workspace` without `test-support` does not link `fake_boat` |
+
+## Risks
+
+- **The plan rests on documentation, not on a live account.** Phase 0 exists
+  to find the differences first. The docs contradict themselves on the host
+  key after a resume, and are silent on whether keys accumulate, on regions,
+  and on whether a `detached` process outlives a resume.
+- **SSH must be reachable** from the Fabro server and worker to Boat's public
+  addresses, on port 22 or one Boat chooses. A server behind an egress
+  firewall that allows only 443 cannot use Boat. `health()` cannot test this,
+  since no machine exists yet; the first connection's error must say it
+  plainly, and the docs must too.
+- **The SSH transport is the largest piece of new code**: a pool, reconnect,
+  process groups, and SFTP built up to the driver's filesystem contract. The
+  conformance suite is the bar, run against the live API before phase 2.
+- **A derived key is only as secret as the API key.** Whoever holds the API
+  key can already do everything to the account, so nothing is lost; but the
+  key must not be logged, and rotating `BOAT_API_KEY` changes it, which the
+  reconnect path handles by registering again.
+- **Disk kept only 14 days after a stop.** A run resumed later than that has
+  no workspace. Fabro's resume already requires the retained workspace; the
+  error for Boat's `snapshot_data_expired` says what happened.
+- **Start limits.** A parallel workflow can exceed the smallest plan's starts
+  per minute. The driver waits on `Retry-After`; preflight warns from
+  `/limits`. Extra starts can cost money where the account enables them; the
+  account card shows the next start's price when it is not zero.
+- **Cost surprises.** A forgotten sandbox bills until its time runs out. The
+  bounded `ttlSeconds`, the idle stop and the delete on run removal contain
+  it; the run's Usage tab and the account card make it visible.
+- **Three repositories move together.** The Petri fork change must be pinned
+  in the same Fabro pull request that first uses it, and the driver crate
+  must build against the one `sandbox-driver` revision that Petri and Pebble
+  use.
+- **No Docker image.** A team whose environment is defined as an image must
+  restate it as a bootstrap script. The scaffold's script covers toolchains
+  it can detect; system packages are the team's to list.
+- **Bootstrap time on every new sandbox.** A plain machine pays the install
+  on each run (minutes for a Rust toolchain). The stamp and a saved snapshot
+  remove it on the $100 plan; on the $20 plan it is the price. The timeline
+  shows its duration so it is seen.
+- **The bootstrap is outside the graph.** `run.prepare` was removed so that
+  setup would be visible as stages. This puts a step back outside the graph,
+  for the reason Alternatives gives, and pays for it with three new record
+  kinds and seven consumers. If the records prove heavy, the fallback is the
+  inserted node for fresh runs plus the hook for forks.
+- **The stamp is keyed on the script alone.** A version the script reads
+  from another file (`rust-toolchain.toml`) can change without the script
+  changing. The scaffold writes pinned versions into the script; the docs
+  say to keep them there, or to read them in a way that is safe to rerun.
+- **Building Fabro itself needs more than a `default` machine.** This
+  repository's checks want `large` or `xlarge`, which need the $100 plan.
+- **The script runs with `sudo` and is the repository's.** That is the same
+  trust as a command stage in the same sandbox, and nothing of the Boat
+  account is on the machine (`noEnv`).
+
+## Review
+
+Draft 1 was reviewed by Gemini 4 Neon on 2026-12-22. Its claims were checked
+against the code and against Boat's docs before being taken.
+
+Taken:
+
+- Petri's `SandboxBackend` is `Copy` with `FromStr`, and `SandboxOptions` has
+  nowhere to put a linked provider's source, resources or timers. Section 4
+  is now specific, and keeps the enum as it is.
+- Only Daytona must prove which account it is talking to; Boat needs the same.
+- Environments have no snapshot field, and the driver has no "plain machine"
+  source. Both are now defined.
+- Petri reads the sandbox's environment at acquire; the capability was
+  missing from draft 1.
+- The SSH design: environment through stdin would have corrupted ACP's
+  stream; signals; the ten-session limit; two processes each registering a
+  key; keep-alives. The Daytona driver passes environment on the command
+  line, not as draft 1 claimed.
+- `fabro ssh` cannot work through the current API. It is left out (owner
+  decision 3).
+- Naming `network.inbound` fails below the $500 plan; saved snapshots need
+  $100; the auto-stop cap is 2 hours on a trial.
+- The usage response has no wall-clock field and returns peaks only on
+  request; `xlarge` is 50/9, not 5.556.
+- A run can have several sandboxes; a sandbox woken after the run would have
+  been missed; the web app has no server-wide usage page and `/api/v1/usage`
+  is in memory. Requirement 8 of draft 1 is gone.
+- The desktop handler rewrites URLs in Daytona's shape.
+- Missing wiring: the delete path's credentials, the sandbox inventory, the
+  in-process run path, four exhaustive matches, three web files, and the
+  `with_replacement` test.
+- ACP on Boat: the run tools need a public server address; the adapters are
+  not preinstalled; detection needs a small, short-lived sandbox.
+- `mcp_route.rs` needs no edit; `health()` cannot open SSH; the driver crate
+  must not depend on `fabro-workflow`; sizes and snapshots are needed before
+  the Petri work, not after.
+
+Changed from the reviewer's proposal:
+
+- A non-`Copy` `Linked(kind)` variant. A unit variant with the kind in the
+  options changes fewer call sites.
+- A connection-pool-plus-fresh-keys design. A derived key works whether Boat
+  appends keys or replaces them.
+- An environment file under `/dev/shm` for every command. Environment on the
+  command line matches the Daytona driver; the file is kept for oversized
+  environments only.
+
+The reviewer's open questions were answered by the owner on 2026-12-22 (see
+Owner decisions).
+
+Section 9 and the `fabro ssh` change were reviewed by Gemini 4 Neon on
+2026-12-22, and its claims checked against the code. Taken:
+
+- Environments are the server's. `.fabro/project.toml` environments are not
+  sent by `fabro run`, a workflow's `image` is cleared, and the API takes no
+  paths. The script stays in the repository; the setting moved to the
+  server's environment, and `--sandbox boat` is gone.
+- The hook fires for every scope, and a fork is a resumed run on a new
+  machine. The rule is now the stamp, not "a fresh run".
+- The checkout writes no record and a hook cannot write stage logs, so the
+  bootstrap has its own records, with every consumer listed.
+- A hook failure surfaces as `workflow_error`, and `bootstrap_failed` means
+  something else.
+- The scaffold's toolchain text is wrong for Boat (a pinned Rust is skipped,
+  pip's is a workspace venv), the writer sets no executable bit, the
+  safe-name guard was misdescribed, `--force` is not per file, and the
+  minimal pack runs no detection.
+- `POST /runs/{id}/ssh` starts the sandbox before it knows there is no way
+  in.
+- The live tests as written could not run, and three paths in Changes were
+  wrong.
+
+Not taken: replacing the hook with a bootstrap node inserted after `start`.
+See Alternatives and Assumption 1.
+
+## Deviations
+
+Filled in during implementation.

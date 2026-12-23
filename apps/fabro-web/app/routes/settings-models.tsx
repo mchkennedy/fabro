@@ -1,16 +1,31 @@
 import { useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
+import { useSWRConfig } from "swr";
 import {
   CheckCircleIcon,
   ChevronDownIcon,
   XCircleIcon,
 } from "@heroicons/react/16/solid";
-import type { Model, Provider } from "@qltysh/fabro-api-client";
-import { apiData, modelsApi } from "../lib/api-client";
-import { useModels, useProviders } from "../lib/queries";
-import { Spinner } from "../components/state";
+import type {
+  Model,
+  Provider,
+  RunAgentDefault,
+  RunModelDefault,
+} from "@qltysh/fabro-api-client";
+import { ApiError, apiData, modelsApi } from "../lib/api-client";
 import {
+  isModelListKey,
+  useModels,
+  useProviders,
+  useRunAgentDefault,
+  useRunModelDefault,
+} from "../lib/queries";
+import { queryKeys } from "../lib/query-keys";
+import { Spinner } from "../components/state";
+import { useToast } from "../components/toast";
+import {
+  Badge,
   Dot,
   Panel,
   PanelSkeleton,
@@ -26,7 +41,13 @@ import {
   SortHeader,
   type SortDirection,
 } from "../components/runs-list/sort-header";
-import { Tooltip } from "../components/ui";
+import {
+  ErrorMessage,
+  INPUT_CLASS,
+  PRIMARY_BUTTON_CLASS,
+  SECONDARY_BUTTON_CLASS,
+  Tooltip,
+} from "../components/ui";
 import { formatContextWindow, formatTokensPerSecond } from "../lib/format";
 import {
   modelOfferingKey,
@@ -41,19 +62,347 @@ export function meta() {
 
 export default function SettingsModels() {
   const query = useProviders();
+  const runDefault = useRunModelDefault();
+  const setDefault = useSetRunModelDefault();
 
   return (
     <div className="space-y-8">
       <SettingsPageIntro description="LLM providers configured on this Fabro server." />
       {query.data ? (
         <>
+          <RunModelDefaultSection
+            providers={query.data.data}
+            current={runDefault.data}
+            failed={Boolean(runDefault.error)}
+          />
           <ProvidersPanel providers={query.data.data} />
-          <ModelsSection providers={query.data.data} />
+          <ModelsSection providers={query.data.data} onSetDefault={setDefault} />
         </>
       ) : (
         <PanelSkeleton />
       )}
     </div>
+  );
+}
+
+/// After the default changes: the default itself, and every models list,
+/// whose `run_default` flags moved with it.
+function useRefreshRunModelDefault() {
+  const { mutate } = useSWRConfig();
+  return useCallback(
+    async (stored?: RunModelDefault) => {
+      await Promise.all([
+        stored
+          ? mutate(queryKeys.models.runDefault(), stored, { revalidate: false })
+          : mutate(queryKeys.models.runDefault()),
+        mutate(isModelListKey),
+      ]);
+    },
+    [mutate],
+  );
+}
+
+/// "Set as default" on a table row.
+function useSetRunModelDefault() {
+  const toast = useToast();
+  const refresh = useRefreshRunModelDefault();
+  return useCallback(
+    async (model: Model) => {
+      try {
+        const stored = await apiData(() =>
+          modelsApi.updateRunModelDefault({ provider: model.provider, model: model.id }),
+        );
+        toast.push({ message: `Default model set to ${model.provider}/${model.id}.` });
+        await refresh(stored);
+      } catch (cause) {
+        toast.push({
+          tone: "error",
+          message:
+            cause instanceof ApiError && cause.message
+              ? cause.message
+              : "Couldn't set the default model. Please try again.",
+        });
+      }
+    },
+    [toast, refresh],
+  );
+}
+
+function RunModelDefaultSection({
+  providers,
+  current,
+  failed,
+}: {
+  providers: Provider[];
+  current:   RunModelDefault | undefined;
+  failed:    boolean;
+}) {
+  // Every model, not only the table's filtered page, so the selects offer
+  // all the usable models.
+  const models = useModels("", "");
+  const runAgent = useRunAgentDefault();
+  const refresh = useRefreshRunModelDefault();
+
+  if (failed) {
+    return (
+      <Panel title="Default model">
+        <div className="px-4 py-6 text-sm text-fg-2">
+          Couldn&apos;t load the default model. Please try again.
+        </div>
+      </Panel>
+    );
+  }
+  if (!current || !models.data) {
+    return <PanelSkeleton />;
+  }
+  return (
+    <RunModelDefaultPanel
+      key={runModelDefaultKey(current)}
+      current={current}
+      providers={providers}
+      models={models.data.data}
+      runAgent={runAgent.data}
+      onStored={(stored) => refresh(stored)}
+      onReset={() => refresh()}
+    />
+  );
+}
+
+// The panel's selects start from the server's value; a new server value (after
+// a save, a reset, or a revalidation) remounts the panel instead of syncing.
+function runModelDefaultKey(current: RunModelDefault): string {
+  return [
+    current.source,
+    current.provider ?? "",
+    current.model ?? "",
+    current.configured ?? "",
+    current.ready ? "ready" : "not-ready",
+  ].join("|");
+}
+
+const SOURCE_LABEL: Record<RunModelDefault["source"], string> = {
+  web:           "saved here",
+  settings_file: "settings.toml",
+  automatic:     "automatic",
+};
+
+function RunModelDefaultPanel({
+  current,
+  providers,
+  models,
+  runAgent,
+  onStored,
+  onReset,
+}: {
+  current:   RunModelDefault;
+  providers: Provider[];
+  models:    Model[];
+  runAgent:  RunAgentDefault | undefined;
+  onStored:  (stored: RunModelDefault) => unknown;
+  onReset:   () => unknown;
+}) {
+  const toast = useToast();
+  const [provider, setProvider] = useState(current.provider ?? "");
+  const [model, setModel] = useState(current.model ?? "");
+  const [pending, setPending] = useState<"save" | "reset" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const providerName = (id: string) =>
+    providers.find((p) => p.id === id)?.display_name || id;
+  const readyProviders = providers.filter((p) => p.configured);
+  const modelsOf = (id: string) =>
+    models.filter((m) => m.provider === id && m.configured);
+  // The value in force is always an option, even when its provider has no
+  // key, so the panel shows what is in force.
+  const currentProviderListed =
+    current.provider !== null && readyProviders.some((p) => p.id === current.provider);
+  const providerModels = modelsOf(provider);
+  const currentModelListed =
+    current.model !== null &&
+    provider === current.provider &&
+    providerModels.some((m) => m.id === current.model);
+
+  function chooseProvider(id: string) {
+    setProvider(id);
+    const offered = modelsOf(id);
+    const preferred = offered.find((m) => m.default) ?? offered[0];
+    setModel(id === current.provider ? (current.model ?? "") : (preferred?.id ?? ""));
+  }
+
+  const unchanged = provider === (current.provider ?? "") && model === (current.model ?? "");
+  const chosenReady = readyProviders.some((p) => p.id === provider);
+  // A value from the file, or the automatic one, can be saved as is: that
+  // pins it on the server.
+  const canSave =
+    pending === null &&
+    provider !== "" &&
+    model !== "" &&
+    chosenReady &&
+    (current.source !== "web" || !unchanged);
+
+  async function save() {
+    if (!canSave) return;
+    setPending("save");
+    setError(null);
+    try {
+      const stored = await apiData(() => modelsApi.updateRunModelDefault({ provider, model }));
+      toast.push({ message: "Default model saved." });
+      await onStored(stored);
+    } catch (cause) {
+      setError(
+        cause instanceof ApiError && cause.message
+          ? cause.message
+          : "Couldn't save the default model. Please try again.",
+      );
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function reset() {
+    if (pending !== null) return;
+    setPending("reset");
+    setError(null);
+    try {
+      await apiData(() => modelsApi.resetRunModelDefault());
+      toast.push({ message: "Default model reset." });
+      await onReset();
+    } catch (cause) {
+      setError(
+        cause instanceof ApiError && cause.message
+          ? cause.message
+          : "Couldn't reset the default model. Please try again.",
+      );
+    } finally {
+      setPending(null);
+    }
+  }
+
+  const inUse = current.in_use ? `${current.in_use.provider}/${current.in_use.model}` : null;
+  const secretName = current.provider
+    ? providers.find((p) => p.id === current.provider)?.expected_secret_name
+    : null;
+
+  return (
+    <Panel title="Default model">
+      {runAgent?.backend === "acp" ? (
+        <div className="px-4 py-3.5 text-sm text-fg-2">
+          Runs use the ACP agent{" "}
+          <span className="font-mono text-xs">{runAgent.acp_agent_id ?? "from settings.toml"}</span> by
+          default. This model applies to stages that run on the API.{" "}
+          <Link to="/settings/acp-agents" className="text-teal-500 hover:underline">
+            ACP agents →
+          </Link>
+        </div>
+      ) : null}
+      {!current.ready && current.source !== "automatic" ? (
+        <div role="alert" className="px-4 py-3.5 text-sm text-amber">
+          {current.provider ? (
+            <>
+              <span className="font-mono text-xs">{providerName(current.provider)}</span> has no
+              working key.
+            </>
+          ) : (
+            <>
+              <span className="font-mono text-xs">{current.configured}</span> is not a model this
+              server knows.
+            </>
+          )}{" "}
+          Runs that rely on the default will fail.{" "}
+          {inUse ? (
+            <>
+              Ask Fabro and pull request text are using{" "}
+              <span className="font-mono text-xs">{inUse}</span> until this is fixed.
+            </>
+          ) : (
+            "No provider has a working key, so Ask Fabro and pull request text are unavailable."
+          )}{" "}
+          {secretName ? (
+            <Link
+              to={`/settings/secrets/new?name=${encodeURIComponent(secretName)}`}
+              className="text-teal-500 hover:underline"
+            >
+              Add secret →
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
+      <Row
+        title="Provider"
+        help="The model a run's stages use when the workflow names none. Ask Fabro and pull request text use it too."
+      >
+        <select
+          name="provider"
+          aria-label="Default provider"
+          value={provider}
+          onChange={(e) => chooseProvider(e.target.value)}
+          disabled={pending !== null}
+          className={INPUT_CLASS}
+        >
+          {provider === "" ? <option value="">None</option> : null}
+          {current.provider !== null && !currentProviderListed ? (
+            <option value={current.provider}>{providerName(current.provider)} (no key)</option>
+          ) : null}
+          {readyProviders.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.display_name || p.id}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <Row title="Model">
+        <select
+          name="model"
+          aria-label="Default model"
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+          disabled={pending !== null}
+          className={INPUT_CLASS}
+        >
+          {model === "" ? <option value="">None</option> : null}
+          {current.model !== null && provider === current.provider && !currentModelListed ? (
+            <option value={current.model}>{current.model}</option>
+          ) : null}
+          {providerModels.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.id}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <Row
+        title="Source"
+        help={
+          current.source === "automatic"
+            ? "Automatic: the default of the highest-priority provider that has a working key."
+            : current.source === "settings_file"
+              ? "This value comes from [run.model] in settings.toml. Saving here stores a server value that overrides the file until the model the file names changes."
+              : "This value was saved here and overrides settings.toml. Reset to use the settings file's value, or the automatic choice when the file names none."
+        }
+      >
+        <Badge>{SOURCE_LABEL[current.source]}</Badge>
+      </Row>
+      {error ? (
+        <div className="px-4 py-3.5">
+          <ErrorMessage message={error} />
+        </div>
+      ) : null}
+      <div className="flex items-center justify-end gap-3 px-4 py-3.5">
+        {current.source === "web" ? (
+          <button
+            type="button"
+            onClick={reset}
+            disabled={pending !== null}
+            className={SECONDARY_BUTTON_CLASS}
+          >
+            {pending === "reset" ? "Resetting…" : "Reset"}
+          </button>
+        ) : null}
+        <button type="button" onClick={save} disabled={!canSave} className={PRIMARY_BUTTON_CLASS}>
+          {pending === "save" ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </Panel>
   );
 }
 
@@ -138,7 +487,13 @@ function ProviderRow({
           <span className="flex min-w-0 flex-col">
             <span className="flex items-center gap-2 text-sm text-fg-2">
               {name}
-              {isPriority ? <Label>Priority</Label> : null}
+              {isPriority ? (
+                <Tooltip label="The highest-priority provider with a working key. With no default model chosen, runs use its default model, and a model several providers offer is routed to it.">
+                  <span tabIndex={0} className="focus:outline-none">
+                    <Label>Priority</Label>
+                  </span>
+                </Tooltip>
+              ) : null}
             </span>
             <span className="text-xs/5 text-fg-3">{modelCount}</span>
           </span>
@@ -234,7 +589,14 @@ type Sweep = {
 
 const TEST_CONCURRENCY = 4;
 
-function ModelsSection({ providers }: { providers: Provider[] }) {
+function ModelsSection({
+  providers,
+  onSetDefault,
+}: {
+  providers:    Provider[];
+  onSetDefault: (model: Model) => Promise<void>;
+}) {
+  const [settingDefault, setSettingDefault] = useState<string | null>(null);
   const [providerFilter, setProviderFilter] = useState<string>("");
   const [searchInput, setSearchInput] = useState("");
   const debouncedSearch = useDebouncedValue(searchInput, 250);
@@ -444,6 +806,9 @@ function ModelsSection({ providers }: { providers: Provider[] }) {
                 >
                   Test
                 </th>
+                <th scope="col" className="px-3 py-2.5">
+                  <span className="sr-only">Default</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -455,6 +820,15 @@ function ModelsSection({ providers }: { providers: Provider[] }) {
                     providerNameById.get(model.provider) ?? model.provider
                   }
                   state={results.get(modelOfferingKey(model))}
+                  settingDefault={settingDefault !== null}
+                  onSetDefault={async () => {
+                    setSettingDefault(modelOfferingKey(model));
+                    try {
+                      await onSetDefault(model);
+                    } finally {
+                      setSettingDefault(null);
+                    }
+                  }}
                 />
               ))}
             </tbody>
@@ -476,10 +850,14 @@ function ModelTableRow({
   model,
   providerLabel,
   state,
+  settingDefault,
+  onSetDefault,
 }: {
-  model:         Model;
-  providerLabel: string;
-  state:         RowState | undefined;
+  model:          Model;
+  providerLabel:  string;
+  state:          RowState | undefined;
+  settingDefault: boolean;
+  onSetDefault:   () => void;
 }) {
   return (
     <tr className="border-b border-line last:border-b-0">
@@ -497,6 +875,18 @@ function ModelTableRow({
       </td>
       <td className="whitespace-nowrap px-3 py-2.5 text-right">
         <TestStatusCell state={state} />
+      </td>
+      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+        {model.run_default ? null : (
+          <button
+            type="button"
+            onClick={onSetDefault}
+            disabled={settingDefault}
+            className="text-xs text-teal-500 hover:underline disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Set as default
+          </button>
+        )}
       </td>
     </tr>
   );
@@ -574,15 +964,22 @@ function ModelNameCell({ model }: { model: Model }) {
     <span className="font-mono text-xs text-fg-2">{model.id}</span>
   );
 
-  if (!model.default && !model.small_default) {
+  if (!model.run_default && !model.default && !model.small_default) {
     return nameNode;
   }
 
   return (
     <span className="inline-flex items-center gap-2">
       {nameNode}
-      {model.default ? <Label>Default</Label> : null}
-      {model.small_default ? <Label>Small</Label> : null}
+      {model.run_default ? <Label>Default for runs</Label> : null}
+      {model.default ? <Label>Provider default</Label> : null}
+      {model.small_default ? (
+        <Tooltip label="Used for generated run titles.">
+          <span tabIndex={0} className="focus:outline-none">
+            <Label>Small</Label>
+          </span>
+        </Tooltip>
+      ) : null}
     </span>
   );
 }

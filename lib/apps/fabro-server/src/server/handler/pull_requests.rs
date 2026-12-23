@@ -371,10 +371,8 @@ async fn create_run_pull_request(
     } else if let Some(model) = body.model {
         (Some(model), AgentBackend::Api)
     } else {
-        let catalog = state.catalog();
-        let configured = state.ready_llm_provider_ids().await;
-        match catalog.default_offering_for(&configured) {
-            Some(entry) => (Some(entry.model.id().to_string()), AgentBackend::Api),
+        match pull_request_text_model(&state).await {
+            Some(model) => (Some(model), AgentBackend::Api),
             None => {
                 return ApiError::bad_request("no LLM model is available for PR generation")
                     .into_response();
@@ -663,13 +661,24 @@ async fn close_run_pull_request(
     }
 }
 
+/// The model that writes pull request text when the request names none: the
+/// default model for runs, or the automatic choice when that is not ready.
+/// Qualified, so the text is written on the chosen provider.
+async fn pull_request_text_model(state: &AppState) -> Option<String> {
+    state
+        .default_model()
+        .await
+        .in_use
+        .map(|choice| choice.qualified())
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
     use fabro_types::settings::run::{AcpAgentSettings, RunAgentSettings};
     use fabro_types::{AgentBackend, DirtyStatus, GitContext, StartRecord, blob_ref};
 
-    use super::{RunPrInputs, acp_writes_pull_request};
+    use super::{RunPrInputs, acp_writes_pull_request, pull_request_text_model};
     use crate::test_support::{test_app_state, test_concluded_run_projection};
 
     /// A finished run with everything a pull request needs and `patch` as
@@ -787,5 +796,40 @@ mod tests {
         };
         assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error.detail(), "The saved final patch is missing.");
+    }
+
+    #[tokio::test]
+    async fn pull_request_text_uses_the_default_model_qualified() {
+        let state = crate::test_support::TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([
+                (fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key"),
+                (
+                    fabro_static::EnvVars::ANTHROPIC_API_KEY,
+                    "test-anthropic-api-key",
+                ),
+            ])
+            .build();
+        state
+            .run_model_default_store()
+            .set(
+                fabro_types::RunModelDefaultSetting {
+                    provider: lithos_llm::catalog::ProviderId::new("anthropic"),
+                    model:    lithos_llm::catalog::ModelId::new("claude-sonnet-5.5"),
+                },
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            pull_request_text_model(&state).await.as_deref(),
+            Some("anthropic/claude-sonnet-5.5")
+        );
+
+        // No provider ready: nothing to write with.
+        let none = crate::test_support::TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .build();
+        assert_eq!(pull_request_text_model(&none).await, None);
     }
 }

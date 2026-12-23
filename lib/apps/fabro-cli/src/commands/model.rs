@@ -133,6 +133,16 @@ fn model_row(model: &Model, use_color: bool) -> Vec<CellStruct> {
     ]
 }
 
+/// A `fabro model list` row: the shared row, with the server's default model
+/// for runs marked after its name.
+fn list_model_row(model: &Model, use_color: bool) -> Vec<CellStruct> {
+    let mut row = model_row(model, use_color);
+    if model.run_default {
+        row[0] = format!("{} (default)", model.id).cell().bold(use_color);
+    }
+    row
+}
+
 fn models_title(use_color: bool) -> Vec<CellStruct> {
     vec![
         "MODEL".cell().bold(use_color),
@@ -152,7 +162,7 @@ fn print_models_table(models: &[Model], styles: &Styles) {
     let use_color = styles.use_color;
     let rows: Vec<Vec<CellStruct>> = models
         .iter()
-        .map(|model| model_row(model, use_color))
+        .map(|model| list_model_row(model, use_color))
         .collect();
     let table = rows
         .table()
@@ -549,6 +559,7 @@ mod tests {
             default: false,
             small_default: false,
             configured: false,
+            run_default: false,
         })
         .unwrap()
     }
@@ -583,6 +594,7 @@ mod tests {
             default:              false,
             small_default:        false,
             configured:           true,
+            run_default:          false,
         })
         .unwrap()
     }
